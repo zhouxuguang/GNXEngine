@@ -570,14 +570,10 @@ bool CreateVirtualDevice(VulkanContext& context)
 
     // 传输队列（仅当队列族索引不同时才添加）
     uint32_t transferQueueCount = context.queueFamiliesProperties[context.transferQueueFamilyIndex].queueCount;
+    const std::vector<float> transQueuePriority(transferQueueCount, 0.95f);
     if (!isQueueFamilyAdded(context.transferQueueFamilyIndex))
     {
         deviceQueueCreateInfo.queueFamilyIndex = context.transferQueueFamilyIndex;
-        std::vector<float> transQueuePriority;
-        for (int i = 0; i < transferQueueCount; ++i)
-        {
-            transQueuePriority.push_back(0.95f);
-        }
         deviceQueueCreateInfo.queueCount = transferQueueCount;
         deviceQueueCreateInfo.pQueuePriorities = transQueuePriority.data();
         deviceQueueCreateInfos.push_back(deviceQueueCreateInfo);
@@ -586,14 +582,10 @@ bool CreateVirtualDevice(VulkanContext& context)
 
     // 计算队列（仅当队列族索引不同时才添加）
     uint32_t computeQueueCount = context.queueFamiliesProperties[context.computeQueueFamilyIndex].queueCount;
+    const std::vector<float> computeQueuePriority(computeQueueCount, 0.99f);
     if (!isQueueFamilyAdded(context.computeQueueFamilyIndex))
     {
         deviceQueueCreateInfo.queueFamilyIndex = context.computeQueueFamilyIndex;
-        std::vector<float> computeQueuePriority;
-        for (int i = 0; i < computeQueueCount; ++i)
-        {
-            computeQueuePriority.push_back(0.99f);
-        }
         deviceQueueCreateInfo.queueCount = computeQueueCount;
         deviceQueueCreateInfo.pQueuePriorities = computeQueuePriority.data();
         deviceQueueCreateInfos.push_back(deviceQueueCreateInfo);
