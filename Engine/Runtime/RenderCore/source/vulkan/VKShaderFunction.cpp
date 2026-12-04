@@ -464,10 +464,10 @@ VKGraphicsShader::~VKGraphicsShader()
 	}
     mDescriptorSetLayouts.clear();
 
-	for (auto& iter : mDescriptorSets)
+	for (const auto& iter : mDescriptorSets)
 	{
-        vkFreeDescriptorSets(mContext->device, mContext->graphicsDescriptorPool, iter.size(), iter.data());
-        iter.clear();
+        if (!iter.empty())
+            vkFreeDescriptorSets(mContext->device, mContext->graphicsDescriptorPool, iter.size(), iter.data());
 	}
     mDescriptorSets.clear();
 }

@@ -138,6 +138,12 @@ VKComputePipeline::~VKComputePipeline()
         SafeDestroyPipeline(*mContext, mPipeline);
         mPipeline = VK_NULL_HANDLE;
     }
+    if (mContext->device != VK_NULL_HANDLE)
+    {
+        vkDestroyPipelineLayout(mContext->device, mPipelineLayout, nullptr);
+        for (auto layout : mDescriptorSetLayouts)
+            vkDestroyDescriptorSetLayout(mContext->device, layout, nullptr);
+    }
 }
 
 void VKComputePipeline::GetThreadGroupSizes(uint32_t &x, uint32_t &y, uint32_t &z)

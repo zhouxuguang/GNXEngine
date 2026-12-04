@@ -664,6 +664,11 @@ VkCommandPool VulkanContext::GetCommandPool()
         {
             LOG_INFO("vkCreateCommandPool error");
         }
+        else
+        {
+            std::lock_guard lock(commandPoolsMutex);
+            commandPools.push_back(commandPool);
+        }
         
         commandPoolTls.set((void*)(uintptr_t)commandPool);
         return commandPool;
@@ -693,6 +698,11 @@ VkCommandPool VulkanContext::GetTransferCommandPool()
 		if (result != VK_SUCCESS)
 		{
             LOG_INFO("vkCreateCommandPool error");
+		}
+		else
+		{
+			std::lock_guard lock(commandPoolsMutex);
+			commandPools.push_back(commandPool);
 		}
 
 		transferCommandPoolTls.set((void*)(uintptr_t)commandPool);
@@ -724,10 +734,26 @@ VkCommandPool VulkanContext::GetComputeCommandPool()
 		{
 			LOG_INFO("vkCreateCommandPool error");
 		}
+		else
+		{
+			std::lock_guard lock(commandPoolsMutex);
+			commandPools.push_back(commandPool);
+		}
 
 		computeCommandPoolTls.set((void*)(uintptr_t)commandPool);
 		return commandPool;
 	}
+}
+
+void VulkanContext::DestroyCommandPools()
+{
+    std::lock_guard lock(commandPoolsMutex);
+    for (auto pool : commandPools)
+        vkDestroyCommandPool(device, pool, nullptr);
+    commandPools.clear();
+    commandPoolTls.set(nullptr);
+    transferCommandPoolTls.set(nullptr);
+    computeCommandPoolTls.set(nullptr);
 }
 
 // 创建内存分配器
@@ -984,12 +1010,6 @@ void SaveAndDestroyPipelineCache(VulkanContext& context)
 {
     if (context.pipelineCache != VK_NULL_HANDLE)
     {
-        // Temporarily set the cache handle on a stack object for SaveAndDestroy
-        VulkanPipelineCache cache;
-        cache.Initialize(context);
-        // The above will create a new empty cache; we need to use our existing one.
-        // Instead, let's directly use the save logic with the existing handle.
-
         size_t dataSize = 0;
         VkResult result = vkGetPipelineCacheData(context.device,
                                                   context.pipelineCache,

@@ -231,16 +231,27 @@ VKRenderDevice::~VKRenderDevice()
         return;
     }
     
-    // Wait for device idle
+    // Stop CPU uploads before waiting for the last GPU submission.
+    mVulkanContext->upLoadPool.Stop();
+    if (mVulkanContext->device != VK_NULL_HANDLE)
     {
         VulkanQueueAccess queueAccess(*mVulkanContext);
         vkDeviceWaitIdle(mVulkanContext->device);
     }
 
+    mVulkanContext->upLoadPool.ClearPending();
+    ReleaseCommandBuffers();
+    DestroySyncObject();
+    mSwapChain.reset();
+    mVulkanContext->DestroyCommandPools();
+    mVulkanContext->fencePool.Destroy(mVulkanContext->device);
+
     // Save pipeline cache to disk before destroying the device
     SaveAndDestroyPipelineCache(*mVulkanContext);
 
-    mVulkanContext->garbageCollector->Cleanup();
+    // No further frames will advance the deferred-destruction queue.
+    if (mVulkanContext->garbageCollector)
+        mVulkanContext->garbageCollector->ForceCleanupAll();
     
     // 销毁异步计算信号量
     if (mVulkanContext->asyncComputeSemaphore != VK_NULL_HANDLE)
@@ -287,6 +298,9 @@ VKRenderDevice::~VKRenderDevice()
     // 销毁实例
     if (mVulkanContext->instance != VK_NULL_HANDLE)
     {
+        DestroySurfaceKHR(*mVulkanContext);
+        if (mVulkanContext->debugUtilsMessenger != VK_NULL_HANDLE)
+            vkDestroyDebugUtilsMessengerEXT(mVulkanContext->instance, mVulkanContext->debugUtilsMessenger, nullptr);
         vkDestroyInstance(mVulkanContext->instance, nullptr);
         mVulkanContext->instance = VK_NULL_HANDLE;
     }

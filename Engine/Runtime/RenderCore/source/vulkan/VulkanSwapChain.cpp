@@ -248,7 +248,7 @@ void VulkanSwapChain::ClearImageView()
 
 void VulkanSwapChain::ClearImage()
 {
-    mDisplayViews.clear();
+    mDisplayImages.clear();
 }
 
 VulkanSwapChain::~VulkanSwapChain()

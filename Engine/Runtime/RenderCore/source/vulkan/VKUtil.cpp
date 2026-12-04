@@ -41,6 +41,17 @@ void VulkanFencePool::releaseFence(VkDevice device, VulkanFencePtr fence)
 	fence = nullptr;
 }
 
+void VulkanFencePool::Destroy(VkDevice device)
+{
+	baselib::AutoLock lock(mLock);
+	for (const auto& fence : mFreeFences)
+		fence->destroy(device);
+	for (const auto& fence : mBusyFences)
+		fence->destroy(device);
+	mFreeFences.clear();
+	mBusyFences.clear();
+}
+
 UpLoadTask::UpLoadTask()
 {
 }
@@ -52,8 +63,10 @@ UpLoadTask::~UpLoadTask()
 void UpLoadTask::CleanUpResource()
 {
 	vmaDestroyBuffer(mContext->vmaAllocator, stageBuffer, allocation);
-	vkFreeCommandBuffers(mContext->device, commandPool, 1, &commandBuffer);
-	mContext->fencePool.releaseFence(mContext->device, fence);
+	if (commandBuffer != VK_NULL_HANDLE)
+		vkFreeCommandBuffers(mContext->device, commandPool, 1, &commandBuffer);
+	if (fence)
+		mContext->fencePool.releaseFence(mContext->device, fence);
 }
 
 // UpLoadTask实现
@@ -112,6 +125,20 @@ UpLoadThreadPool::~UpLoadThreadPool()
 void UpLoadThreadPool::Start()
 {
 	mThreadPool.Start();
+}
+
+void UpLoadThreadPool::Stop()
+{
+	mThreadPool.ShutDown();
+	mThreadPool.CancelAllTasks();
+}
+
+void UpLoadThreadPool::ClearPending()
+{
+	baselib::AutoLock lock(mLock);
+	for (const auto& task : mLoadingTask)
+		task->CleanUpResource();
+	mLoadingTask.clear();
 }
 
 void UpLoadThreadPool::Execute(const UpLoadTaskPtr task)

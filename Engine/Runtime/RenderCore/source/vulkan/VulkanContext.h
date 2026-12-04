@@ -39,6 +39,10 @@ struct VulkanContext
     VkCommandPool GetCommandPool();
     VkCommandPool GetTransferCommandPool();
     VkCommandPool GetComputeCommandPool();
+    void DestroyCommandPools();
+
+    std::mutex commandPoolsMutex;
+    std::vector<VkCommandPool> commandPools;
     
     std::vector<VkQueueFamilyProperties> queueFamiliesProperties;
 

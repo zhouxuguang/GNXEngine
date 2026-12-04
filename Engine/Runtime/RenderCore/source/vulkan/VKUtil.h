@@ -147,6 +147,7 @@ public:
 	VulkanFencePtr createFence(VkDevice device);
 
 	void releaseFence(VkDevice device, VulkanFencePtr fence);
+	void Destroy(VkDevice device);
 
 private:
 	std::vector<VulkanFencePtr> mFreeFences;
@@ -191,6 +192,8 @@ public:
 	~UpLoadThreadPool();
 
 	void Start();
+	void Stop();
+	void ClearPending();
 
 	void Execute(const UpLoadTaskPtr task);
 
