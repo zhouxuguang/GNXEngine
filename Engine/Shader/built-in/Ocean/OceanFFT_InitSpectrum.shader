@@ -1,109 +1,45 @@
 #include "OceanFFT.hlsl"
 
-RWTexture2DArray<float4> _InitialSpectrumTextures;
+StructuredBuffer<JonswapParameters> _JonswapParameters : register(t1);
+OCEAN_RGBA16F RWTexture2DArray<float4> _InitialSpectrumTexture : register(u2);
 
 [numthreads(8, 8, 1)]
-void CS_InitializeSpectrum(uint3 id : SV_DISPATCHTHREADID) 
+void CS(uint3 id : SV_DispatchThreadID)
 {
-    uint seed = id.x + _N * id.y + _N;
-    seed += _Seed;
-
-    float lengthScales[4] = { _LengthScale0, _LengthScale1, _LengthScale2, _LengthScale3 };
-
-    for (uint i = 0; i < 4; ++i) 
+    const float deltaK = OceanTwoPi / OceanLengthScale;
+    float2 waveVector = (float2(id.xy) - OCEAN_FFT_SIZE * 0.5f) * deltaK;
+    float waveNumber = length(waveVector);
+    if (waveNumber < _FFTBandParameters.x || waveNumber > _FFTBandParameters.y)
     {
-        float halfN = _N / 2.0f;
-
-        float deltaK = 2.0f * PI / lengthScales[i];
-        float2 K = (id.xy - halfN) * deltaK;
-        float kLength = length(K);
-
-        seed += i + hash(seed) * 10;
-        float4 uniformRandSamples = float4(hash(seed), hash(seed * 2), hash(seed * 3), hash(seed * 4));
-        float2 gauss1 = UniformToGaussian(uniformRandSamples.x, uniformRandSamples.y);
-        float2 gauss2 = UniformToGaussian(uniformRandSamples.z, uniformRandSamples.w);
-
-        if (_LowCutoff <= kLength && kLength <= _HighCutoff) 
+        for (uint layer = 0; layer < OCEAN_FFT_CASCADES; ++layer)
         {
-            float kAngle = atan2(K.y, K.x);
-            float omega = Dispersion(kLength);
-
-            float dOmegadk = DispersionDerivative(kLength);
-
-            float spectrum = JONSWAP(omega, _Spectrums[i * 2]) * DirectionSpectrum(kAngle, omega, _Spectrums[i * 2]) * ShortWavesFade(kLength, _Spectrums[i * 2]);
-            
-            if (_Spectrums[i * 2 + 1].scale > 0)
-                spectrum += JONSWAP(omega, _Spectrums[i * 2 + 1]) * DirectionSpectrum(kAngle, omega, _Spectrums[i * 2 + 1]) * ShortWavesFade(kLength, _Spectrums[i * 2 + 1]);
-            
-            _InitialSpectrumTextures[uint3(id.xy, i)] = float4(float2(gauss2.x, gauss1.y) * sqrt(2 * spectrum * abs(dOmegadk) / kLength * deltaK * deltaK), 0.0f, 0.0f);
-        } 
-        else 
-        {
-            _InitialSpectrumTextures[uint3(id.xy, i)] = 0.0f;
+            _InitialSpectrumTexture[uint3(id.xy, layer)] = 0.0f;
         }
+        return;
     }
-}
 
-[numthreads(8, 8, 1)]
-void CS_PackSpectrumConjugate(uint3 id : SV_DISPATCHTHREADID) 
-{
-    for (uint i = 0; i < 4; ++i) 
+    float depth = _FFTWaveParameters.x;
+    float gravity = _FFTWaveParameters.y;
+    float omega = OceanDispersion(waveNumber, gravity, depth);
+    float angle = atan2(waveVector.y, waveVector.x);
+    float derivative = OceanDispersionDerivative(waveNumber, gravity, depth, omega);
+    float seed = float(id.x + id.y * OCEAN_FFT_SIZE + OCEAN_FFT_SIZE + _FFTControl.x);
+
+    for (uint layer = 0; layer < OCEAN_FFT_CASCADES; ++layer)
     {
-        float2 h0 = _InitialSpectrumTextures[uint3(id.xy, i)].rg;
-        float2 h0conj = _InitialSpectrumTextures[uint3((_N - id.x ) % _N, (_N - id.y) % _N, i)].rg;
+        seed += float(layer) + OceanHash(uint(seed)) * 10.0f;
+        float2 gaussianA = OceanGaussian(OceanHash(uint(seed)), OceanHash(uint(seed * 2.0f)));
+        float2 gaussianB = OceanGaussian(OceanHash(uint(seed * 3.0f)), OceanHash(uint(seed * 4.0f)));
 
-        _InitialSpectrumTextures[uint3(id.xy, i)] = float4(h0, h0conj.x, -h0conj.y);
-    }
-}
-
-[numthreads(8, 8, 1)]
-void CS_UpdateSpectrumForFFT(uint3 id : SV_DISPATCHTHREADID) 
-{
-    
-    float lengthScales[4] = { _LengthScale0, _LengthScale1, _LengthScale2, _LengthScale3 };
-
-    for (int i = 0; i < 4; ++i) 
-    {
-        float4 initialSignal = _InitialSpectrumTextures[uint3(id.xy, i)];
-        float2 h0 = initialSignal.xy;
-        float2 h0conj = initialSignal.zw;
-
-        float halfN = _N / 2.0f;
-        float2 K = (id.xy - halfN) * 2.0f * PI / lengthScales[i];
-        float kMag = length(K);
-        float kMagRcp = rcp(kMag);
-
-        if (kMag < 0.0001f) 
+        JonswapParameters primary = _JonswapParameters[2u * layer];
+        JonswapParameters secondary = _JonswapParameters[2u * layer + 1u];
+        float spectrum = OceanJonswap(waveNumber, angle, omega, gravity, depth, primary);
+        if (secondary.scale > 0.0f)
         {
-            kMagRcp = 1.0f;
+            spectrum += OceanJonswap(waveNumber, angle, omega, gravity, depth, secondary);
         }
 
-        float w_0 = 2.0f * PI / _RepeatTime;
-        float dispersion = floor(sqrt(_Gravity * kMag) / w_0) * w_0 * _FrameTime;
-
-        float2 exponent = EulerFormula(dispersion);
-
-        float2 htilde = ComplexMult(h0, exponent) + ComplexMult(h0conj, float2(exponent.x, -exponent.y));
-        float2 ih = float2(-htilde.y, htilde.x);
-
-        float2 displacementX = ih * K.x * kMagRcp;
-        float2 displacementY = htilde;
-        float2 displacementZ = ih * K.y * kMagRcp;
-
-        float2 displacementX_dx = -htilde * K.x * K.x * kMagRcp;
-        float2 displacementY_dx = ih * K.x;
-        float2 displacementZ_dx = -htilde * K.x * K.y * kMagRcp;
-
-        float2 displacementY_dz = ih * K.y;
-        float2 displacementZ_dz = -htilde * K.y * K.y * kMagRcp;
-
-        float2 htildeDisplacementX = float2(displacementX.x - displacementZ.y, displacementX.y + displacementZ.x);
-        float2 htildeDisplacementZ = float2(displacementY.x - displacementZ_dx.y, displacementY.y + displacementZ_dx.x);
-        
-        float2 htildeSlopeX = float2(displacementY_dx.x - displacementY_dz.y, displacementY_dx.y + displacementY_dz.x);
-        float2 htildeSlopeZ = float2(displacementX_dx.x - displacementZ_dz.y, displacementX_dx.y + displacementZ_dz.x);
-
-        _SpectrumTextures[uint3(id.xy, i * 2)] = float4(htildeDisplacementX, htildeDisplacementZ);
-        _SpectrumTextures[uint3(id.xy, i * 2 + 1)] = float4(htildeSlopeX, htildeSlopeZ);
+        float amplitude = sqrt(max(0.0f, spectrum * 2.0f * abs(derivative) / waveNumber * deltaK * deltaK));
+        _InitialSpectrumTexture[uint3(id.xy, layer)] = float4(float2(gaussianA.x, gaussianB.y) * amplitude, 0.0f, 0.0f);
     }
 }
