@@ -596,17 +596,14 @@ void DX12CommandBuffer::ResourceBarrier(RCTexturePtr texture, ResourceAccessType
         DX12Util::ConvertTextureAccessType(accessType, dx12Texture->GetDXGIFormat());
     const D3D12_RESOURCE_STATES currentState = dx12Texture->GetCurrentState();
 
+    // UAV → UAV 的转换必须用 UAV barrier（transition barrier 不合法）
     if (newState == currentState)
     {
-        return;
-    }
-
-    // UAV → UAV 的转换必须用 UAV barrier（transition barrier 不合法）
-    if (newState == D3D12_RESOURCE_STATE_UNORDERED_ACCESS &&
-        currentState == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
-    {
-        const D3D12_RESOURCE_BARRIER barrier = DX12UAVBarrier(resource);
-        mCommandList->ResourceBarrier(1, &barrier);
+        if (newState == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+        {
+            const D3D12_RESOURCE_BARRIER barrier = DX12UAVBarrier(resource);
+            mCommandList->ResourceBarrier(1, &barrier);
+        }
         return;
     }
 
@@ -630,14 +627,11 @@ void DX12CommandBuffer::ResourceBarrier(RCBufferPtr buffer, ResourceAccessType a
 
     if (newState == currentState)
     {
-        return;
-    }
-
-    if (newState == D3D12_RESOURCE_STATE_UNORDERED_ACCESS &&
-        currentState == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
-    {
-        const D3D12_RESOURCE_BARRIER barrier = DX12UAVBarrier(resource);
-        mCommandList->ResourceBarrier(1, &barrier);
+        if (newState == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+        {
+            const D3D12_RESOURCE_BARRIER barrier = DX12UAVBarrier(resource);
+            mCommandList->ResourceBarrier(1, &barrier);
+        }
         return;
     }
 
