@@ -62,6 +62,8 @@ void AppFrameWork::RunLoop()
         RunFrameWithPlatformPool(frame);
     }
 
+    Shutdown();
+
     // Flush pipeline cache to disk before RenderWindow is destroyed
     // (VKRenderDevice's destructor may not be called in time due to static shared_ptr)
     RenderCore::DestroyRenderDevice();

@@ -41,6 +41,10 @@ public:
     // 每帧的开始时间（秒），供 ImGui 使用
     float GetDeltaTime() const { return mDeltaTime; }
 
+protected:
+    // Release application-owned graphics resources before destroying the render device.
+    virtual void Shutdown() {}
+
 private:
     RenderWindowPtr mRenderWindow = nullptr;
 
