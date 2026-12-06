@@ -90,8 +90,6 @@ bool MTLPipelineCache::Initialize(id<MTLDevice> device)
     }
 
     // Phase 1: No valid archive on disk → capture mode (collect PSOs into fresh archive)
-    // Note: Capture happens IMPLICITLY when binaryArchives is set on the pipeline descriptor
-    // before PSO creation. No manual addRenderPipelineState call needed.
     MTLBinaryArchiveDescriptor* archiveDes = [MTLBinaryArchiveDescriptor new];
     NSError* createError = nil;
     mBinaryArchive = [device newBinaryArchiveWithDescriptor:archiveDes error:&createError];
@@ -135,7 +133,7 @@ bool MTLPipelineCache::Save()
 #ifdef SUPPORTED_BINARY_ARCHIVE
     std::lock_guard<std::mutex> lock(mMutex);
 
-    if (!mBinaryArchive || !mDevice)
+    if (!mBinaryArchive || !mDevice || (mIsCaptureMode && !mHasCapturedPipelines))
         return false;
 
     std::string cachePath = GetCacheFilePath();
@@ -170,7 +168,7 @@ void MTLPipelineCache::SaveAndDestroy()
         return;
 
     // Serialize to disk (already holding the mutex)
-    if (mDevice)
+    if (mDevice && mHasCapturedPipelines)
     {
         std::string cachePath = GetCacheFilePath();
         NSURL* cacheURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:cachePath.c_str()]];
@@ -194,6 +192,7 @@ void MTLPipelineCache::SaveAndDestroy()
     // ARC handles release automatically
     mBinaryArchive = nil;
     mDevice = nil;
+    mHasCapturedPipelines = false;
 
     LOG_INFO("MTLPipelineCache: archive released");
 #endif
@@ -223,25 +222,40 @@ bool MTLPipelineCache::HasValidArchive() const
 #endif
 }
 
-// ============================================================================
-// Registration (Capture mode)
-//
-// Note: In Metal's Binary Archive design, PSO capture happens IMPLICITLY.
-// When you set descriptor.binaryArchives = @[archive] BEFORE creating a PSO,
-// the driver automatically adds successfully created PSOs to the archive.
-// These methods are no-ops kept for API completeness.
-// ============================================================================
-
-void MTLPipelineCache::AddRenderPipelineState(id<MTLRenderPipelineState> pso)
+void MTLPipelineCache::AddRenderPipelineFunctions(MTLRenderPipelineDescriptor* descriptor)
 {
-    // Capture is implicit — no action needed here.
-    (void)pso;
+#ifdef SUPPORTED_BINARY_ARCHIVE
+    std::lock_guard<std::mutex> lock(mMutex);
+    if (!mBinaryArchive || !mIsCaptureMode)
+        return;
+
+    NSError* error = nil;
+    if ([mBinaryArchive addRenderPipelineFunctionsWithDescriptor:descriptor error:&error])
+        mHasCapturedPipelines = true;
+    else
+        LOG_WARN("MTLPipelineCache: failed to archive render pipeline: %s",
+                 error ? error.localizedDescription.UTF8String : "unknown error");
+#else
+    (void)descriptor;
+#endif
 }
 
-void MTLPipelineCache::AddComputePipelineState(id<MTLComputePipelineState> pso)
+void MTLPipelineCache::AddComputePipelineFunctions(MTLComputePipelineDescriptor* descriptor)
 {
-    // Capture is implicit — no action needed here.
-    (void)pso;
+#ifdef SUPPORTED_BINARY_ARCHIVE
+    std::lock_guard<std::mutex> lock(mMutex);
+    if (!mBinaryArchive || !mIsCaptureMode)
+        return;
+
+    NSError* error = nil;
+    if ([mBinaryArchive addComputePipelineFunctionsWithDescriptor:descriptor error:&error])
+        mHasCapturedPipelines = true;
+    else
+        LOG_WARN("MTLPipelineCache: failed to archive compute pipeline: %s",
+                 error ? error.localizedDescription.UTF8String : "unknown error");
+#else
+    (void)descriptor;
+#endif
 }
 
 NAMESPACE_RENDERCORE_END

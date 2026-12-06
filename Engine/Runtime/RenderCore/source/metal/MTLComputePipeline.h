@@ -20,8 +20,8 @@ class MTLPipelineCache;
 class MTLComputePipeline : public ComputePipeline
 {
 public:
-    MTLComputePipeline(id<MTLDevice> device, ShaderFunctionPtr kernelFunction,
-                       const std::shared_ptr<MTLPipelineCache>& pipelineCache = nullptr);
+    MTLComputePipeline(id<MTLDevice> device, ShaderFunctionPtr kernelFunction, MTLSize threadgroupSize,
+                       const std::shared_ptr<MTLPipelineCache>& pipelineCache);
     
     ~MTLComputePipeline()
     {
@@ -51,7 +51,8 @@ public:
     
 
 private:
-    id<MTLComputePipelineState> mComputePSO;
+    id<MTLComputePipelineState> mComputePSO = nil;
+    MTLSize mThreadgroupSize{};
     std::unordered_map<std::string, NSUInteger> mResourceMap;
     std::shared_ptr<MTLPipelineCache> mPipelineCache;
 };

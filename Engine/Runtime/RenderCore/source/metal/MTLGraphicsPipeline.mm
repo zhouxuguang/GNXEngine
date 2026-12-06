@@ -554,11 +554,6 @@ void MTLGraphicsPipeline::Generate(const FrameBufferFormat& frameBufferFormat)
                     }
                 }
 
-                if (mPipelineCache)
-                {
-                    // Capture mode：注册到归档
-                    mPipelineCache->AddRenderPipelineState(mMeshPipelineState);
-                }
             }
         }
     }
@@ -592,7 +587,7 @@ void MTLGraphicsPipeline::Generate(const FrameBufferFormat& frameBufferFormat)
             // 附加 Binary Archive hint（Use mode: 加速 PSO 创建）
             // MTLRenderPipelineDescriptor.binaryArchives requires macOS 12.0+
 #ifdef SUPPORTED_BINARY_ARCHIVE
-            if (mPipelineCache && mPipelineCache->HasValidArchive())
+            if (mPipelineCache && !mPipelineCache->IsCaptureMode())
             {
                 id<MTLBinaryArchive> archive = mPipelineCache->GetBinaryArchive();
                 if (archive)
@@ -659,8 +654,7 @@ void MTLGraphicsPipeline::Generate(const FrameBufferFormat& frameBufferFormat)
             }
             else if (mPipelineCache)
             {
-                // Capture mode：注册到归档
-                mPipelineCache->AddRenderPipelineState(mRenderPipelineState);
+                mPipelineCache->AddRenderPipelineFunctions(mRenderPipelineDes);
             }
         }
     }

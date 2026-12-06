@@ -140,9 +140,24 @@ GraphicsPipelinePtr MTLRenderDevice::CreateGraphicsPipeline(const GraphicsPipeli
 
 ComputePipelinePtr MTLRenderDevice::CreateComputePipeline(const ShaderCode& shaderSource) const
 {
+    return CreateComputePipeline(shaderSource, MTLSize{});
+}
+
+ComputePipelinePtr MTLRenderDevice::CreateComputePipeline(const ShaderStageData& shader) const
+{
+    return CreateComputePipeline(shader.sourceData,
+                                 MTLSizeMake(shader.threadgroupSizeX, shader.threadgroupSizeY, shader.threadgroupSizeZ));
+}
+
+ComputePipelinePtr MTLRenderDevice::CreateComputePipeline(const ShaderCode& shaderSource, MTLSize threadgroupSize) const
+{
     MTLShaderFunctionPtr shaderFunction = std::make_shared<MTLShaderFunction>(mMetalLayer.device);
-    ShaderFunctionPtr kernelFunction = shaderFunction->InitWithShaderSource(shaderSource, ShaderStage_Compute);
-    return std::make_shared<MTLComputePipeline>(mMetalLayer.device, kernelFunction, mPipelineCache);
+    if (!shaderFunction->InitWithShaderSource(shaderSource, ShaderStage_Compute)
+        || !shaderFunction->GetShaderFunction())
+        return nullptr;
+
+    auto pipeline = std::make_shared<MTLComputePipeline>(mMetalLayer.device, shaderFunction, threadgroupSize, mPipelineCache);
+    return pipeline->GetMTLComputePipelineState() ? pipeline : nullptr;
 }
 
 CommandBufferPtr MTLRenderDevice::CreateCommandBuffer()

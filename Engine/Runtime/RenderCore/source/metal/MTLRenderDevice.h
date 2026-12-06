@@ -68,6 +68,7 @@ public:
      创建计算管线
      */
     ComputePipelinePtr CreateComputePipeline(const ShaderCode& shaderSource) const override;
+    ComputePipelinePtr CreateComputePipeline(const ShaderStageData& shader) const override;
     
     CommandBufferPtr CreateCommandBuffer();
     
@@ -116,6 +117,8 @@ public:
     bool IsVSync() const override;
 
 private:
+    ComputePipelinePtr CreateComputePipeline(const ShaderCode& shaderSource, MTLSize threadgroupSize) const;
+
     CAMetalLayer *mMetalLayer;
     id<MTLCommandQueue> mMetalCommandQueue;
     bool mVSync = true;

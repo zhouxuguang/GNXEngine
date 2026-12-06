@@ -63,11 +63,8 @@ public:
 
     // ---- Registration (called after successful PSO creation) ----
 
-    /** Register a newly created render pipeline state into the archive (capture mode). */
-    void AddRenderPipelineState(id<MTLRenderPipelineState> pso);
-
-    /** Register a newly created compute pipeline state into the archive (capture mode). */
-    void AddComputePipelineState(id<MTLComputePipelineState> pso);
+    void AddRenderPipelineFunctions(MTLRenderPipelineDescriptor* descriptor);
+    void AddComputePipelineFunctions(MTLComputePipelineDescriptor* descriptor);
 
 private:
     /** Build the absolute file path for the .metalar file. */
@@ -76,6 +73,7 @@ private:
     id<MTLBinaryArchive> mBinaryArchive = nil;
     id<MTLDevice> mDevice = nil;
     bool mIsCaptureMode = false;   // true = capturing PSOs; false = using archive as hint
+    bool mHasCapturedPipelines = false;
     mutable std::mutex mMutex;
 };
 

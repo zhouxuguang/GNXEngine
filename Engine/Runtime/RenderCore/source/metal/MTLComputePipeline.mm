@@ -10,7 +10,7 @@
 
 NAMESPACE_RENDERCORE_BEGIN
 
-MTLComputePipeline::MTLComputePipeline(id<MTLDevice> device, ShaderFunctionPtr kernelFunction,
+MTLComputePipeline::MTLComputePipeline(id<MTLDevice> device, ShaderFunctionPtr kernelFunction, MTLSize threadgroupSize,
                                        const std::shared_ptr<MTLPipelineCache>& pipelineCache) : ComputePipeline(kernelFunction)
 {
     mPipelineCache = pipelineCache;
@@ -25,7 +25,7 @@ MTLComputePipeline::MTLComputePipeline(id<MTLDevice> device, ShaderFunctionPtr k
         // Use MTLComputePipelineDescriptor (macOS 12+) to support binaryArchives hint
         MTLComputePipelineDescriptor* computeDes = [MTLComputePipelineDescriptor new];
         computeDes.computeFunction = shaderPtr->GetShaderFunction();
-        if (mPipelineCache && mPipelineCache->HasValidArchive())
+        if (mPipelineCache && !mPipelineCache->IsCaptureMode())
         {
             id<MTLBinaryArchive> archive = mPipelineCache->GetBinaryArchive();
             if (archive)
@@ -56,11 +56,34 @@ MTLComputePipeline::MTLComputePipeline(id<MTLDevice> device, ShaderFunctionPtr k
             return;
         }
 
-        // Capture mode：注册到归档（no-op — capture is implicit via binaryArchives hint）
-        if (mPipelineCache)
+        if (threadgroupSize.width || threadgroupSize.height || threadgroupSize.depth)
         {
-            mPipelineCache->AddComputePipelineState(mComputePSO);
+            const MTLSize limit = device.maxThreadsPerThreadgroup;
+            if (!threadgroupSize.width || !threadgroupSize.height || !threadgroupSize.depth
+                || threadgroupSize.width > limit.width || threadgroupSize.height > limit.height
+                || threadgroupSize.depth > limit.depth
+                || threadgroupSize.width * threadgroupSize.height * threadgroupSize.depth > mComputePSO.maxTotalThreadsPerThreadgroup)
+            {
+                NSLog(@"Metal compute shader %@ has an unsupported threadgroup size (%lu, %lu, %lu), max threads %lu",
+                      shaderPtr->GetShaderFunction().name, (unsigned long)threadgroupSize.width,
+                      (unsigned long)threadgroupSize.height, (unsigned long)threadgroupSize.depth,
+                      (unsigned long)mComputePSO.maxTotalThreadsPerThreadgroup);
+                mComputePSO = nil;
+                return;
+            }
+            mThreadgroupSize = threadgroupSize;
         }
+        else
+        {
+            // Raw MSL and older assets may lack the shader's declared threadgroup size.
+            const NSUInteger width = mComputePSO.threadExecutionWidth;
+            mThreadgroupSize = MTLSizeMake(width, mComputePSO.maxTotalThreadsPerThreadgroup / width, 1);
+        }
+
+#ifdef SUPPORTED_BINARY_ARCHIVE
+        if (mPipelineCache)
+            mPipelineCache->AddComputePipelineFunctions(computeDes);
+#endif
 
         if (!reflectionObj)
         {
@@ -87,16 +110,9 @@ MTLComputePipeline::MTLComputePipeline(id<MTLDevice> device, ShaderFunctionPtr k
 
 void MTLComputePipeline::GetThreadGroupSizes(uint32_t &x, uint32_t &y, uint32_t &z)
 {
-    @autoreleasepool
-    {
-        // Calculate the maximum threads per threadgroup based on the thread execution width.
-        NSUInteger w = mComputePSO.threadExecutionWidth;
-        NSUInteger h = mComputePSO.maxTotalThreadsPerThreadgroup / w;
-        
-        x = (uint32_t)w;
-        y = (uint32_t)h;
-        z = 1;
-    }
+    x = static_cast<uint32_t>(mThreadgroupSize.width);
+    y = static_cast<uint32_t>(mThreadgroupSize.height);
+    z = static_cast<uint32_t>(mThreadgroupSize.depth);
 }
 
 NAMESPACE_RENDERCORE_END
