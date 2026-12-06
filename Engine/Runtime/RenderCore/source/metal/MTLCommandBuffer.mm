@@ -327,7 +327,9 @@ void MTLCommandBuffer::EndDebugGroup()
 
 void MTLCommandBuffer::ResourceBarrier(RCTexturePtr texture, ResourceAccessType accessType)
 {
-    if (!texture)
+    const auto metalTexture = std::dynamic_pointer_cast<MTLTextureBase>(texture);
+    // Metal synchronizes tracked resources across encoders automatically.
+    if (!metalTexture || metalTexture->getMTLTexture().hazardTrackingMode != MTLHazardTrackingModeUntracked)
         return;
 
     // 判断本次访问是读还是写
@@ -348,7 +350,8 @@ void MTLCommandBuffer::ResourceBarrier(RCTexturePtr texture, ResourceAccessType 
 
 void MTLCommandBuffer::ResourceBarrier(RCBufferPtr buffer, ResourceAccessType accessType)
 {
-    if (!buffer)
+    const auto metalBuffer = std::dynamic_pointer_cast<MTLRCBuffer>(buffer);
+    if (!metalBuffer || metalBuffer->GetMTLBuffer().hazardTrackingMode != MTLHazardTrackingModeUntracked)
         return;
 
     bool isWrite = ((accessType & ResourceAccessType::ComputeShaderWrite) != static_cast<ResourceAccessType>(0)) ||
