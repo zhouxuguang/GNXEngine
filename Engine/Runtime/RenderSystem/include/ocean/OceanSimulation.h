@@ -31,9 +31,12 @@ private:
     std::array<RenderCore::UniformBufferPtr, 3> mParameters;
     RenderCore::RCTexture2DArrayPtr mInitialSpectrum;
     RenderCore::RCTexture2DArrayPtr mSpectrum;
+    RenderCore::RCTexture2DArrayPtr mSpectrumScratch;
     RenderCore::RCTexture2DArrayPtr mDisplacement;
+    RenderCore::RCTexture2DArrayPtr mDisplacementScratch;
     RenderCore::RCTexture2DArrayPtr mSlope;
     RenderCore::RCTexture2DPtr mVariation;
+    RenderCore::RCTexture2DPtr mVariationScratch;
     size_t mFrame = 0;
     bool mHasSpectrum = false;
 };

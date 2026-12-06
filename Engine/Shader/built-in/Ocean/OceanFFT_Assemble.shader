@@ -1,9 +1,11 @@
 #include "OceanFFT_Common.hlsl"
 
-Texture2DArray<float4> _SpectrumTexture : register(t1);
-OCEAN_RGBA16F RWTexture2D<float4> _VariationMask : register(u2);
-OCEAN_RGBA16F RWTexture2DArray<float4> _DisplacementTexture : register(u3);
-OCEAN_RG16F RWTexture2DArray<float2> _SlopeTexture : register(u4);
+Texture2DArray<float4> _SpectrumTexture;
+Texture2D<float4> _VariationInput;
+Texture2DArray<float4> _PreviousDisplacement;
+OCEAN_RGBA16F RWTexture2D<float4> _VariationMask;
+OCEAN_RGBA16F RWTexture2DArray<float4> _DisplacementTexture;
+OCEAN_RG16F RWTexture2DArray<float2> _SlopeTexture;
 
 [numthreads(8, 8, 1)]
 void CS(uint3 id : SV_DispatchThreadID)
@@ -33,11 +35,11 @@ void CS(uint3 id : SV_DispatchThreadID)
         }
         else if (_FFTControl.y == 0u)
         {
-            foam += saturate(_DisplacementTexture[coordinate].w * foamDecay);
+            foam += saturate(_PreviousDisplacement.Load(int4(coordinate, 0)).w * foamDecay);
         }
 
         _DisplacementTexture[coordinate] = float4(offset, foam);
         _SlopeTexture[coordinate] = surfaceSlope;
     }
-    _VariationMask[id.xy] *= centeredSign;
+    _VariationMask[id.xy] = _VariationInput.Load(int3(id.xy, 0)) * centeredSign;
 }

@@ -1,8 +1,8 @@
 #include "OceanFFT_Common.hlsl"
 
-Texture2DArray<float4> _InitialSpectrumTexture : register(t1);
-OCEAN_RGBA16F RWTexture2DArray<float4> _SpectrumTexture : register(u2);
-OCEAN_RGBA16F RWTexture2D<float4> _VariationMask : register(u3);
+Texture2DArray<float4> _InitialSpectrumTexture;
+OCEAN_RGBA16F RWTexture2DArray<float4> _SpectrumTexture;
+OCEAN_RGBA16F RWTexture2D<float4> _VariationMask;
 
 [numthreads(8, 8, 1)]
 void CS(uint3 id : SV_DispatchThreadID)

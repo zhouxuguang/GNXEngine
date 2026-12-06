@@ -9,7 +9,7 @@
 static const float OceanTwoPi = 6.283185307179586f;
 static const float OceanLengthScale = 4.0f;
 
-cbuffer OceanFFTParams : register(b0)
+cbuffer OceanFFTParams
 {
     float4 _FFTWaveParameters; // Depth, gravity, simulation time, repeat time.
     float4 _FFTBandParameters; // Low and high cutoffs, X and Z choppiness.

@@ -1,7 +1,7 @@
 #include "OceanFFT.hlsl"
 
-StructuredBuffer<JonswapParameters> _JonswapParameters : register(t1);
-OCEAN_RGBA16F RWTexture2DArray<float4> _InitialSpectrumTexture : register(u2);
+StructuredBuffer<JonswapParameters> _JonswapParameters;
+OCEAN_RGBA16F RWTexture2DArray<float4> _InitialSpectrumTexture;
 
 [numthreads(8, 8, 1)]
 void CS(uint3 id : SV_DispatchThreadID)

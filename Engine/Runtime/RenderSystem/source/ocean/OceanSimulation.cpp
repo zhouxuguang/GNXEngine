@@ -89,16 +89,21 @@ bool OceanSimulation::Initialize()
     const auto usage = TextureUsage::TextureUsageShaderRead | TextureUsage::TextureUsageShaderWrite;
     mInitialSpectrum = device->CreateTexture2DArray(kTexFormatRGBA16Float, usage, Resolution, Resolution, 1, Cascades);
     mSpectrum = device->CreateTexture2DArray(kTexFormatRGBA16Float, usage, Resolution, Resolution, 1, Cascades * 2);
+    mSpectrumScratch = device->CreateTexture2DArray(kTexFormatRGBA16Float, usage, Resolution, Resolution, 1, Cascades * 2);
     mDisplacement = device->CreateTexture2DArray(kTexFormatRGBA16Float, usage, Resolution, Resolution, 1, Cascades);
+    mDisplacementScratch = device->CreateTexture2DArray(kTexFormatRGBA16Float, usage, Resolution, Resolution, 1, Cascades);
     mSlope = device->CreateTexture2DArray(kTexFormatRG16Float, usage, Resolution, Resolution, 1, Cascades);
     mVariation = device->CreateTexture2D(kTexFormatRGBA16Float, usage, Resolution, Resolution, 1);
+    mVariationScratch = device->CreateTexture2D(kTexFormatRGBA16Float, usage, Resolution, Resolution, 1);
     mFrame = 0;
     mHasSpectrum = false;
     return mInitialize && mUpdate && mHorizontal && mVertical && mAssemble && mSpectralBands
         && mSpectralBands->IsValid()
         && mInitialSpectrum && mInitialSpectrum->IsValid() && mSpectrum && mSpectrum->IsValid()
+        && mSpectrumScratch && mSpectrumScratch->IsValid()
         && mDisplacement && mDisplacement->IsValid() && mSlope && mSlope->IsValid()
-        && mVariation && mVariation->IsValid();
+        && mDisplacementScratch && mDisplacementScratch->IsValid()
+        && mVariation && mVariation->IsValid() && mVariationScratch && mVariationScratch->IsValid();
 }
 
 bool OceanSimulation::Update(const CommandBufferPtr& commands, float timeSeconds, bool steadyFoam)
@@ -130,38 +135,51 @@ bool OceanSimulation::Update(const CommandBufferPtr& commands, float timeSeconds
     }
 
     commands->ResourceBarrier(mSpectrum, ResourceAccessType::ComputeShaderWrite);
-    commands->ResourceBarrier(mVariation, ResourceAccessType::ComputeShaderWrite);
+    commands->ResourceBarrier(mVariationScratch, ResourceAccessType::ComputeShaderWrite);
     encoder->SetComputePipeline(mUpdate);
     encoder->SetUniformBuffer("OceanFFTParams", parameters);
     encoder->SetTexture("_InitialSpectrumTexture", mInitialSpectrum);
     encoder->SetOutTexture("_SpectrumTexture", mSpectrum);
-    encoder->SetOutTexture("_VariationMask", mVariation);
+    encoder->SetOutTexture("_VariationMask", mVariationScratch);
     encoder->Dispatch(TextureGroups, TextureGroups, 1);
 
-    for (const auto& pipeline : {mHorizontal, mVertical})
+    // Keep input and output textures separate for Metal GPUs without RGBA16F read-write support.
+    const auto transform = [&](const ComputePipelinePtr& pipeline,
+                               const RCTexture2DArrayPtr& spectrumInput, const RCTexture2DPtr& variationInput,
+                               const RCTexture2DArrayPtr& spectrumOutput, const RCTexture2DPtr& variationOutput)
     {
-        commands->ResourceBarrier(mSpectrum, ResourceAccessType::ComputeShaderRead | ResourceAccessType::ComputeShaderWrite);
-        commands->ResourceBarrier(mVariation, ResourceAccessType::ComputeShaderRead | ResourceAccessType::ComputeShaderWrite);
+        commands->ResourceBarrier(spectrumInput, ResourceAccessType::ShaderRead);
+        commands->ResourceBarrier(variationInput, ResourceAccessType::ShaderRead);
+        commands->ResourceBarrier(spectrumOutput, ResourceAccessType::ComputeShaderWrite);
+        commands->ResourceBarrier(variationOutput, ResourceAccessType::ComputeShaderWrite);
         encoder->SetComputePipeline(pipeline);
-        encoder->SetOutTexture("_SpectrumTexture", mSpectrum);
-        encoder->SetOutTexture("_VariationMask", mVariation);
+        encoder->SetTexture("_SpectrumInput", spectrumInput);
+        encoder->SetTexture("_VariationInput", variationInput);
+        encoder->SetOutTexture("_SpectrumOutput", spectrumOutput);
+        encoder->SetOutTexture("_VariationOutput", variationOutput);
         encoder->Dispatch(1, Resolution, Cascades * 2 + 1);
-    }
+    };
+    transform(mHorizontal, mSpectrum, mVariationScratch, mSpectrumScratch, mVariation);
+    transform(mVertical, mSpectrumScratch, mVariation, mSpectrum, mVariationScratch);
 
     commands->ResourceBarrier(mSpectrum, ResourceAccessType::ShaderRead);
-    const auto readWrite = ResourceAccessType::ComputeShaderRead | ResourceAccessType::ComputeShaderWrite;
-    commands->ResourceBarrier(mVariation, readWrite);
-    commands->ResourceBarrier(mDisplacement, readWrite);
+    commands->ResourceBarrier(mVariationScratch, ResourceAccessType::ShaderRead);
+    commands->ResourceBarrier(mDisplacement, ResourceAccessType::ShaderRead);
+    commands->ResourceBarrier(mVariation, ResourceAccessType::ComputeShaderWrite);
+    commands->ResourceBarrier(mDisplacementScratch, ResourceAccessType::ComputeShaderWrite);
     commands->ResourceBarrier(mSlope, ResourceAccessType::ComputeShaderWrite);
     encoder->SetComputePipeline(mAssemble);
     encoder->SetUniformBuffer("OceanFFTParams", parameters);
     encoder->SetTexture("_SpectrumTexture", mSpectrum);
+    encoder->SetTexture("_VariationInput", mVariationScratch);
+    encoder->SetTexture("_PreviousDisplacement", mDisplacement);
     encoder->SetOutTexture("_VariationMask", mVariation);
-    encoder->SetOutTexture("_DisplacementTexture", mDisplacement);
+    encoder->SetOutTexture("_DisplacementTexture", mDisplacementScratch);
     encoder->SetOutTexture("_SlopeTexture", mSlope);
     encoder->Dispatch(TextureGroups, TextureGroups, 1);
     encoder->EndEncode();
 
+    mDisplacement.swap(mDisplacementScratch);
     commands->ResourceBarrier(mDisplacement, ResourceAccessType::ShaderRead);
     commands->ResourceBarrier(mSlope, ResourceAccessType::ShaderRead);
     commands->ResourceBarrier(mVariation, ResourceAccessType::ShaderRead);

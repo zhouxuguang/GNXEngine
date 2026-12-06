@@ -3,8 +3,10 @@
 
 #include "OceanFFT_Common.hlsl"
 
-OCEAN_RGBA16F RWTexture2DArray<float4> _SpectrumTexture : register(u2);
-OCEAN_RGBA16F RWTexture2D<float4> _VariationMask : register(u3);
+Texture2DArray<float4> _SpectrumInput;
+Texture2D<float4> _VariationInput;
+OCEAN_RGBA16F RWTexture2DArray<float4> _SpectrumOutput;
+OCEAN_RGBA16F RWTexture2D<float4> _VariationOutput;
 
 groupshared float4 OceanFFTScratch[2][OCEAN_FFT_SIZE];
 
@@ -12,11 +14,11 @@ void OceanTransformLine(uint2 coordinate, uint sampleIndex, uint layer)
 {
     if (layer == OCEAN_FFT_SPECTRUM_LAYERS)
     {
-        OceanFFTScratch[0][sampleIndex] = _VariationMask[coordinate];
+        OceanFFTScratch[0][sampleIndex] = _VariationInput.Load(int3(coordinate, 0));
     }
     else
     {
-        OceanFFTScratch[0][sampleIndex] = _SpectrumTexture[uint3(coordinate, layer)];
+        OceanFFTScratch[0][sampleIndex] = _SpectrumInput.Load(int4(coordinate, layer, 0));
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -41,11 +43,11 @@ void OceanTransformLine(uint2 coordinate, uint sampleIndex, uint layer)
     float4 result = OceanFFTScratch[OCEAN_FFT_STAGES & 1u][sampleIndex];
     if (layer == OCEAN_FFT_SPECTRUM_LAYERS)
     {
-        _VariationMask[coordinate] = result;
+        _VariationOutput[coordinate] = result;
     }
     else
     {
-        _SpectrumTexture[uint3(coordinate, layer)] = result;
+        _SpectrumOutput[uint3(coordinate, layer)] = result;
     }
 }
 
