@@ -222,12 +222,17 @@ void VKRenderEncoder::BeginDynamicRenderPass(const VkRenderingInfoKHR& renderInf
             }
         }
         
+        // The swapchain reuses its depth/stencil image across frames in the attachment layout.
+        const bool isSwapChainDepth = mPassImage.isPresentStage;
+        const VkImageLayout currentLayout = isSwapChainDepth
+            ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+        const VkAccessFlags srcAccessMask = isSwapChainDepth ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0;
         VulkanBufferUtil::InsertImageMemoryBarrier(
             mCommandBuffer,
             mPassImage.depthImage,
-            0,
+            srcAccessMask,
             dstAccessMask,
-            VK_IMAGE_LAYOUT_UNDEFINED,
+            currentLayout,
             targetLayout,
             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
@@ -269,7 +274,8 @@ void VKRenderEncoder::BeginDynamicRenderPass(const VkRenderingInfoKHR& renderInf
             mPassTexture.stencilTexture->SetCurrentLayout(targetLayout);
         }
     }
-    else if (mPassImage.stencilImage)
+    // The swapchain depth barrier already covers the stencil aspect of the same image.
+    else if (mPassImage.stencilImage && !mPassImage.isPresentStage)
     {
         // 从renderInfo获取目标布局
         VkImageLayout targetLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
