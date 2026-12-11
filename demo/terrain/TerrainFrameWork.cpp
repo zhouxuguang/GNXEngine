@@ -22,6 +22,8 @@
 #include "Runtime/BaseLib/include/LogService.h"
 #include <cmath>
 #include <algorithm>
+#include <cstdlib>
+#include <string_view>
 
 //=============================================================================
 // Helper: Create a default gradient skybox
@@ -225,8 +227,10 @@ void TerrainFrameWork::Resize(uint32_t width, uint32_t height)
     mTerrainComponent->SetMaterial(material);
     // Solid fill avoids backend-specific line rasterization rules.
     mTerrainComponent->SetWireframe(false);
-    mTerrainComponent->SetUseGPUCulling(false);
-    mTerrainComponent->SetUseMeshShader(true);
+    const char* gpuCull = std::getenv("GNX_TERRAIN_GPU_CULL");
+    const bool useGPUCulling = gpuCull && std::string_view(gpuCull) == "1";
+    mTerrainComponent->SetUseGPUCulling(useGPUCulling);
+    mTerrainComponent->SetUseMeshShader(!useGPUCulling);
 
     LOG_INFO("Terrain scene setup complete (TerrainComponent).");
 }

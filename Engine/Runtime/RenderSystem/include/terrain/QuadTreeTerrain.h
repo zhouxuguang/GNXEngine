@@ -94,6 +94,7 @@ public:
     const std::vector<mathutil::AxisAlignedBoxf>& GetLeafBounds() const { return mLeafBounds; }
     float GetWorldSize() const { return mWorldSize; }
     float GetHeightScale() const { return mHeightScale; }
+    float GetHeightRange() const { return mRoot.bounds.maximum.y - mRoot.bounds.minimum.y; }
     uint32_t GetGridSize() const { return mGridSize; }
 
     // 获取当前帧索引（供 TerrainComponent 三缓冲 UBO 使用）

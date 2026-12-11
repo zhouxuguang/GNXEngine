@@ -477,8 +477,20 @@ void QuadTreeTerrain::BuildPatchMetaBuffer()
             RenderCore::RCBufferDesc desc(allocSize,
                 RenderCore::RCBufferUsage::StorageBuffer,
                 RenderCore::StorageModeShared);
-            mPatchMetaBuffers[frameIdx] = renderDevice->CreateBuffer(desc, mPatchMetaData.data());
-            mPatchMetaBufferSizes[frameIdx] = allocSize;
+            auto buffer = renderDevice->CreateBuffer(desc);
+            if (buffer && buffer->IsValid())
+            {
+                if (void* mappedData = buffer->Map())
+                {
+                    memcpy(mappedData, mPatchMetaData.data(), dataSize);
+                    buffer->Unmap();
+                    mPatchMetaBuffers[frameIdx] = std::move(buffer);
+                    mPatchMetaBufferSizes[frameIdx] = allocSize;
+                    return;
+                }
+            }
+            mPatchMetaBuffers[frameIdx].reset();
+            mPatchMetaBufferSizes[frameIdx] = 0;
         }
     }
     else
@@ -634,12 +646,11 @@ void QuadTreeTerrain::BuildGPUPathData(const mathutil::Frustumf* frustum)
         }
         else
         {
-            uint32_t allocSize = dataSize + dataSize / 2;
-            RenderCore::RCBufferDesc desc(allocSize,
+            RenderCore::RCBufferDesc desc(dataSize,
                 RenderCore::RCBufferUsage::StorageBuffer,
                 RenderCore::StorageModeShared);
             mVisiblePatchMetaBuffers[frameIdx] = renderDevice->CreateBuffer(desc, mVisiblePatchMeta.data());
-            mVisiblePatchMetaBufferSizes[frameIdx] = allocSize;
+            mVisiblePatchMetaBufferSizes[frameIdx] = dataSize;
         }
     }
     else

@@ -26,7 +26,7 @@ NS_RENDERSYSTEM_BEGIN
 struct TerrainCullParams
 {
     uint32_t patchCount;              // 总 Patch 数量（来自 QuadTreeTerrain::GetPatchMetaCount()）
-    float maxHeight;                 // 地形最大高度（用于构建 AABB Y 轴范围）
+    float maxHeight;                   // 最大高差，与各 patch 的最小高度组成保守 AABB
 };
 
 /**
@@ -145,8 +145,6 @@ private:
     RenderCore::RCBufferPtr mVisibleCountBuffers[kFrameInFlightCount];
     RenderCore::RCBufferPtr mRetiredVisibleCountBuffer;   // resize 时延迟释放
 
-    // CommandBuffer 引用（用于创建 Compute Encoder）
-    CommandBufferPtr mCommandBuffer;
 };
 
 typedef std::shared_ptr<TerrainCullPass> TerrainCullPassPtr;

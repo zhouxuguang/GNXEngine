@@ -6,6 +6,38 @@ TerrainFrameWork.h
 
 target_link_libraries(terrain PRIVATE GNXEngine)
 
+if(NOT IOS AND NOT ANDROID)
+    set(terrain_shader_dir "${PROJECT_SOURCE_DIR}/Engine/Shader/built-in")
+    set(terrain_shader_output_dir "${PROJECT_SOURCE_DIR}/data_asset/Shader")
+    if(WIN32)
+        set(terrain_shader_formats spirv dxil)
+    elseif(APPLE)
+        set(terrain_shader_formats msl_macos spirv)
+    else()
+        set(terrain_shader_formats spirv)
+    endif()
+    set(terrain_shader_outputs)
+    foreach(shader IN ITEMS Terrain TerrainDepth TerrainCull)
+        foreach(format IN LISTS terrain_shader_formats)
+            set(output "${terrain_shader_output_dir}/${shader}.${format}.gnxasset")
+            add_custom_command(OUTPUT "${output}"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${terrain_shader_output_dir}"
+                COMMAND $<TARGET_FILE:shader_compile> "${terrain_shader_dir}/${shader}.shader" -a -f ${format} -o "${output}"
+                DEPENDS shader_compile "${terrain_shader_dir}/${shader}.shader"
+                    "${terrain_shader_dir}/GNXEngineVariables.hlsl"
+                    "${terrain_shader_dir}/GBufferCommon.hlsl"
+                    "${terrain_shader_dir}/TerrainCommon.hlsl"
+                    "${terrain_shader_dir}/Culling.hlsl"
+                    "${terrain_shader_dir}/Surface/IndexedDrawCommand.hlsl"
+                    "${terrain_shader_dir}/Surface/PatchCull.hlsl"
+                VERBATIM)
+            list(APPEND terrain_shader_outputs "${output}")
+        endforeach()
+    endforeach()
+    add_custom_target(terrain_demo_shaders DEPENDS ${terrain_shader_outputs})
+    add_dependencies(terrain terrain_demo_shaders)
+endif()
+
 # iOS 打包必需：Bundle Identifier + 自定义 Info.plist（含 UILaunchScreen/方向）
 if(IOS)
     set_target_properties(terrain PROPERTIES

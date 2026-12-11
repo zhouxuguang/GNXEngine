@@ -69,6 +69,8 @@ bool TerrainCullPass::Initialize()
         return true;
 
     CreateCullPipeline();
+    if (!mCullPipeline)
+        return false;
 
     // 创建参数 UBO（每帧一个，避免跨帧 SetData 竞态）
     for (uint32_t i = 0; i < kFrameInFlightCount; ++i)
@@ -94,8 +96,8 @@ void TerrainCullPass::CreateCullPipeline()
 {
     ShaderAssetString shaderAsset = LoadShaderAsset("TerrainCull");
 
-    mCullPipeline = GetRenderDevice()->CreateComputePipeline(
-        *shaderAsset.computeShader);
+    if (shaderAsset.computeShader)
+        mCullPipeline = GetRenderDevice()->CreateComputePipeline(*shaderAsset.computeShader);
 
     if (!mCullPipeline)
     {
@@ -198,7 +200,8 @@ TerrainCullOutput TerrainCullPass::DispatchCull(
     auto& visibleCount = mVisibleCountBuffers[fi];
     auto& cullParamsUBO = mCullParamsUBOs[fi];
 
-    if (!mCullPipeline || !cullParamsUBO || !indirectArgs || !visibleCount || !patchMetaSSBO || !commandBuffer)
+    if (params.patchCount == 0 || !mCullPipeline || !cullParamsUBO ||
+        !indirectArgs || !visibleCount || !patchMetaSSBO || !cameraUBO || !commandBuffer)
     {
         LOG_WARN("TerrainCullPass::DispatchCull: Missing required resources, skipping");
         return { nullptr, nullptr, 0 };
@@ -207,6 +210,10 @@ TerrainCullOutput TerrainCullPass::DispatchCull(
     // ---- CPU 端清零（per-frame buffer 安全：该帧 slot 已被 fence 保护） ----
     ZeroFillBuffer(visibleCount, 4);
     ZeroFillBuffer(indirectArgs, params.patchCount * sizeof(RenderCore::DrawIndexedIndirectCommand));
+
+    commandBuffer->ResourceBarrier(patchMetaSSBO, ResourceAccessType::ShaderRead);
+    commandBuffer->ResourceBarrier(indirectArgs, ResourceAccessType::ComputeShaderWrite);
+    commandBuffer->ResourceBarrier(visibleCount, ResourceAccessType::ComputeShaderWrite);
 
     // ---- 创建 Compute Encoder ----
     ComputeEncoderPtr computeEncoder = commandBuffer->CreateComputeEncoder();
@@ -273,8 +280,6 @@ TerrainCullOutput TerrainCullPass::AddToFrameGraph(
     RenderCore::UniformBufferPtr cameraUBO,
     uint32_t frameIndex)
 {
-    mCommandBuffer = commandBuffer;
-
     uint32_t fi = frameIndex % kFrameInFlightCount;
 
     // 确保缓冲区就绪
@@ -285,7 +290,8 @@ TerrainCullOutput TerrainCullPass::AddToFrameGraph(
     auto& visibleCount = mVisibleCountBuffers[fi];
     auto& cullParamsUBO = mCullParamsUBOs[fi];
 
-    if (!mCullPipeline || !cullParamsUBO || !indirectArgs || !visibleCount || !patchMetaSSBO)
+    if (params.patchCount == 0 || !mCullPipeline || !cullParamsUBO ||
+        !indirectArgs || !visibleCount || !patchMetaSSBO || !cameraUBO || !commandBuffer)
     {
         LOG_WARN("TerrainCullPass: Missing required resources, skipping cull pass");
         return { nullptr, nullptr, 0 };
@@ -308,16 +314,19 @@ TerrainCullOutput TerrainCullPass::AddToFrameGraph(
             builder.SetSideEffect();
             builder.EnableAsyncCompute(false);
         },
-        [this, fi, params, patchMetaSSBO, cameraUBO](const CullPassData&, FrameGraphPassResources& resources, void*)
+        [this, fi, params, patchMetaSSBO, cameraUBO, commandBuffer](const CullPassData&, FrameGraphPassResources& resources, void*)
         {
             auto& indirectArgsBuf = mIndirectArgsBuffers[fi];
             auto& visibleCountBuf = mVisibleCountBuffers[fi];
             auto& cullParamsUBO = mCullParamsUBOs[fi];
 
             float debugColor[4] = {0.2f, 0.8f, 0.2f, 1.0f};
-            SCOPED_DEBUGMARKER_EVENT(mCommandBuffer, resources.GetPassName().c_str(), debugColor);
+            SCOPED_DEBUGMARKER_EVENT(commandBuffer, resources.GetPassName().c_str(), debugColor);
 
-            ComputeEncoderPtr computeEncoder = mCommandBuffer->CreateComputeEncoder();
+            commandBuffer->ResourceBarrier(patchMetaSSBO, ResourceAccessType::ShaderRead);
+            commandBuffer->ResourceBarrier(indirectArgsBuf, ResourceAccessType::ComputeShaderWrite);
+            commandBuffer->ResourceBarrier(visibleCountBuf, ResourceAccessType::ComputeShaderWrite);
+            ComputeEncoderPtr computeEncoder = commandBuffer->CreateComputeEncoder();
             if (!computeEncoder)
             {
                 LOG_ERROR("TerrainCullPass: Failed to create compute encoder");
@@ -351,8 +360,8 @@ TerrainCullOutput TerrainCullPass::AddToFrameGraph(
             computeEncoder->EndEncode();
 
             // 管线屏障：Compute Shader 写入 → Indirect Draw 读取
-            mCommandBuffer->ResourceBarrier(indirectArgsBuf, RenderCore::ResourceAccessType::IndirectCommandRead);
-            mCommandBuffer->ResourceBarrier(visibleCountBuf, RenderCore::ResourceAccessType::IndirectCommandRead);
+            commandBuffer->ResourceBarrier(indirectArgsBuf, RenderCore::ResourceAccessType::IndirectCommandRead);
+            commandBuffer->ResourceBarrier(visibleCountBuf, RenderCore::ResourceAccessType::IndirectCommandRead);
         }
     );
 

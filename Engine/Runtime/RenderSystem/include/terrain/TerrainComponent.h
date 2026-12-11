@@ -230,6 +230,8 @@ private:
      * 绑定材质漫反射纹理（G-Buffer 和 Depth 路径共用）。
      */
     void BindMaterialTextures(class RenderEncoder* renderEncoder);
+    void FlushFrameData();
+    void DrawGPUCulledPatches(class RenderEncoder* renderEncoder, const RCBufferPtr& indexBuffer);
 
     QuadTreeTerrain* mQuadTreeTerrain;
     MaterialPtr      mMaterial;

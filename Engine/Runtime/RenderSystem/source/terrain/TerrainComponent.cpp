@@ -124,7 +124,7 @@ void TerrainComponent::EnsureCullParamsUBO()
     cbTerrainCullParams params;
     memset(&params, 0, sizeof(params));
     params.patchCount = mQuadTreeTerrain->GetPatchMetaCount();
-    params.maxHeight  = mQuadTreeTerrain->GetHeightScale();
+    params.maxHeight  = mQuadTreeTerrain->GetHeightRange();
 
     uint32_t frameIdx = mQuadTreeTerrain->GetFrameIndex() % kFrameInFlightCount;
 
@@ -162,6 +162,32 @@ void TerrainComponent::PrepareGPUPathData(const Frustumf* frustum)
 // GPU 驱动渲染路径（G-Buffer）
 //=============================================================================
 
+void TerrainComponent::FlushFrameData()
+{
+    if (mFrameDataFlushed)
+        return;
+
+    mQuadTreeTerrain->FlushFrameData();
+    mFrameDataFlushed = true;
+}
+
+void TerrainComponent::DrawGPUCulledPatches(RenderEncoder* encoder, const RCBufferPtr& indexBuffer)
+{
+    const auto& output = mLastCullOutput;
+    constexpr uint32_t stride = sizeof(DrawIndexedIndirectCommand);
+    if (GetRenderDevice()->GetRenderDeviceType() == RenderDeviceType::METAL)
+    {
+        // The count is written later on this same command buffer. Encode every
+        // slot on Metal; the cull pass clears the unused commands to zero.
+        encoder->DrawIndexedPrimitivesIndirect(PrimitiveMode_TRIANGLES, indexBuffer, 0,
+            output.indirectArgsBuffer, 0, output.indirectArgsCount, stride, IndexType_UInt);
+        return;
+    }
+    encoder->DrawIndexedPrimitivesIndirectCount(PrimitiveMode_TRIANGLES, indexBuffer, 0,
+        output.indirectArgsBuffer, 0, output.visibleCountBuffer, 0,
+        output.indirectArgsCount, stride, IndexType_UInt);
+}
+
 void TerrainComponent::Render(RenderEncoder* renderEncoder,
                                UniformBufferPtr cameraUBO,
                                UniformBufferPtr objectUBO,
@@ -172,11 +198,7 @@ void TerrainComponent::Render(RenderEncoder* renderEncoder,
         return;
 
     // 推进帧索引并上传 SSBO 到 GPU（必须在 vkWaitForFences 之后，每帧仅执行一次）
-    if (!mFrameDataFlushed)
-    {
-        mQuadTreeTerrain->FlushFrameData();
-        mFrameDataFlushed = true;
-    }
+    FlushFrameData();
 
     // ========================================================================
     // 路径选择：Mesh Shader > GPU 剔除（Indirect Draw） > CPU 实例化绘制
@@ -245,19 +267,7 @@ void TerrainComponent::RenderGPUCulled(RenderEncoder* renderEncoder,
     // 材质纹理
     BindMaterialTextures(renderEncoder);
 
-    // ---- Indirect Draw：drawCount 由 GPU visibleCount buffer 提供 ----
-    renderEncoder->DrawIndexedPrimitivesIndirectCount(
-        PrimitiveMode_TRIANGLES,
-        templateIB,
-        0,                                    // indexBufferOffset
-        mLastCullOutput.indirectArgsBuffer,   // indirect args（GPU 写入）
-        0,                                    // indirectBufferOffset
-        mLastCullOutput.visibleCountBuffer,   // countBuffer（GPU 写入的实际可见数量）
-        0,                                    // countBufferOffset
-        mLastCullOutput.indirectArgsCount,    // maxDrawCount = 缓冲区容量
-        sizeof(RenderCore::DrawIndexedIndirectCommand),  // stride
-        IndexType_UInt                        // 模板索引为 32 位
-    );
+    DrawGPUCulledPatches(renderEncoder, templateIB);
 }
 
 //=============================================================================
@@ -340,11 +350,7 @@ void TerrainComponent::RenderDepthOnly(RenderEncoder* renderEncoder,
         return;
 
     // 推进帧索引并上传 SSBO 到 GPU（必须在 vkWaitForFences 之后，每帧仅执行一次）
-    if (!mFrameDataFlushed)
-    {
-        mQuadTreeTerrain->FlushFrameData();
-        mFrameDataFlushed = true;
-    }
+    FlushFrameData();
 
     // 路径选择：Mesh Shader > GPU 剔除 > CPU 实例化
     if (IsUsingMeshShader())
@@ -403,19 +409,7 @@ void TerrainComponent::RenderDepthGPUCulled(RenderEncoder* renderEncoder,
 
     renderEncoder->SetVertexBuffer(mQuadTreeTerrain->GetTemplateVB(), 0, 0);
 
-    // Indirect Draw（drawCount 由 GPU visibleCount buffer 提供）
-    renderEncoder->DrawIndexedPrimitivesIndirectCount(
-        PrimitiveMode_TRIANGLES,
-        templateIB,
-        0,
-        mLastCullOutput.indirectArgsBuffer,
-        0,
-        mLastCullOutput.visibleCountBuffer,
-        0,
-        mLastCullOutput.indirectArgsCount,
-        sizeof(RenderCore::DrawIndexedIndirectCommand),
-        IndexType_UInt                        // 模板索引为 32 位
-    );
+    DrawGPUCulledPatches(renderEncoder, templateIB);
 }
 
 //=============================================================================
@@ -670,9 +664,8 @@ void TerrainComponent::DispatchGPUCull(CommandBufferPtr commandBuffer,
         return;
     }
 
-    // 构建全部 patch 元数据缓冲区（不仅是可见的 — GPU 负责剔除）
-    // 注意：BuildPatchMetaBuffer() 在 BuildGPUPathData 内部调用，或我们直接调用
-    // 对于 GPU 路径，我们需要从 GetPatchMetaBuffer() 获取完整缓冲区
+    // The cull pass and both draw passes must read the same frame's PatchMeta.
+    FlushFrameData();
     auto allPatchMeta = mQuadTreeTerrain->GetPatchMetaBuffer();
     uint32_t totalPatchCount = mQuadTreeTerrain->GetPatchMetaCount();
 
@@ -687,7 +680,7 @@ void TerrainComponent::DispatchGPUCull(CommandBufferPtr commandBuffer,
 
     TerrainCullParams params;
     params.patchCount = totalPatchCount;
-    params.maxHeight = mQuadTreeTerrain->GetHeightScale();
+    params.maxHeight = mQuadTreeTerrain->GetHeightRange();
 
     // 分发 compute shader 剔除
     uint32_t frameIndex = mQuadTreeTerrain->GetFrameIndex();
@@ -714,6 +707,7 @@ void TerrainComponent::DispatchCullViaFrameGraph(FrameGraph& frameGraph,
         return;
     }
 
+    FlushFrameData();
     auto allPatchMeta = mQuadTreeTerrain->GetPatchMetaBuffer();
     uint32_t totalPatchCount = mQuadTreeTerrain->GetPatchMetaCount();
 
@@ -728,7 +722,7 @@ void TerrainComponent::DispatchCullViaFrameGraph(FrameGraph& frameGraph,
 
     TerrainCullParams params;
     params.patchCount = totalPatchCount;
-    params.maxHeight = mQuadTreeTerrain->GetHeightScale();
+    params.maxHeight = mQuadTreeTerrain->GetHeightRange();
 
     // 注册到 FrameGraph 作为 Compute Pass
     uint32_t frameIndex = mQuadTreeTerrain->GetFrameIndex();
