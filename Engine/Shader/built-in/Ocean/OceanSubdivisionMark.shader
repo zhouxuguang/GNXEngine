@@ -10,17 +10,17 @@ void CS(uint3 id : SV_DispatchThreadID)
 
     uint key = gOceanCurrentKeys[id.x];
     uint depth = firstbithigh(key) - 1;
-    if (depth >= OCEAN_SUBDIVISION_MAX_DEPTH)
+    if (depth >= ADAPTIVE_TRIANGLE_MAX_DEPTH)
         return;
 
-    OceanSubdivisionTriangle patchTriangle = OceanSubdivisionDecode(key);
+    AdaptiveTriangle patchTriangle = AdaptiveTriangleDecode(key);
     if (OceanSubdivisionEdgePixels(patchTriangle) <= gOceanTargetEdgePixels || !OceanSubdivisionVisible(patchTriangle))
         return;
 
     uint slot = OceanSubdivisionFind(key);
     for (;;)
     {
-        uint neighborKey = OceanSubdivisionDiamond(patchTriangle, depth);
+        uint neighborKey = AdaptiveTriangleDiamond(patchTriangle, depth);
         if (neighborKey == 0)
         {
             InterlockedOr(gOceanSplitFlagsOut[slot], 1);
@@ -44,7 +44,7 @@ void CS(uint3 id : SV_DispatchThreadID)
         slot = OceanSubdivisionFind(key);
         if (slot > gOceanHashMask)
             return;
-        patchTriangle = OceanSubdivisionDecode(key);
+        patchTriangle = AdaptiveTriangleDecode(key);
         --depth;
     }
 }

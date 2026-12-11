@@ -2,7 +2,7 @@
 
 bool OceanSubdivisionCanMerge(uint parentKey)
 {
-    OceanSubdivisionTriangle parent = OceanSubdivisionDecode(parentKey);
+    AdaptiveTriangle parent = AdaptiveTriangleDecode(parentKey);
     if (OceanSubdivisionEdgePixels(parent) >= 0.8 * gOceanTargetEdgePixels)
         return false;
 
@@ -13,7 +13,7 @@ bool OceanSubdivisionCanMerge(uint parentKey)
     if (gOceanSplitFlags[sibling0] != 0 || gOceanSplitFlags[sibling1] != 0)
         return false;
 
-    uint neighbor = OceanSubdivisionDiamond(parent, firstbithigh(parentKey) - 1);
+    uint neighbor = AdaptiveTriangleDiamond(parent, firstbithigh(parentKey) - 1);
     if (neighbor == 0)
         return true;
 

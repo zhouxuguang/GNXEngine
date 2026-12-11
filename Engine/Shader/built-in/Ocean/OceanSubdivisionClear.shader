@@ -1,4 +1,7 @@
 #include "OceanSubdivisionCompute.hlsl"
+#include "../Surface/IndexedDrawCommand.hlsl"
+
+RWStructuredBuffer<IndexedDrawCommand> gOceanDrawArguments;
 
 [numthreads(128, 1, 1)]
 void CS(uint3 id : SV_DispatchThreadID)
@@ -8,11 +11,7 @@ void CS(uint3 id : SV_DispatchThreadID)
     if (id.x == 0)
     {
         gOceanNextCount[0] = 0;
-        // DrawIndexedIndirectCommand is five consecutive 32-bit words.
-        gOceanDrawArguments[0] = 3 * OCEAN_SUBDIVISION_PATCH_SEGMENTS * OCEAN_SUBDIVISION_PATCH_SEGMENTS;
-        gOceanDrawArguments[1] = 0;
-        gOceanDrawArguments[2] = 0;
-        gOceanDrawArguments[3] = 0;
-        gOceanDrawArguments[4] = 0;
+        const uint indexCount = 3 * OCEAN_SUBDIVISION_PATCH_SEGMENTS * OCEAN_SUBDIVISION_PATCH_SEGMENTS;
+        gOceanDrawArguments[0] = MakeIndexedDrawCommand(indexCount, 0, 0);
     }
 }

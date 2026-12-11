@@ -37,6 +37,10 @@ foreach(shader IN LISTS ocean_shaders)
             COMMAND $<TARGET_FILE:shader_compile> "${source}" -a -f ${format} -o "${output}"
             DEPENDS shader_compile "${source}" ${ocean_headers}
                 "${ocean_shader_dir}/../FullscreenTriangle.hlsl"
+                "${ocean_shader_dir}/../Culling.hlsl"
+                "${ocean_shader_dir}/../Surface/AdaptiveTriangle.hlsl"
+                "${ocean_shader_dir}/../Surface/IndexedDrawCommand.hlsl"
+                "${ocean_shader_dir}/../Surface/PatchCull.hlsl"
             VERBATIM)
         list(APPEND ocean_outputs "${output}")
     endforeach()
