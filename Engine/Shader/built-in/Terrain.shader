@@ -55,7 +55,7 @@ VertexOutput VS(VertexInput input)
     // Sample heightmap: convert world XZ to UV [0,1]
     float u = (worldX + _HalfWorldSize) / _WorldSize;
     float v = (worldZ + _HalfWorldSize) / _WorldSize;
-    float height = gHeightmap.SampleLevel(gHeightmapSam, float2(u, v), 0);
+    float height = TerrainPatchHeight(gHeightmap, gHeightmapSam, meta, input.position.xz, float2(u, v));
     float worldY = height;  // heightmap already stores world-space Y
 
     // Compute normal from heightmap finite differences

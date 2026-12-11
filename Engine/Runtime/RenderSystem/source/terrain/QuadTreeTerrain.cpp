@@ -1438,7 +1438,7 @@ void QuadTreeTerrain::Update(const Vector3f& cameraPos,
     UpdateNode(&mRoot, cameraPos);
 
     // 强制邻居约束：相邻叶节点层级差最多为 1
-    //EnforceNeighborConstraint();
+    EnforceNeighborConstraint();
 
     // 收集所有叶节点
     mLeafNodes.clear();
