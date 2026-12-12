@@ -5,7 +5,7 @@
 //  代码审计缺陷的「复现 + 回归」测试。
 //
 //  约定：
-//    * 每个 TEST_CASE 对应审计报告 doc/BugAuditReport.md 中的一条缺陷（BUG-xx）；
+//    * BUG-xx 用例对应审计报告 doc/BugAuditReport.md 中的缺陷；
 //    * 注释里给出缺陷的文件:行号与触发条件；
 //    * 这些用例在修复前应当失败（部分为确定性崩溃），修复后必须全部通过。
 //
@@ -23,6 +23,7 @@
 #include "Runtime/ImageCodec/include/ImageDecoder.h"
 #include "Runtime/ImageCodec/include/VImage.h"
 #include "Runtime/RenderSystem/include/Camera.h"
+#include "Runtime/RenderSystem/include/FrameGraph/FrameGraph.h"
 #include "Runtime/RenderCore/include/RenderDefine.h"
 
 #include <cmath>
@@ -216,4 +217,61 @@ TEST_CASE("BUG-03b Camera 未 SetLens 时修改近平面不得崩坏投影", "[b
         REQUIRE_FALSE(std::isnan(v));
         REQUIRE_FALSE(std::isinf(v));
     }
+}
+
+TEST_CASE("FrameGraph 保留临时资源直到最后一个只读副作用 Pass 完成", "[bugfix][framegraph]")
+{
+    using namespace RenderSystem;
+
+    struct TrackedResource
+    {
+        struct Desc {};
+
+        void create(const Desc&, void*) { alive = true; }
+        void destroy(const Desc&, void* allocator)
+        {
+            alive = false;
+            ++*static_cast<int*>(allocator);
+        }
+
+        bool alive = false;
+    };
+
+    FrameGraph graph;
+    auto output = graph.AddPass<FrameGraphResource>("Producer",
+        [](FrameGraph::Builder& builder, FrameGraphResource& id)
+        {
+            id = builder.Write(builder.Create<TrackedResource>("Temporary", {}));
+        },
+        [](const FrameGraphResource&, FrameGraphPassResources&, void*) {});
+
+    int destructions = 0;
+    bool readerRan = false;
+    graph.AddPass("Present",
+        [output](FrameGraph::Builder& builder, FrameGraph::NoData&)
+        {
+            (void)builder.Read(output);
+            builder.SetSideEffect();
+        },
+        [&](const FrameGraph::NoData&, FrameGraphPassResources& resources, void*)
+        {
+            readerRan = true;
+            CHECK(resources.Get<TrackedResource>(output).alive);
+            CHECK(destructions == 0);
+        });
+
+    graph.AddPass("Unused read",
+        [output](FrameGraph::Builder& builder, FrameGraph::NoData&)
+        {
+            (void)builder.Read(output);
+        },
+        [](const FrameGraph::NoData&, FrameGraphPassResources&, void*)
+        {
+            FAIL("只读且无副作用的 Pass 应被剔除");
+        });
+
+    graph.Compile();
+    graph.Execute(nullptr, &destructions);
+    CHECK(readerRan);
+    CHECK(destructions == 1);
 }

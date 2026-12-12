@@ -69,7 +69,7 @@ void FrameGraph::Compile()
 
 	for (auto& pass : mPassNodes)
 	{
-		if (pass.mRefCount == 0) continue;
+		if (!pass.canExecute()) continue;
 
 		for (const auto id : pass.mCreates)
 			_getResourceEntry(id).mProducer = &pass;

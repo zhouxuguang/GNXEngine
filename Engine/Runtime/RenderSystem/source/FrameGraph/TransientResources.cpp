@@ -55,7 +55,7 @@ void HeartBeat(std::vector<T> &objects, std::unordered_map<std::size_t, Resource
                 idleTime += deltaTime;
                 if (idleTime >= kMaxIdleTime)
                 {
-                    object = nullptr;
+                    std::erase(objects, object);
                     objectIt = pool.erase(objectIt);
                 }
                 else
@@ -66,15 +66,6 @@ void HeartBeat(std::vector<T> &objects, std::unordered_map<std::size_t, Resource
 			++poolIt;
 		}
 	}
-	// 清理空对象并从缓存中移除
-	objects.erase(std::remove_if(objects.begin(), objects.end(),
-		[](auto& object) {
-			if (!object)
-			{
-				return true;
-			}
-			return false;
-		}), objects.end());
 }
 
 } // namespace
@@ -128,49 +119,34 @@ RenderCore::RCTexturePtr TransientResources::acquireTexture(const FrameGraphText
 {
     const auto h = std::hash<FrameGraphTexture::Desc>{}(desc);
     auto &pool = mTexturePools[h];
-    if (pool.empty())
+    RenderCore::RCTexturePtr texture;
+    if (!pool.empty())
     {
-        RenderCore::RCTexturePtr texture = nullptr;
-        if (desc.depth > 0)
+        texture = std::move(pool.back().resource);
+        pool.pop_back();
+    }
+
+    if (!texture)
+    {
+        constexpr auto usage = RenderCore::TextureUsage::TextureUsageShaderRead |
+                               RenderCore::TextureUsage::TextureUsageRenderTarget;
+        if (desc.depth == 1)
         {
-            texture = mRenderDevice->CreateTexture2D(desc.format,
-                                            RenderCore::TextureUsage::TextureUsageShaderRead | RenderCore::TextureUsage::TextureUsageRenderTarget,
-                                            desc.extent.width, desc.extent.height, desc.numMipLevels);
+            texture = mRenderDevice->CreateTexture2D(desc.format, usage, desc.extent.width,
+                                                     desc.extent.height, desc.numMipLevels);
         }
         else
         {
-            texture = mRenderDevice->CreateTexture3D(desc.format,
-                                            RenderCore::TextureUsage::TextureUsageShaderRead | RenderCore::TextureUsage::TextureUsageRenderTarget,
-                                            desc.extent.width, desc.extent.height, desc.depth, desc.numMipLevels);
+            texture = mRenderDevice->CreateTexture3D(desc.format, usage, desc.extent.width,
+                                                     desc.extent.height, desc.depth, desc.numMipLevels);
         }
-
-        // 设置调试名称
-        SetDebugName(texture, desc.name);
-
-        mTextures.push_back(texture);
-        auto ptr = mTextures.back();
-        return ptr;
-    }
-    else
-    {
-        auto texture = pool.back().resource;
-        pool.pop_back();
-
-        // 检查从池中取出的资源是否有效
         if (!texture)
-        {
-            // 如果池中的资源无效，创建新资源
-            texture = mRenderDevice->CreateTexture2D(desc.format,
-                                            RenderCore::TextureUsage::TextureUsageShaderRead | RenderCore::TextureUsage::TextureUsageRenderTarget,
-                                            desc.extent.width, desc.extent.height, desc.numMipLevels);
-            mTextures.push_back(texture);
-        }
-
-        // 从资源池复用时也要更新名称
-        SetDebugName(texture, desc.name);
-
-        return texture;
+            return nullptr;
+        mTextures.push_back(texture);
     }
+
+    SetDebugName(texture, desc.name);
+    return texture;
 }
 
 void TransientResources::releaseTexture(const FrameGraphTexture::Desc &desc, RenderCore::RCTexturePtr texture)
