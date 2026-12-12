@@ -649,34 +649,13 @@ void MTLRenderDevice::InitializeFeatures()
     // float64 (double)：Metal shading language 不支持 double
     mFeatures.shader.float64 = false;
 
-    // Mesh / Task Shader (Object / Mesh Pipeline):
-    //   要求: macOS 14+ (M3+) 或 iOS 17+ (A17+), 且需 Apple GPU (Mac2 family)
-    mFeatures.shader.meshShader = false;
-    mFeatures.shader.taskShader = false;
-#if TARGET_OS_OSX
-    #if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
-    if (@available(macOS 14.0, *))
-    {
-        // Mac2 family 包含 Apple Silicon M1+，均支持 Object/Mesh Pipeline
-        if ([device supportsFamily:MTLGPUFamilyMac2])
-        {
-            mFeatures.shader.meshShader = true;
-            mFeatures.shader.taskShader = true;
-        }
-    }
-    #endif
-#elif TARGET_OS_IPHONE || TARGET_OS_SIMULATOR
-    #if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 170000
-    if (@available(iOS 17.0, *))
-    {
-        if ([device supportsFamily:MTLGPUFamilyApple5])
-        {
-            mFeatures.shader.meshShader = true;
-            mFeatures.shader.taskShader = true;
-        }
-    }
-    #endif
-#endif
+    // Apple family 9 introduced hardware-accelerated mesh shading.
+    // Mac2 and Metal3 report API feature sets, which can include Intel GPUs.
+    bool hardwareMeshShading = false;
+    if (@available(macOS 14.0, iOS 17.0, *))
+        hardwareMeshShading = [device supportsFamily:MTLGPUFamilyApple9];
+    mFeatures.shader.meshShader = hardwareMeshShading;
+    mFeatures.shader.taskShader = hardwareMeshShading;
 
     // Ray Tracing: MPSAccelerationStructure (macOS 12+ / iOS 16+, Apple Silicon)
     mFeatures.shader.rayTracing = false;
