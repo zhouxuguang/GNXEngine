@@ -240,3 +240,13 @@ cd build && ctest
 - `meshshader` — Mesh Shader 示例
 - `ssao` — 屏幕空间环境光遮蔽
 - `lumen` / `nanite` — 实验性功能
+
+### Demo 效果图
+
+| | |
+|---|---|
+| ![PBR](doc/demo/pbr.jpg) PBR / IBL | ![Ocean](doc/demo/ocean.jpg) 海洋 |
+| ![Atmosphere](doc/demo/atmosphere.jpg) 大气散射 | ![Terrain](doc/demo/terrain.jpg) 地形 |
+| ![VirtualTexture](doc/demo/virtualtexture.jpg) 虚拟纹理 | ![SSAO](doc/demo/ssao.jpg) SSAO |
+| ![SSR](doc/demo/ssr.jpg) SSR | ![MeshShader](doc/demo/meshshader.jpg) Mesh Shader |
+| ![Meshlet](doc/demo/meshlet.jpg) Meshlet | ![Nanite](doc/demo/nanite.jpg) Nanite |
