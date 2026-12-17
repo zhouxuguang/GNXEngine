@@ -258,7 +258,10 @@ ShaderCodePtr DXCompilerUtil::compileHLSLToSPIRV(const std::string& shaderFile, 
     // 只对 PS 开启：VS 的顶点输入保留与否会改变顶点布局（VertexDesc），
     // 而 mesh 的顶点缓冲槽位（如地球的 0/1/3）依赖 VS 输入被 DCE 后的结果，
     // 因此 VS 维持原行为，避免破坏既有顶点布局约定。
-    if (shaderStage == ShaderStage_Fragment)
+    // Metal does not need D3D signature ordering. Preserving every interface
+    // also retains unused groupshared payloads in fragment entry points,
+    // which SPIRV-Cross emits as illegal threadgroup variables in MSL.
+    if (shaderStage == ShaderStage_Fragment && renderType != RenderDeviceType::METAL)
     {
         arguments.push_back(L"-fspv-preserve-interface");
     }
