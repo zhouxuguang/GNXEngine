@@ -73,6 +73,10 @@ RenderCore::ResourceAccessType FrameGraphBuffer::DetermineAccessFlags(const Desc
 	if (flags != FrameGraph::kFlagsIgnored)
 	{
 		// Check for specific access flags
+		if ((accessFlags & RenderCore::ResourceAccessType::IndirectCommandRead) != static_cast<RenderCore::ResourceAccessType>(0))
+		{
+			return RenderCore::ResourceAccessType::IndirectCommandRead;
+		}
 		if ((accessFlags & RenderCore::ResourceAccessType::ShaderRead) != static_cast<RenderCore::ResourceAccessType>(0))
 		{
 			return RenderCore::ResourceAccessType::ShaderRead;
