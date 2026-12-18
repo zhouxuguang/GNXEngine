@@ -312,6 +312,13 @@ void VKRenderDevice::Resize(uint32_t width, uint32_t height)
     // 否则会把命令提交到正在被释放/重建的同步对象上。
     VulkanQueueAccess queueAccess(*mVulkanContext);
 
+    // A minimized surface can have zero extent even when the requested size is nonzero.
+    VkSurfaceCapabilitiesKHR capabilities = {};
+    if (!mVulkanContext->surfaceKhr ||
+        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(mVulkanContext->physicalDevice, mVulkanContext->surfaceKhr, &capabilities) != VK_SUCCESS ||
+        capabilities.currentExtent.width == 0 || capabilities.currentExtent.height == 0)
+        return;
+
     // 设备级空闲：下面会重建 fence/semaphore 与命令缓冲区，
     // 只等图形队列覆盖不到提交到计算/传输队列的工作
     vkDeviceWaitIdle(mVulkanContext->device);
@@ -427,6 +434,9 @@ void VKRenderDevice::OnWindowRestored(const NativeWindow& nativeWindow)
     {
         mSwapChain->CreateSwapChain(mVulkanContext, width, height, vSync);
     }
+
+    if (mSwapChain->GetSwapChain() == VK_NULL_HANDLE)
+        return;
 
     // 重建命令缓冲区与同步对象（旧的可能引用了失效的 swapchain 图像）
     ReleaseCommandBuffers();
@@ -677,9 +687,14 @@ RCTexture2DArrayPtr VKRenderDevice::CreateTexture2DArray(TextureFormat format,
 CommandBufferPtr VKRenderDevice::CreateCommandBuffer()
 {
     mVulkanContext->upLoadPool.Update(mVulkanContext->device);
-    if (mSwapChain == nullptr || mSwapChain->GetSwapChain() == VK_NULL_HANDLE)
-    {
+    if (mSwapChain == nullptr)
         return nullptr;
+
+    if (mSwapChain->GetSwapChain() == VK_NULL_HANDLE)
+    {
+        Resize(mSwapChain->GetWidth(), mSwapChain->GetHeight());
+        if (mSwapChain->GetSwapChain() == VK_NULL_HANDLE)
+            return nullptr;
     }
 
     // 防御（放在最前面）：mCurrentFrame 必须落在所有按帧槽位索引的数组范围内，
@@ -721,7 +736,7 @@ CommandBufferPtr VKRenderDevice::CreateCommandBuffer()
 
     // 等待当前帧槽位的上一帧完成（有限超时，防止 fence 泄漏导致永久死锁/卡住）。
     // 注意：不能在这里 reset fence —— 必须等 vkAcquireNextImageKHR 成功之后再 reset，
-    // 否则 acquire 返回 OUT_OF_DATE/SUBOPTIMAL/SURFACE_LOST/TIMEOUT 提前 return 时，
+    // 否则 acquire 返回 OUT_OF_DATE/SURFACE_LOST/TIMEOUT 提前 return 时，
     // fence 已被 reset 却没有任何 submit 会 signal 它，下一帧 vkWaitForFences 将永久阻塞
     // （表现为"卡住"）。改用有限超时：超时则跳过本帧，下一帧重试。
     const uint64_t kFenceTimeoutNanos = 5000000000ULL; // 5s
@@ -772,7 +787,7 @@ CommandBufferPtr VKRenderDevice::CreateCommandBuffer()
                  mNextFrameIndex, (int)res);
     }
 
-	if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR)
+	if (res == VK_ERROR_OUT_OF_DATE_KHR)
 	{
         // swapchain 尺寸过时：重建 swapchain（会重建 fence/semaphore 为 signaled 状态）。
         // 这里不能 reset 旧 fence（它仍是 signaled，等待已通过），直接重建后跳过本帧。
@@ -793,7 +808,8 @@ CommandBufferPtr VKRenderDevice::CreateCommandBuffer()
     {
         return nullptr;
 	}
-    if (res != VK_SUCCESS)
+    // SUBOPTIMAL still acquires the image and signals the semaphore.
+    if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
     {
         LOG_ERROR("VKRenderDevice: vkAcquireNextImageKHR failed with error: %d", (int)res);
         return nullptr;
@@ -832,7 +848,8 @@ CommandBufferPtr VKRenderDevice::CreateCommandBuffer()
 
 void VKRenderDevice::CreateSyncObject()
 {
-    assert(mSwapChain->GetSwapChainImageCount());
+    if (mSwapChain->GetSwapChainImageCount() == 0)
+        return;
     
     //在渲染线程，等待渲染命令提交完毕后交换缓冲区图像
     VkFenceCreateInfo fenceCreateInfo = {};

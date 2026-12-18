@@ -27,7 +27,8 @@ static VkExtent2D chooseSwapExtent(const VkSurfaceCapabilitiesKHR &capabilities,
     return actualExtent;
 }
 
-VulkanSwapChain::VulkanSwapChain(VulkanContextPtr vulkanContext, uint32_t width, uint32_t height) : mVulkanContext(vulkanContext)
+VulkanSwapChain::VulkanSwapChain(VulkanContextPtr vulkanContext, uint32_t width, uint32_t height)
+    : mVulkanContext(vulkanContext), mDisplaySize{width, height}
 {
     mDSBuffer = std::make_shared<VKDepthStencilBuffer>(mVulkanContext);
     CreateSwapChain(vulkanContext, width, height);
@@ -45,6 +46,12 @@ void VulkanSwapChain::CreateSwapChain(VulkanContextPtr vulkanContext, uint32_t w
     //The Vulkan spec states : compositeAlpha must be one of the bits present in the supportedCompositeAlpha member of the 
     // VkSurfaceCapabilitiesKHR structure returned by vkGetPhysicalDeviceSurfaceCapabilitiesKHR for the surface
     VkResult res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vulkanContext->physicalDevice, vulkanContext->surfaceKhr, &mSurfaceCapabilities);
+    if (res != VK_SUCCESS)
+        return;
+    const VkExtent2D extent = chooseSwapExtent(mSurfaceCapabilities, width, height);
+    if (extent.width == 0 || extent.height == 0)
+        return;
+
     mCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 	if ((mSurfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR))
 	{
@@ -71,7 +78,7 @@ void VulkanSwapChain::CreateSwapChain(VulkanContextPtr vulkanContext, uint32_t w
     }
     assert(formatCount > 0 && chosenFormat < formatCount);
     
-    mDisplaySize = chooseSwapExtent(mSurfaceCapabilities, width, height);
+    mDisplaySize = extent;
     mDisplayFormat = formats[chosenFormat].format;
 
     // 查询支持的 present mode 并选择合适的模式
@@ -148,6 +155,7 @@ void VulkanSwapChain::CreateSwapChain(VulkanContextPtr vulkanContext, uint32_t w
         snprintf(szBuf, 64, "%d (0x%x)", (int)res, (uint32_t)res);
         LOG_ERROR("VulkanSwapChain: vkCreateSwapchainKHR failed: %s", szBuf);
         mSwapchain = VK_NULL_HANDLE;
+        return;
     }
     
     // 获得交换链图像
@@ -267,6 +275,7 @@ void VulkanSwapChain::Release()
     ClearImage();
     ClearImageView();
     ClearSwapChain();
+    mSwapchainImageCount = 0;
 }
 
 NAMESPACE_RENDERCORE_END

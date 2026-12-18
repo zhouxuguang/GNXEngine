@@ -428,6 +428,7 @@ void VulkanCommandBuffer::PresentFrameBuffer()
         if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR)
         {
             mCommandInfo->renderDevice->Resize(mCommandInfo->swapChain->GetWidth(), mCommandInfo->swapChain->GetHeight());
+            return;
         }
         else if (res == VK_ERROR_SURFACE_LOST_KHR)
         {

@@ -50,7 +50,15 @@ public:
 
     void OnUpdate() override
     {
-        glfwPollEvents();
+        if (IsAppActive())
+            glfwPollEvents();
+        else
+            glfwWaitEventsTimeout(0.05);
+    }
+
+    bool IsAppActive() const override
+    {
+        return mWindow && (mUseExternalWindow || !glfwGetWindowAttrib(mWindow, GLFW_ICONIFIED));
     }
 
     bool ShouldClose() const override;
