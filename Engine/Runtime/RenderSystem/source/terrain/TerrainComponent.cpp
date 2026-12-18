@@ -173,19 +173,8 @@ void TerrainComponent::FlushFrameData()
 
 void TerrainComponent::DrawGPUCulledPatches(RenderEncoder* encoder, const RCBufferPtr& indexBuffer)
 {
-    const auto& output = mLastCullOutput;
-    constexpr uint32_t stride = sizeof(DrawIndexedIndirectCommand);
-    if (GetRenderDevice()->GetRenderDeviceType() == RenderDeviceType::METAL)
-    {
-        // The count is written later on this same command buffer. Encode every
-        // slot on Metal; the cull pass clears the unused commands to zero.
-        encoder->DrawIndexedPrimitivesIndirect(PrimitiveMode_TRIANGLES, indexBuffer, 0,
-            output.indirectArgsBuffer, 0, output.indirectArgsCount, stride, IndexType_UInt);
-        return;
-    }
-    encoder->DrawIndexedPrimitivesIndirectCount(PrimitiveMode_TRIANGLES, indexBuffer, 0,
-        output.indirectArgsBuffer, 0, output.visibleCountBuffer, 0,
-        output.indirectArgsCount, stride, IndexType_UInt);
+    encoder->DrawIndexedPrimitivesIndirect(PrimitiveMode_TRIANGLES, indexBuffer, 0,
+        mLastCullOutput.indirectArgsBuffer, 0, 1, sizeof(DrawIndexedIndirectCommand), IndexType_UInt);
 }
 
 void TerrainComponent::Render(RenderEncoder* renderEncoder,
@@ -228,11 +217,6 @@ void TerrainComponent::RenderGPUCulled(RenderEncoder* renderEncoder,
                                         UniformBufferPtr cameraUBO,
                                         GraphicsPipelinePtr terrainGBufferPSO)
 {
-    auto allPatchMeta = mQuadTreeTerrain->GetPatchMetaBuffer();
-    uint32_t totalPatchCount = mQuadTreeTerrain->GetPatchMetaCount();
-    if (!allPatchMeta || totalPatchCount == 0)
-        return;
-
     auto templateIB = mQuadTreeTerrain->GetTemplateIB();
     auto heightmapTexture = mQuadTreeTerrain->GetHeightMapTexture();
     if (!templateIB || !heightmapTexture)
@@ -250,8 +234,7 @@ void TerrainComponent::RenderGPUCulled(RenderEncoder* renderEncoder,
     renderEncoder->SetVertexUniformBuffer("cbTerrain", mTerrainParamsUBOs[mQuadTreeTerrain->GetFrameIndex() % kFrameInFlightCount]);
     renderEncoder->SetFragmentUniformBuffer("cbPerCamera", cameraUBO);
 
-    // PatchMeta SSBO（全部 patch — GPU 已完成剔除到 indirect args）
-    renderEncoder->SetStorageBuffer("gPatchMeta", allPatchMeta,
+    renderEncoder->SetStorageBuffer("gPatchMeta", mLastCullOutput.visiblePatchMetaBuffer,
         RenderCore::ShaderStage_Vertex);
 
     // 高度图纹理（VS 采样获取 Y 位移）
@@ -378,11 +361,6 @@ void TerrainComponent::RenderDepthGPUCulled(RenderEncoder* renderEncoder,
                                              UniformBufferPtr cameraUBO,
                                              GraphicsPipelinePtr terrainDepthPSO)
 {
-    auto allPatchMeta = mQuadTreeTerrain->GetPatchMetaBuffer();
-    uint32_t totalPatchCount = mQuadTreeTerrain->GetPatchMetaCount();
-    if (!allPatchMeta || totalPatchCount == 0)
-        return;
-
     auto templateIB = mQuadTreeTerrain->GetTemplateIB();
     auto heightmapTexture = mQuadTreeTerrain->GetHeightMapTexture();
     if (!templateIB || !heightmapTexture)
@@ -398,7 +376,7 @@ void TerrainComponent::RenderDepthGPUCulled(RenderEncoder* renderEncoder,
     renderEncoder->SetVertexUniformBuffer("cbTerrain", mTerrainParamsUBOs[mQuadTreeTerrain->GetFrameIndex() % kFrameInFlightCount]);
     renderEncoder->SetFragmentUniformBuffer("cbPerCamera", cameraUBO);
 
-    renderEncoder->SetStorageBuffer("gPatchMeta", allPatchMeta,
+    renderEncoder->SetStorageBuffer("gPatchMeta", mLastCullOutput.visiblePatchMetaBuffer,
         RenderCore::ShaderStage_Vertex);
 
     RenderCore::SamplerDesc heightmapSamplerDesc(
@@ -659,8 +637,7 @@ void TerrainComponent::DispatchGPUCull(CommandBufferPtr commandBuffer,
     if (!mUseGPUCulling || !mCullPass || !mCullPass->IsInitialized() || !mQuadTreeTerrain)
     {
         // 清除缓存输出，使 Render() 回退到 CPU 路径
-        mLastCullOutput.indirectArgsBuffer = nullptr;
-        mLastCullOutput.indirectArgsCount = 0;
+        mLastCullOutput = {};
         return;
     }
 
@@ -669,18 +646,18 @@ void TerrainComponent::DispatchGPUCull(CommandBufferPtr commandBuffer,
     auto allPatchMeta = mQuadTreeTerrain->GetPatchMetaBuffer();
     uint32_t totalPatchCount = mQuadTreeTerrain->GetPatchMetaCount();
 
-    if (!allPatchMeta || totalPatchCount == 0)
+    const auto templateIB = mQuadTreeTerrain->GetTemplateIB();
+    if (!allPatchMeta || totalPatchCount == 0 || !templateIB)
     {
-        mLastCullOutput.indirectArgsBuffer = nullptr;
-        mLastCullOutput.indirectArgsCount = 0;
+        mLastCullOutput = {};
         return;
     }
 
     EnsureTerrainUBO();
 
-    TerrainCullParams params;
-    params.patchCount = totalPatchCount;
-    params.maxHeight = mQuadTreeTerrain->GetHeightRange();
+    const TerrainCullParams params{
+        totalPatchCount, mQuadTreeTerrain->GetHeightRange(), templateIB->GetSize() / uint32_t(sizeof(uint32_t))
+    };
 
     // 分发 compute shader 剔除
     uint32_t frameIndex = mQuadTreeTerrain->GetFrameIndex();
@@ -702,8 +679,7 @@ void TerrainComponent::DispatchCullViaFrameGraph(FrameGraph& frameGraph,
 {
     if (!mUseGPUCulling || !mCullPass || !mCullPass->IsInitialized() || !mQuadTreeTerrain)
     {
-        mLastCullOutput.indirectArgsBuffer = nullptr;
-        mLastCullOutput.indirectArgsCount = 0;
+        mLastCullOutput = {};
         return;
     }
 
@@ -711,18 +687,18 @@ void TerrainComponent::DispatchCullViaFrameGraph(FrameGraph& frameGraph,
     auto allPatchMeta = mQuadTreeTerrain->GetPatchMetaBuffer();
     uint32_t totalPatchCount = mQuadTreeTerrain->GetPatchMetaCount();
 
-    if (!allPatchMeta || totalPatchCount == 0)
+    const auto templateIB = mQuadTreeTerrain->GetTemplateIB();
+    if (!allPatchMeta || totalPatchCount == 0 || !templateIB)
     {
-        mLastCullOutput.indirectArgsBuffer = nullptr;
-        mLastCullOutput.indirectArgsCount = 0;
+        mLastCullOutput = {};
         return;
     }
 
     EnsureTerrainUBO();
 
-    TerrainCullParams params;
-    params.patchCount = totalPatchCount;
-    params.maxHeight = mQuadTreeTerrain->GetHeightRange();
+    const TerrainCullParams params{
+        totalPatchCount, mQuadTreeTerrain->GetHeightRange(), templateIB->GetSize() / uint32_t(sizeof(uint32_t))
+    };
 
     // 注册到 FrameGraph 作为 Compute Pass
     uint32_t frameIndex = mQuadTreeTerrain->GetFrameIndex();

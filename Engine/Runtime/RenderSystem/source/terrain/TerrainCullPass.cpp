@@ -3,11 +3,11 @@
 //  GNXEngine
 //
 //  GPU Compute Shader 地形剔除 Pass 实现
-//  使用原子紧凑化：可见 patch 从 index 0 开始连续排列，
-//  visibleCount 记录可见数量，indirectArgs 其余条目 instanceCount=0。
+//  可见 PatchMeta 紧凑排列，间接命令的 instanceCount 记录可见数量。
 //
 
 #include "terrain/TerrainCullPass.h"
+#include "terrain/QuadTreeTerrain.h"
 #include "ShaderAssetLoader.h"
 #include "Runtime/RenderCore/include/RenderDevice.h"
 #include "Runtime/RenderCore/include/ComputeEncoder.h"
@@ -32,18 +32,19 @@ struct cbTerrainCull
 };
 
 //=============================================================================
-// Helper: CPU 端清零缓冲区
+// Initialize the draw arguments before the GPU increments instanceCount.
 //=============================================================================
 
-static void ZeroFillBuffer(const RenderCore::RCBufferPtr& buffer, uint32_t size)
+static bool InitializeIndirectArgs(const RCBufferPtr& buffer, uint32_t indexCount)
 {
-    if (!buffer || size == 0) return;
     void* mapped = buffer->Map();
-    if (mapped)
-    {
-        memset(mapped, 0, size);
-        buffer->Unmap();
-    }
+    if (!mapped)
+        return false;
+
+    const DrawIndexedIndirectCommand draw{indexCount, 0, 0, 0, 0};
+    memcpy(mapped, &draw, sizeof(draw));
+    buffer->Unmap();
+    return true;
 }
 
 //=============================================================================
@@ -108,74 +109,38 @@ void TerrainCullPass::CreateCullPipeline()
     LOG_INFO("TerrainCullPass: Compute pipeline created from TerrainCull.shader");
 }
 
-//=============================================================================
-// EnsureIndirectArgsBuffer - 确保指定帧的 IndirectArgs 缓冲区足够大
-//=============================================================================
-
-void TerrainCullPass::EnsureIndirectArgsBuffer(uint32_t count, uint32_t frameIndex)
+void TerrainCullPass::EnsureIndirectArgsBuffer(uint32_t frameIndex)
 {
-    if (count == 0) return;
-
     auto& buffer = mIndirectArgsBuffers[frameIndex];
-    auto& capacity = mIndirectArgsCapacities[frameIndex];
-
-    // 缓冲区已够大，复用
-    if (buffer && capacity >= count)
+    if (buffer)
         return;
 
-    auto renderDevice = GetRenderDevice();
-
-    uint32_t dataSize = count * sizeof(RenderCore::DrawIndexedIndirectCommand);
-
-    // SSBO（Compute 写入）+ IndirectBuffer（DrawIndexedPrimitivesIndirect 读取）
-    RenderCore::RCBufferDesc desc(dataSize,
-        RenderCore::RCBufferUsage::StorageBuffer | RenderCore::RCBufferUsage::IndirectBuffer,
-        RenderCore::StorageModeShared);
-
-    // 将当前缓冲区移入退役列表，延迟释放（防止 GPU 仍在使用）
-    mRetiredIndirectArgsBuffer = buffer;
-
-    buffer = renderDevice->CreateBuffer(desc);
-    capacity = count;
-
-    if (buffer)
+    const RCBufferDesc desc(sizeof(DrawIndexedIndirectCommand),
+        RCBufferUsage::StorageBuffer | RCBufferUsage::IndirectBuffer, StorageModeShared);
+    auto created = GetRenderDevice()->CreateBuffer(desc);
+    if (created && created->IsValid())
     {
-        char name[64];
-        snprintf(name, sizeof(name), "TerrainCull_IndirectArgs_F%u", frameIndex);
-        buffer->SetName(name);
+        const auto name = "TerrainCull_IndirectArgs_F" + std::to_string(frameIndex);
+        created->SetName(name.c_str());
+        buffer = std::move(created);
     }
-
-    LOG_INFO("TerrainCullPass: IndirectArgs buffer created for frame %u, capacity=%u (%u bytes)",
-             frameIndex, count, dataSize);
 }
 
-//=============================================================================
-// EnsureVisibleCountBuffer - 创建/复用指定帧的原子计数器缓冲区（1 uint）
-//=============================================================================
-
-void TerrainCullPass::EnsureVisibleCountBuffer(uint32_t frameIndex)
+void TerrainCullPass::EnsureVisiblePatchMetaBuffer(uint32_t count, uint32_t frameIndex)
 {
-    auto& buffer = mVisibleCountBuffers[frameIndex];
-
-    if (buffer)
+    auto& buffer = mVisiblePatchMetaBuffers[frameIndex];
+    const uint32_t size = count * sizeof(PatchMeta);
+    if (buffer && buffer->GetSize() >= size)
         return;
 
-    auto renderDevice = GetRenderDevice();
-
-    // 1 个 uint = 4 bytes，使用 SSBO 供 Compute Shader 原子递增
-    // 同时需要 IndirectBuffer 用途，因为 DrawIndexedPrimitivesIndirectCount 将其作为 countBuffer 读取
-    RenderCore::RCBufferDesc desc(4,
-        RenderCore::RCBufferUsage::StorageBuffer | RenderCore::RCBufferUsage::IndirectBuffer,
-        RenderCore::StorageModeShared);
-
-    mRetiredVisibleCountBuffer = buffer;
-    buffer = renderDevice->CreateBuffer(desc);
-
-    if (buffer)
+    const RCBufferDesc desc(size, RCBufferUsage::StorageBuffer, StorageModePrivate);
+    auto created = GetRenderDevice()->CreateBuffer(desc);
+    if (created && created->IsValid())
     {
-        char name[64];
-        snprintf(name, sizeof(name), "TerrainCull_VisibleCount_F%u", frameIndex);
-        buffer->SetName(name);
+        const auto name = "TerrainCull_VisiblePatchMeta_F" + std::to_string(frameIndex);
+        created->SetName(name.c_str());
+        mRetiredVisiblePatchMetaBuffer = std::move(buffer);
+        buffer = std::move(created);
     }
 }
 
@@ -192,35 +157,37 @@ TerrainCullOutput TerrainCullPass::DispatchCull(
 {
     uint32_t fi = frameIndex % kFrameInFlightCount;
 
-    // 确保缓冲区就绪
-    EnsureIndirectArgsBuffer(params.patchCount, fi);
-    EnsureVisibleCountBuffer(fi);
+    if (!mInitialized || !commandBuffer || !cameraUBO || !patchMetaSSBO ||
+        params.indexCount == 0 || params.patchCount == 0 ||
+        params.patchCount > patchMetaSSBO->GetSize() / sizeof(PatchMeta))
+        return {};
 
-    auto& indirectArgs = mIndirectArgsBuffers[fi];
-    auto& visibleCount = mVisibleCountBuffers[fi];
-    auto& cullParamsUBO = mCullParamsUBOs[fi];
+    EnsureIndirectArgsBuffer(fi);
+    EnsureVisiblePatchMetaBuffer(params.patchCount, fi);
 
-    if (params.patchCount == 0 || !mCullPipeline || !cullParamsUBO ||
-        !indirectArgs || !visibleCount || !patchMetaSSBO || !cameraUBO || !commandBuffer)
+    const auto& indirectArgs = mIndirectArgsBuffers[fi];
+    const auto& visiblePatchMeta = mVisiblePatchMetaBuffers[fi];
+
+    if (!indirectArgs || !visiblePatchMeta ||
+        visiblePatchMeta->GetSize() < params.patchCount * sizeof(PatchMeta) ||
+        !InitializeIndirectArgs(indirectArgs, params.indexCount))
     {
         LOG_WARN("TerrainCullPass::DispatchCull: Missing required resources, skipping");
-        return { nullptr, nullptr, 0 };
+        return {};
     }
 
-    // ---- CPU 端清零（per-frame buffer 安全：该帧 slot 已被 fence 保护） ----
-    ZeroFillBuffer(visibleCount, 4);
-    ZeroFillBuffer(indirectArgs, params.patchCount * sizeof(RenderCore::DrawIndexedIndirectCommand));
+    const auto& cullParamsUBO = mCullParamsUBOs[fi];
 
     commandBuffer->ResourceBarrier(patchMetaSSBO, ResourceAccessType::ShaderRead);
     commandBuffer->ResourceBarrier(indirectArgs, ResourceAccessType::ComputeShaderWrite);
-    commandBuffer->ResourceBarrier(visibleCount, ResourceAccessType::ComputeShaderWrite);
+    commandBuffer->ResourceBarrier(visiblePatchMeta, ResourceAccessType::ComputeShaderWrite);
 
     // ---- 创建 Compute Encoder ----
     ComputeEncoderPtr computeEncoder = commandBuffer->CreateComputeEncoder();
     if (!computeEncoder)
     {
         LOG_ERROR("TerrainCullPass::DispatchCull: Failed to create compute encoder");
-        return { nullptr, nullptr, 0 };
+        return {};
     }
 
     float debugColor[4] = {0.2f, 0.8f, 0.2f, 1.0f};
@@ -244,11 +211,9 @@ TerrainCullOutput TerrainCullPass::DispatchCull(
     // ---- 绑定 PatchMeta SSBO（输入）----
     computeEncoder->SetStorageBuffer("gPatchMeta", patchMetaSSBO);
 
-    // ---- 绑定 IndirectArgs RW Buffer（输出：紧凑化剔除结果）----
+    // ---- 输出间接绘制命令和可见 PatchMeta ----
     computeEncoder->SetStorageBuffer("gIndirectArgs", indirectArgs);
-
-    // ---- 绑定 VisibleCount RW Buffer（输出：可见 Patch 计数）----
-    computeEncoder->SetStorageBuffer("visibleCount", visibleCount);
+    computeEncoder->SetStorageBuffer("gVisiblePatchMeta", visiblePatchMeta);
 
     // ---- Dispatch：[numthreads(128,1,1)] ----
     uint32_t threadGroupsX = (params.patchCount + 127) / 128;
@@ -259,12 +224,12 @@ TerrainCullOutput TerrainCullPass::DispatchCull(
 
     // ---- 插入管线屏障：Compute Shader 写入 → Indirect Draw 读取 ----
     commandBuffer->ResourceBarrier(indirectArgs, RenderCore::ResourceAccessType::IndirectCommandRead);
-    commandBuffer->ResourceBarrier(visibleCount, RenderCore::ResourceAccessType::IndirectCommandRead);
+    commandBuffer->ResourceBarrier(visiblePatchMeta, RenderCore::ResourceAccessType::ShaderRead);
 
     LOG_DEBUG("TerrainCullPass::DispatchCull: Dispatched %u thread groups for %u patches (frame %u)",
               threadGroupsX, params.patchCount, fi);
 
-    return { indirectArgs, visibleCount, params.patchCount };
+    return { indirectArgs, visiblePatchMeta };
 }
 
 //=============================================================================
@@ -282,24 +247,24 @@ TerrainCullOutput TerrainCullPass::AddToFrameGraph(
 {
     uint32_t fi = frameIndex % kFrameInFlightCount;
 
-    // 确保缓冲区就绪
-    EnsureIndirectArgsBuffer(params.patchCount, fi);
-    EnsureVisibleCountBuffer(fi);
+    if (!mInitialized || !commandBuffer || !cameraUBO || !patchMetaSSBO ||
+        params.indexCount == 0 || params.patchCount == 0 ||
+        params.patchCount > patchMetaSSBO->GetSize() / sizeof(PatchMeta))
+        return {};
 
-    auto& indirectArgs = mIndirectArgsBuffers[fi];
-    auto& visibleCount = mVisibleCountBuffers[fi];
-    auto& cullParamsUBO = mCullParamsUBOs[fi];
+    EnsureIndirectArgsBuffer(fi);
+    EnsureVisiblePatchMetaBuffer(params.patchCount, fi);
 
-    if (params.patchCount == 0 || !mCullPipeline || !cullParamsUBO ||
-        !indirectArgs || !visibleCount || !patchMetaSSBO || !cameraUBO || !commandBuffer)
+    const auto& indirectArgs = mIndirectArgsBuffers[fi];
+    const auto& visiblePatchMeta = mVisiblePatchMetaBuffers[fi];
+
+    if (!indirectArgs || !visiblePatchMeta ||
+        visiblePatchMeta->GetSize() < params.patchCount * sizeof(PatchMeta) ||
+        !InitializeIndirectArgs(indirectArgs, params.indexCount))
     {
         LOG_WARN("TerrainCullPass: Missing required resources, skipping cull pass");
-        return { nullptr, nullptr, 0 };
+        return {};
     }
-
-    // ---- CPU 端清零（per-frame buffer 安全） ----
-    ZeroFillBuffer(visibleCount, 4);
-    ZeroFillBuffer(indirectArgs, params.patchCount * sizeof(RenderCore::DrawIndexedIndirectCommand));
 
     // 定义 Pass 数据结构
     struct CullPassData
@@ -314,18 +279,16 @@ TerrainCullOutput TerrainCullPass::AddToFrameGraph(
             builder.SetSideEffect();
             builder.EnableAsyncCompute(false);
         },
-        [this, fi, params, patchMetaSSBO, cameraUBO, commandBuffer](const CullPassData&, FrameGraphPassResources& resources, void*)
+        [this, fi, params, patchMetaSSBO, cameraUBO, commandBuffer, indirectArgs, visiblePatchMeta](const CullPassData&, FrameGraphPassResources& resources, void*)
         {
-            auto& indirectArgsBuf = mIndirectArgsBuffers[fi];
-            auto& visibleCountBuf = mVisibleCountBuffers[fi];
-            auto& cullParamsUBO = mCullParamsUBOs[fi];
+            const auto& cullParamsUBO = mCullParamsUBOs[fi];
 
             float debugColor[4] = {0.2f, 0.8f, 0.2f, 1.0f};
             SCOPED_DEBUGMARKER_EVENT(commandBuffer, resources.GetPassName().c_str(), debugColor);
 
             commandBuffer->ResourceBarrier(patchMetaSSBO, ResourceAccessType::ShaderRead);
-            commandBuffer->ResourceBarrier(indirectArgsBuf, ResourceAccessType::ComputeShaderWrite);
-            commandBuffer->ResourceBarrier(visibleCountBuf, ResourceAccessType::ComputeShaderWrite);
+            commandBuffer->ResourceBarrier(indirectArgs, ResourceAccessType::ComputeShaderWrite);
+            commandBuffer->ResourceBarrier(visiblePatchMeta, ResourceAccessType::ComputeShaderWrite);
             ComputeEncoderPtr computeEncoder = commandBuffer->CreateComputeEncoder();
             if (!computeEncoder)
             {
@@ -350,8 +313,8 @@ TerrainCullOutput TerrainCullPass::AddToFrameGraph(
 
             // ---- 绑定 SSBOs ----
             computeEncoder->SetStorageBuffer("gPatchMeta", patchMetaSSBO);
-            computeEncoder->SetStorageBuffer("gIndirectArgs", indirectArgsBuf);
-            computeEncoder->SetStorageBuffer("visibleCount", visibleCountBuf);
+            computeEncoder->SetStorageBuffer("gIndirectArgs", indirectArgs);
+            computeEncoder->SetStorageBuffer("gVisiblePatchMeta", visiblePatchMeta);
 
             // ---- Dispatch ----
             uint32_t threadGroupsX = (params.patchCount + 127) / 128;
@@ -360,12 +323,12 @@ TerrainCullOutput TerrainCullPass::AddToFrameGraph(
             computeEncoder->EndEncode();
 
             // 管线屏障：Compute Shader 写入 → Indirect Draw 读取
-            commandBuffer->ResourceBarrier(indirectArgsBuf, RenderCore::ResourceAccessType::IndirectCommandRead);
-            commandBuffer->ResourceBarrier(visibleCountBuf, RenderCore::ResourceAccessType::IndirectCommandRead);
+            commandBuffer->ResourceBarrier(indirectArgs, RenderCore::ResourceAccessType::IndirectCommandRead);
+            commandBuffer->ResourceBarrier(visiblePatchMeta, RenderCore::ResourceAccessType::ShaderRead);
         }
     );
 
-    return { indirectArgs, visibleCount, params.patchCount };
+    return { indirectArgs, visiblePatchMeta };
 }
 
 //=============================================================================
@@ -379,11 +342,9 @@ void TerrainCullPass::FreeGPUResources()
     {
         mCullParamsUBOs[i].reset();
         mIndirectArgsBuffers[i].reset();
-        mVisibleCountBuffers[i].reset();
-        mIndirectArgsCapacities[i] = 0;
+        mVisiblePatchMetaBuffers[i].reset();
     }
-    mRetiredIndirectArgsBuffer.reset();
-    mRetiredVisibleCountBuffer.reset();
+    mRetiredVisiblePatchMetaBuffer.reset();
     mInitialized = false;
 }
 

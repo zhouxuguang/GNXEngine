@@ -26,7 +26,8 @@ NS_RENDERSYSTEM_BEGIN
 struct TerrainCullParams
 {
     uint32_t patchCount;              // 总 Patch 数量（来自 QuadTreeTerrain::GetPatchMetaCount()）
-    float maxHeight;                   // 最大高差，与各 patch 的最小高度组成保守 AABB
+    float maxHeight;                  // 最大高差，与各 patch 的最小高度组成保守 AABB
+    uint32_t indexCount;              // 模板网格的索引数量
 };
 
 /**
@@ -34,9 +35,8 @@ struct TerrainCullParams
  */
 struct TerrainCullOutput
 {
-    RenderCore::RCBufferPtr indirectArgsBuffer;   // GPU 写入的 IndirectCommand[] 缓冲区（紧凑排列）
-    RenderCore::RCBufferPtr visibleCountBuffer;   // GPU 写入的可见 Patch 计数（1 个 uint）
-    uint32_t indirectArgsCount;                  // 缓冲区容量（= patchCount，用于 drawCount 上限）
+    RenderCore::RCBufferPtr indirectArgsBuffer;       // 单条间接绘制命令，instanceCount 为可见块数量
+    RenderCore::RCBufferPtr visiblePatchMetaBuffer;   // 紧凑排列的可见 PatchMeta
 };
 
 /**
@@ -45,7 +45,7 @@ struct TerrainCullOutput
  * 功能：
  * 1. 接收全部 PatchMeta（未做可见性筛选）作为 SSBO 输入
  * 2. 在 GPU 上执行视锥体剔除（AABB vs 6 平面）
- * 3. 输出 DrawIndexedIndirectCommand 数组（visible=1, culled=0）
+ * 3. 紧凑写出可见 PatchMeta，生成一条实例化间接绘制命令
  *
  * 流程：
  * CPU: Update() → BuildPatchMetaBuffer() [上传所有叶子 PatchMeta 到 SSBO]
@@ -70,7 +70,7 @@ public:
      * @param params         剔除参数（patchCount, maxHeight）
      * @param patchMetaSSBO  全部 PatchMeta 的 SSBO
      * @param frameIndex     当前帧索引（用于选择 per-frame 缓冲区）
-     * @return 输出：包含 IndirectArgs 缓冲区和数量
+     * @return 输出：间接绘制命令和可见 PatchMeta 缓冲区
      */
     TerrainCullOutput DispatchCull(
         CommandBufferPtr commandBuffer,
@@ -88,7 +88,7 @@ public:
      * @param params         剔除参数（patchCount, maxHeight）
      * @param patchMetaSSBO  全部 PatchMeta 的 SSBO
      * @param frameIndex     当前帧索引（用于选择 per-frame 缓冲区）
-     * @return 输出：包含 IndirectArgs 缓冲区和数量
+     * @return 输出：间接绘制命令和可见 PatchMeta 缓冲区
      */
     TerrainCullOutput AddToFrameGraph(
         const std::string& passName,
@@ -113,12 +113,12 @@ private:
     /**
      * 创建 / 复用指定帧的 Indirect Args 缓冲区
      */
-    void EnsureIndirectArgsBuffer(uint32_t count, uint32_t frameIndex);
+    void EnsureIndirectArgsBuffer(uint32_t frameIndex);
 
     /**
-     * 创建 / 复用指定帧的 VisibleCount 缓冲区（1 uint，原子计数器）
+     * 创建 / 复用指定帧的可见 PatchMeta 缓冲区
      */
-    void EnsureVisibleCountBuffer(uint32_t frameIndex);
+    void EnsureVisiblePatchMetaBuffer(uint32_t count, uint32_t frameIndex);
 
     /**
      * 释放所有 GPU 资源
@@ -138,12 +138,10 @@ private:
 
     // Indirect Args 输出缓冲区 — 按帧索引三缓冲
     RenderCore::RCBufferPtr mIndirectArgsBuffers[kFrameInFlightCount];
-    uint32_t mIndirectArgsCapacities[kFrameInFlightCount] = {};
-    RenderCore::RCBufferPtr mRetiredIndirectArgsBuffer;   // resize 时延迟释放
 
-    // VisibleCount 缓冲区 — 按帧索引三缓冲
-    RenderCore::RCBufferPtr mVisibleCountBuffers[kFrameInFlightCount];
-    RenderCore::RCBufferPtr mRetiredVisibleCountBuffer;   // resize 时延迟释放
+    // 可见 PatchMeta 缓冲区 — 按帧索引三缓冲
+    RenderCore::RCBufferPtr mVisiblePatchMetaBuffers[kFrameInFlightCount];
+    RenderCore::RCBufferPtr mRetiredVisiblePatchMetaBuffer;
 
 };
 

@@ -1,11 +1,11 @@
-// Cull the patches selected by QuadTreeTerrain and emit indirect draws.
+// Pack visible patches for one indexed indirect instanced draw.
 #include "GNXEngineVariables.hlsl"
 #include "TerrainCommon.hlsl"
 #include "Surface/IndexedDrawCommand.hlsl"
 
 StructuredBuffer<PatchMeta> gPatchMeta;
 RWStructuredBuffer<IndexedDrawCommand> gIndirectArgs;
-RWStructuredBuffer<uint> visibleCount;
+RWStructuredBuffer<PatchMeta> gVisiblePatchMeta;
 
 uint SurfacePatchCount()
 {
@@ -22,11 +22,11 @@ uint GetSurfacePatchBounds(uint candidate, out float3 boundsMin, out float3 boun
 
 void WriteVisibleSurfacePatch(uint slot, uint candidate)
 {
-    // 8x8 quads, six indices per quad. firstInstance indexes gPatchMeta in VS.
-    gIndirectArgs[slot] = MakeIndexedDrawCommand(384, 1, candidate);
+    // DX12 SV_InstanceID starts at zero for each draw.
+    gVisiblePatchMeta[slot] = gPatchMeta[candidate];
 }
 
-#define SURFACE_VISIBLE_COUNT visibleCount[0]
+#define SURFACE_VISIBLE_COUNT gIndirectArgs[0].instanceCount
 #define SURFACE_FRUSTUM_PLANES frustumPlanes
 #include "Surface/PatchCull.hlsl"
 
