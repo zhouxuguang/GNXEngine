@@ -27,7 +27,7 @@ NS_RENDERSYSTEM_BEGIN
 using namespace mathutil;
 
 //=============================================================================
-// 程序化高度函数（与 GeoMipTerrain 相同）
+// 程序化高度函数
 //=============================================================================
 
 float QuadTreeTerrain::ComputeHeight(float x, float z)
