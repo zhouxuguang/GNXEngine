@@ -11,7 +11,6 @@
 #include "ShaderAssetLoader.h"
 #include "Runtime/RenderCore/include/RenderDevice.h"
 #include "Runtime/RenderCore/include/ComputeEncoder.h"
-#include "Runtime/MathUtil/include/Vector2.h"
 #include <cmath>
 #include <algorithm>
 #include <tracy/Tracy.hpp>
@@ -19,11 +18,6 @@
 USING_NS_RENDERCORE
 
 NS_RENDERSYSTEM_BEGIN
-
-struct cbHiZParams
-{
-    mathutil::Vector2i textureSize;          // 当前层级的纹理尺寸
-};
 
 HiZPass::HiZPass()
 {
@@ -43,8 +37,6 @@ bool HiZPass::Initialize()
     
     // 创建Hi-Z生成Pipeline
     CreateHiZPipeline();
-    
-    mHiZParas = GetRenderDevice()->CreateUniformBufferWithSize(sizeof(cbHiZParams));
     
     mInitialized = true;
     return true;
@@ -66,7 +58,9 @@ HiZOutput HiZPass::AddToFrameGraph(
     }
     
     // 计算层级数量
-    mHiZLevels = CalculateNumLevels(mCurrentWidth / 2, mCurrentHeight / 2);
+    const uint32_t baseWidth = std::max(params.width / 2, 1u);
+    const uint32_t baseHeight = std::max(params.height / 2, 1u);
+    mHiZLevels = CalculateNumLevels(baseWidth, baseHeight);
     
     // 定义Pass数据
     struct HiZPassData
@@ -93,8 +87,8 @@ HiZOutput HiZPass::AddToFrameGraph(
             hiZDesc.SetName(passName + "_HiZ");
             hiZDesc.extent.offsetX = 0;
             hiZDesc.extent.offsetY = 0;
-            hiZDesc.extent.width = params.width / 2;
-            hiZDesc.extent.height = params.height / 2;
+            hiZDesc.extent.width = baseWidth;
+            hiZDesc.extent.height = baseHeight;
             hiZDesc.format = RenderCore::kTexFormatR32Float;
             hiZDesc.numMipLevels = mHiZLevels;
             hiZDesc.layers = 1;
@@ -142,8 +136,8 @@ HiZOutput HiZPass::AddToFrameGraph(
             mHiZPipeline->GetThreadGroupSizes(groupSizeX, groupSizeY, groupSizeZ);
             
             // 生成每一层Hi-Z
-            uint32_t levelWidth = params.width / 2;
-            uint32_t levelHeight = params.height / 2;
+            uint32_t levelWidth = baseWidth;
+            uint32_t levelHeight = baseHeight;
             
             for (uint32_t level = 0; level < passData.numLevels; ++level)
             {
@@ -161,14 +155,6 @@ HiZOutput HiZPass::AddToFrameGraph(
                 
                 // 设置输出纹理（当前层）
                 computeEncoder->SetOutTexture("dstDepth", hiZTexture, level);
-                
-                // 设置相关参数
-                cbHiZParams hiZParams;
-                hiZParams.textureSize.x = levelWidth;
-                hiZParams.textureSize.y = levelHeight;
-                
-                /*mHiZParas->SetData(&hiZParams, 0, sizeof(hiZParams));
-                computeEncoder->SetUniformBuffer("HiZParams", mHiZParas);*/
                 
                 // 计算Dispatch大小
                 uint32_t groupX = (levelWidth + groupSizeX - 1) / groupSizeX;

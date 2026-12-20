@@ -9,22 +9,13 @@
 
 #include "GNXEngineCommon.hlsl"
 
-//=============================================================================
-// 常量缓冲区
-//=============================================================================
-
-cbuffer HiZParams
-{
-    uint2 textureSize;          // 当前层级的纹理尺寸
-};
-
 // 输入：上一层的深度纹理（Level 0为原始深度缓冲）
 Texture2D srcDepth;
 
 // 输出：当前层的Hi-Z纹理（作为UAV）
 RWTexture2D<float> dstDepth;
 
-// 线程组大小：8x8，每个线程处理2x2像素块
+// 线程组大小：8x8，每个线程生成一个目标 texel
 [numthreads(8, 8, 1)]
 void CS(
     uint3 groupId : SV_GroupID,
@@ -32,43 +23,36 @@ void CS(
     uint3 dispatchThreadId : SV_DispatchThreadID,
     uint groupIndex : SV_GroupIndex)
 {
-    // 检查是否在纹理范围内
-    // if (dispatchThreadId.x >= textureSize.x || dispatchThreadId.y >= textureSize.y)
-    // {
-    //     return;
-    // }
-    
-    // 计算2x2邻域的采样位置（在上一层纹理空间）
-    // 每个线程处理一个2x2的像素块
-    int2 basePos = int2(dispatchThreadId.xy) * 2;
-    
-    // 采样四个深度值
-    // 使用texelFetch确保精确的像素采样，不进行过滤
-    float depth00 = srcDepth[basePos + int2(0, 0)].r;
-    float depth01 = srcDepth[basePos + int2(0, 1)].r;
-    float depth10 = srcDepth[basePos + int2(1, 0)].r;
-    float depth11 = srcDepth[basePos + int2(1, 1)].r;
-    
-    // 根据深度模式选择取最大值还是最小值
-    float result;
-    
+    uint2 dstSize;
+    dstDepth.GetDimensions(dstSize.x, dstSize.y);
+    uint2 dstPos = dispatchThreadId.xy;
+    if (any(dstPos >= dstSize))
+        return;
+
+    uint2 srcSize;
+    srcDepth.GetDimensions(srcSize.x, srcSize.y);
+    uint2 begin = dstPos * 2;
+    // 奇数尺寸下，相邻目标 texel 的归一化覆盖范围会共享一个源 texel。
+    uint2 end = min(begin + 2 + (srcSize & 1), srcSize);
+
 #ifdef USE_REVERSE_Z
-    // Reverse-Z模式：
-    // - 近处深度值 = 1.0
-    // - 远处深度值 = 0.0
-    // - 取最小值（保守估计，选择最远的可见深度）
-    result = min(min(min(depth00, depth01), depth10), depth11);
+    float result = 1.0f;
 #else
-    // 传统Z模式：
-    // - 近处深度值 = 0.0
-    // - 远处深度值 = 1.0
-    // - 取最大值（保守估计，选择最远的可见深度）
-    result = max(max(max(depth00, depth01), depth10), depth11);
+    float result = 0.0f;
 #endif
-    
-    // 写入当前层的Hi-Z纹理
-    dstDepth[dispatchThreadId.xy] = result;
-    //dstDepth[dispatchThreadId.xy] = float(textureSize.x);
+    for (uint y = begin.y; y < end.y; ++y)
+    {
+        for (uint x = begin.x; x < end.x; ++x)
+        {
+            float depth = srcDepth[uint2(x, y)].r;
+#ifdef USE_REVERSE_Z
+            result = min(result, depth);
+#else
+            result = max(result, depth);
+#endif
+        }
+    }
+    dstDepth[dstPos] = result;
 }
 
 //=============================================================================

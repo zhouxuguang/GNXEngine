@@ -125,7 +125,6 @@ private:
     
     // Compute Pipeline
     RenderCore::ComputePipelinePtr mHiZPipeline = nullptr;
-    RenderCore::UniformBufferPtr mHiZParas = nullptr;
     
     // Hi-Z配置
     uint32_t mHiZLevels = 0;
