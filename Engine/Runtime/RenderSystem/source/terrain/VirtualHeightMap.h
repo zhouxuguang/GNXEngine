@@ -6,7 +6,7 @@
 #include <array>
 #include <future>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 NS_RENDERSYSTEM_BEGIN
@@ -26,6 +26,7 @@ public:
 private:
     static constexpr uint32_t kAtlasSide = 8;
     static constexpr uint32_t kMaxPending = 4;
+    static constexpr uint32_t kRetryDelayFrames = 120;
     using Samples = std::vector<uint16_t>;
 
     struct Slot
@@ -53,7 +54,7 @@ private:
     RenderCore::RCTexture2DPtr mAtlas;
     std::array<Slot, kAtlasSide * kAtlasSide> mSlots;
     std::vector<Pending> mPending;
-    std::unordered_set<PageRequest> mFailed;
+    std::unordered_map<PageRequest, uint64_t> mRetryAfter;
 };
 
 NS_RENDERSYSTEM_END

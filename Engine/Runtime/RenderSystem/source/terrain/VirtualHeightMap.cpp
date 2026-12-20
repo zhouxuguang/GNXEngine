@@ -97,7 +97,9 @@ bool VirtualHeightMap::Request(uint32_t x, uint32_t z, uint32_t size)
         return true;
     }
 
-    if (mPending.size() >= kMaxPending || mFailed.contains(page) ||
+    if (auto retry = mRetryAfter.find(page); retry != mRetryAfter.end() && retry->second > mFrame)
+        return false;
+    if (mPending.size() >= kMaxPending ||
         std::any_of(mPending.begin(), mPending.end(), [&](const Pending& p) { return p.page == page; }))
         return false;
 
@@ -108,6 +110,7 @@ bool VirtualHeightMap::Request(uint32_t x, uint32_t z, uint32_t size)
     }
     catch (const std::system_error& error)
     {
+        mRetryAfter[page] = mFrame + kRetryDelayFrames;
         LOG_WARN("Terrain height VT: could not start page read: %s", error.what());
     }
     return false;
@@ -165,11 +168,12 @@ void VirtualHeightMap::Update()
         }
         if (samples.empty())
         {
-            mFailed.insert(p->page);
+            mRetryAfter[p->page] = mFrame + kRetryDelayFrames;
             LOG_WARN("Terrain height VT: unavailable page %u_%u_%u", p->page.mipLevel, p->page.pageX, p->page.pageY);
         }
         else
         {
+            mRetryAfter.erase(p->page);
             Upload(*slot, p->page, std::move(samples));
             LOG_DEBUG("Terrain height VT: uploaded page %u_%u_%u", p->page.mipLevel, p->page.pageX, p->page.pageY);
         }
