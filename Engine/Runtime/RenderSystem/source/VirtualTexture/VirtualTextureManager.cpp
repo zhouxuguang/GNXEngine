@@ -34,7 +34,15 @@ void VirtualTextureManager::Initialize(const VirtualTextureConfig& config,
                 RenderCore::TextureUsage::TextureUsageShaderRead, resolved.atlasWidth, resolved.atlasHeight, 1);
 
     if (!mAtlasTexture || !mAtlasTexture->IsValid() || !mPageTable->GetGPUTexture() ||
-        !mPageTable->GetGPUTexture()->IsValid())
+        !mPageTable->GetGPUTexture()->IsValid() || !mFeedback->GetFeedbackTarget())
+    {
+        mAtlasTexture.reset();
+        return;
+    }
+
+    mVTInfoUBO = RenderCore::GetRenderDevice()->CreateUniformBufferWithSize(sizeof(VTInfoBufferData));
+    mFeedbackUBO = RenderCore::GetRenderDevice()->CreateUniformBufferWithSize(sizeof(FeedbackBufferData));
+    if (!mVTInfoUBO || !mFeedbackUBO)
     {
         mAtlasTexture.reset();
         return;
@@ -43,7 +51,6 @@ void VirtualTextureManager::Initialize(const VirtualTextureConfig& config,
     // VT info uniform buffer
     VTInfoBufferData vtInfoData;
     vtInfoData.FillFromConfig(resolved);
-    mVTInfoUBO = RenderCore::GetRenderDevice()->CreateUniformBufferWithSize(sizeof(VTInfoBufferData));
     mVTInfoUBO->SetData(&vtInfoData, 0, sizeof(VTInfoBufferData));
 
     // Page table point sampler（R32Uint 纹理必须用 nearest filter）
@@ -56,7 +63,6 @@ void VirtualTextureManager::Initialize(const VirtualTextureConfig& config,
     // VT feedback uniform buffer
     FeedbackBufferData fbData;
     fbData.FillFromConfig(resolved, feedbackScale);
-    mFeedbackUBO = RenderCore::GetRenderDevice()->CreateUniformBufferWithSize(sizeof(FeedbackBufferData));
     mFeedbackUBO->SetData(&fbData, 0, sizeof(FeedbackBufferData));
 
     // 预加载常驻（最粗糙）mip，保证任意 uv 都有兜底数据可回退

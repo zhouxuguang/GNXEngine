@@ -758,8 +758,7 @@ bool TerrainComponent::BindMaterialTextures(RenderEncoder* renderEncoder)
         const RenderCore::SamplerDesc linear(RenderCore::MAG_LINEAR, RenderCore::MIN_LINEAR,
             RenderCore::CLAMP_TO_EDGE, RenderCore::CLAMP_TO_EDGE);
         renderEncoder->SetFragmentUniformBuffer("cbVTInfo", mColorVT->GetVTInfoUBO());
-        renderEncoder->SetFragmentTextureAndSampler("pageTable", mColorVT->GetPageTableTexture(),
-            mColorVT->GetPageTableSampler());
+        renderEncoder->SetFragmentTextureAndSampler("pageTable", mColorVT->GetPageTableTexture(), nullptr);
         renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", mColorVT->GetAtlasTexture(),
             device->CreateSamplerWithDescriptor(linear));
         return true;

@@ -388,7 +388,8 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
 
     // VT Feedback Pass（在 MotionBlur/Skybox 之后、Present 之前）
     // 降分辨率重绘 VT 物体，PS 输出 encoded page 到 R32Uint target
-    if (mEnableOptionalPasses && mFeedbackRender && mFeedbackRender->IsInitialized())
+    // Visible VT materials need page requests even when optional effects are disabled.
+    if (mFeedbackRender && mFeedbackRender->IsInitialized())
     {
         for (uint32_t index = 0; index < sceneManager->GetVTManagerCount(); ++index)
         {

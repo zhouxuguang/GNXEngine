@@ -655,7 +655,7 @@ uint32_t SceneManager::AddVTManager(const VirtualTextureConfig& config,
 
 uint32_t SceneManager::AddVTManager(VirtualTextureManagerPtr vt)
 {
-    if (!vt)
+    if (!vt || !vt->GetAtlasTexture())
         return UINT32_MAX;
     const uint32_t index = GetVTManagerCount();
     mVTManagers.push_back(std::move(vt));

@@ -4,6 +4,7 @@
 //
 
 #include "VirtualTexture/VirtualTextureFeedback.h"
+#include "Runtime/BaseLib/include/LogService.h"
 #include "Runtime/RenderCore/include/RenderDevice.h"
 #include "Runtime/RenderCore/include/CommandBuffer.h"
 #include "Runtime/RenderCore/include/BlitEncoder.h"
@@ -43,6 +44,23 @@ void VirtualTextureFeedback::Resize(const mathutil::Vector2i& viewSize)
         return;
     }
 
+    // Keep the previous attachments and readback layout together if a resize fails.
+    const auto device = RenderCore::GetRenderDevice();
+    auto feedback = device->CreateTexture2D(RenderCore::kTexFormatR32Uint,
+        RenderCore::TextureUsage::TextureUsageRenderTarget, resolvedWidth, resolvedHeight, 1);
+    // Match the main depth pass. D16 rounds distant reverse-Z terrain to the clear value.
+    auto depth = device->CreateTexture2D(RenderCore::kTexFormatDepth32Float,
+        RenderCore::TextureUsage::TextureUsageRenderTarget, resolvedWidth, resolvedHeight, 1);
+    const uint32_t pitch = AlignUp(resolvedWidth * sizeof(uint32_t), kFeedbackRowPitchAlignment);
+    auto staging = device->CreateBuffer(RCBufferDesc(pitch * resolvedHeight,
+        RCBufferUsage::TransferDst, StorageModeShared));
+    if (!feedback || !feedback->IsValid() || !depth || !depth->IsValid() ||
+        !staging || !staging->IsValid())
+    {
+        LOG_WARN("VT: could not allocate %ux%u feedback resources", resolvedWidth, resolvedHeight);
+        return;
+    }
+
     // 避免 resize 释放仍在回读的资源。
     if (mPendingCommandBuffer)
     {
@@ -52,19 +70,10 @@ void VirtualTextureFeedback::Resize(const mathutil::Vector2i& viewSize)
 
     mWidth = resolvedWidth;
     mHeight = resolvedHeight;
-
-    mFeedbackTarget = RenderCore::GetRenderDevice()->CreateTexture2D(RenderCore::kTexFormatR32Uint,
-                            RenderCore::TextureUsage::TextureUsageRenderTarget, mWidth, mHeight, 1);
-
-    mDepthTarget = RenderCore::GetRenderDevice()->CreateTexture2D(RenderCore::kTexFormatDepth16,
-                            RenderCore::TextureUsage::TextureUsageRenderTarget, mWidth, mHeight, 1);
-
-    // GPU→CPU readback buffer。
-    mPitch = AlignUp(mWidth * sizeof(uint32_t), kFeedbackRowPitchAlignment);
-    RCBufferDesc stagingDesc(mPitch * mHeight,
-                             RCBufferUsage::TransferDst,
-                             StorageModeShared);
-    mStagingBuffer = RenderCore::GetRenderDevice()->CreateBuffer(stagingDesc);
+    mPitch = pitch;
+    mFeedbackTarget = std::move(feedback);
+    mDepthTarget = std::move(depth);
+    mStagingBuffer = std::move(staging);
     mHasRenderedFrame = false;
 }
 
