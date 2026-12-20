@@ -60,7 +60,13 @@ GLFWRenderWindow::GLFWRenderWindow(const WindowProps& props)
 
     // 在这里选择底层的渲染器类型，创建它
 #if GNX_OS_WINDOWS | GNX_OS_LINUX
-    mRenderDevice = CreateRenderDevice(RenderCore::RenderDeviceType::VULKAN, nativeWnd);
+    auto backend = RenderCore::RenderDeviceType::VULKAN;
+#if GNX_OS_WINDOWS
+    if (const char* requested = std::getenv("GNX_RENDER_BACKEND"))
+        if (std::string(requested) == "dx12")
+            backend = RenderCore::RenderDeviceType::DX12;
+#endif
+    mRenderDevice = CreateRenderDevice(backend, nativeWnd);
 #elif GNX_OS_MACOS
     mRenderDevice = CreateRenderDevice(RenderCore::RenderDeviceType::METAL, nativeWnd);
 #endif
