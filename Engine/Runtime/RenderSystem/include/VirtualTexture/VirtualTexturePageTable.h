@@ -54,6 +54,7 @@ public:
 private:
     // CPU 端 page table 副本：mCPUTables[mip] 是该级 mip 的 entry 数组。
     std::vector<std::vector<PageTableEntry>> mCPUTables;
+    std::vector<bool> mDirty;
 
     // GPU 端：R32UI 纹理，使用 mip chain 存储各级 page table。
     RCTexture2DPtr mGPUTableTexture;

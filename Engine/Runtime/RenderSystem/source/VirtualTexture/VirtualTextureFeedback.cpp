@@ -9,6 +9,7 @@
 #include "Runtime/RenderCore/include/BlitEncoder.h"
 #include "Runtime/MathUtil/include/Vector2.h"
 #include <algorithm>
+#include <unordered_map>
 
 NS_RENDERSYSTEM_BEGIN
 
@@ -90,6 +91,7 @@ FeedbackResult VirtualTextureFeedback::ReadbackAndDecode()
     void* mapped = mStagingBuffer->Map();
     if (mapped) 
     {
+        std::unordered_map<FeedbackPixel, uint32_t> coverage;
         const uint8_t* base = static_cast<const uint8_t*>(mapped);
         for (uint32_t y = 0; y < mHeight; ++y)
         {
@@ -103,10 +105,21 @@ FeedbackResult VirtualTextureFeedback::ReadbackAndDecode()
                 {
                     continue;
                 }
-                result.requestedPages.insert(DecodePixel(pixel));
+                ++coverage[pixel];
             }
         }
         mStagingBuffer->Unmap();
+
+        // Sort unique pages, not individual pixels. Break ties deterministically
+        // so a stationary camera does not cause repeated evictions.
+        std::vector<std::pair<FeedbackPixel, uint32_t>> ranked(coverage.begin(), coverage.end());
+        std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b)
+        {
+            return a.second != b.second ? a.second > b.second : a.first < b.first;
+        });
+        result.requestedPages.reserve(ranked.size());
+        for (const auto& page : ranked)
+            result.requestedPages.push_back(DecodePixel(page.first));
     }
 
     return result;

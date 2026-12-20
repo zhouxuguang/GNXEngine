@@ -22,6 +22,7 @@
 #include <vector>
 #include <queue>
 #include <set>
+#include <unordered_map>
 #include <future>
 #include <memory>
 
@@ -51,6 +52,9 @@ public:
                     std::shared_ptr<IVirtualTextureDataSource> dataSource,
                     const mathutil::Vector2i& viewSize,
                     uint32_t feedbackScale = 16);
+
+    // 初始化后、首次绘制前调用，确保最粗层可用。细节页仍按反馈异步加载。
+    bool WaitForPinnedPages();
 
     /// 每帧执行 VT 管线。
     void Tick();
@@ -105,12 +109,14 @@ private:
 
     std::vector<PageLoadRequest> mPendingLoads;      //当前请求的结果
     std::set<PageRequest>      mPendingRequests;   //请求队列
+    std::unordered_map<PageRequest, uint64_t> mRetryAfter;
+    uint64_t mFrame = 0;
     uint32_t mLastFeedbackPageCount = 0;
     uint64_t mTotalUploadedPageCount = 0;
     uint64_t mFailedPageLoadCount = 0;
 
     void DispatchLoadRequests(const FeedbackResult& feedback);
-    void ProcessCompletedLoads();
+    void ProcessCompletedLoads(uint32_t maxUploads);
     void RequestPageAsync(const PageRequest& page, const PageSlot& slot);
 
     /// 把 page 加入异步加载队列（分配 slot 已由调用方完成）。

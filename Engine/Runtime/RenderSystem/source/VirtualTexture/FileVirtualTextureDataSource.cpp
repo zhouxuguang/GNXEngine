@@ -4,9 +4,13 @@
 //
 
 #include "VirtualTexture/FileVirtualTextureDataSource.h"
+#include "Runtime/AssetManager/include/AssetManager.h"
+#include "Runtime/BaseLib/include/Crc32Code.h"
 #include "Runtime/BaseLib/include/FileUtil.h"
 #include "Runtime/BaseLib/include/LogService.h"
 #include "Runtime/ImageCodec/include/ImageDecoder.h"
+#include <algorithm>
+#include <cstring>
 #include <vector>
 
 NS_RENDERSYSTEM_BEGIN
@@ -14,7 +18,37 @@ NS_RENDERSYSTEM_BEGIN
 namespace
 {
 
-/// 把解码后的任意 PNG 像素格式统一转换为 RGBA8（虚拟纹理 atlas 的固定格式）。
+// Some platform decoders return a full-size bitmap even for a truncated PNG.
+// Validate the tile before decoding so a damaged page never becomes resident.
+bool IsCompletePngTile(const std::vector<uint8_t>& bytes)
+{
+    auto read32 = [](const uint8_t* p) {
+        return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+    };
+    const auto* data = bytes.data();
+    if (bytes.size() < 33 ||
+        read32(data + 8) != 13 || std::memcmp(data + 12, "IHDR", 4) != 0 ||
+        read32(data + 16) != read32(data + 20) || data[24] > 8)
+        return false;
+
+    bool hasPixels = false;
+    for (size_t offset = 8; bytes.size() - offset >= 12;)
+    {
+        const uint32_t length = read32(data + offset);
+        const auto* type = data + offset + 4;
+        if (length > 0x7fffffffu || length > bytes.size() - offset - 12 ||
+            baselib::Calculate_CRC32(type, length + 4) != read32(type + 4 + length))
+            return false;
+        if (std::memcmp(type, "IDAT", 4) == 0 && length)
+            hasPixels = true;
+        if (std::memcmp(type, "IEND", 4) == 0)
+            return hasPixels && length == 0;
+        offset += length + 12;
+    }
+    return false;
+}
+
+/// 把解码后的 8 位通道统一转换为 RGBA8（虚拟纹理 atlas 的固定格式）。
 /// 返回空 vector 表示格式不支持或数据非法。
 std::vector<uint8_t> ConvertToRGBA8(const imagecodec::VImage& image)
 {
@@ -24,7 +58,7 @@ std::vector<uint8_t> ConvertToRGBA8(const imagecodec::VImage& image)
     const uint8_t* src    = image.GetImageData();
     const uint32_t srcRow = image.GetBytesPerRow();
 
-    if (src == nullptr || width == 0 || height == 0 || bpp == 0)
+    if (!src || !width || width != height || !bpp || bpp > 4 || image.GetFormat() == imagecodec::FORMAT_GRAY16)
     {
         return {};
     }
@@ -79,6 +113,12 @@ FileVirtualTextureDataSource::FileVirtualTextureDataSource(std::string basePath,
     : mBasePath(std::move(basePath))
     , mExtension(std::move(extension))
 {
+#if GNX_OS_IOS || GNX_OS_ANDROID
+    // SDL loads paths relative to the packaged asset directory.
+    std::replace(mBasePath.begin(), mBasePath.end(), '\\', '/');
+    if (const auto pos = mBasePath.find("data_asset/"); pos != std::string::npos)
+        mBasePath.erase(0, pos + sizeof("data_asset/") - 1);
+#endif
     // 确保 basePath 末尾有路径分隔符
     if (!mBasePath.empty() && mBasePath.back() != '/' && mBasePath.back() != '\\')
     {
@@ -108,22 +148,20 @@ std::string FileVirtualTextureDataSource::BuildTilePath(const PageRequest& page)
 
 std::future<std::vector<uint8_t>> FileVirtualTextureDataSource::RequestTile(const PageRequest& page)
 {
-    return std::async(std::launch::async, [this, page]() -> std::vector<uint8_t>
+    return std::async(std::launch::async, [path = BuildTilePath(page)]() -> std::vector<uint8_t>
     {
-        const std::string path = BuildTilePath(page);
-
-        std::vector<uint8_t> fileData = baselib::FileUtil::ReadBinaryFile(path);
-        if (fileData.empty())
-        {
-            LOG_WARN("VT: tile file not found or empty: %s", path.c_str());
-            return {};
-        }
-
-        // tile 文件是 PNG，需要解码为 RGBA8 像素后交给 atlas 上传
+#if GNX_OS_IOS || GNX_OS_ANDROID
+        std::vector<uint8_t> bytes;
+        AssetManager::AssetManager::LoadResource(path, bytes);
+#else
+        const auto bytes = baselib::FileUtil::ReadBinaryFile(path);
+#endif
         imagecodec::VImage image;
-        if (!imagecodec::ImageDecoder::DecodeMemory(fileData.data(), fileData.size(), &image))
+        const bool isPng = bytes.size() >= 8 && std::memcmp(bytes.data(), "\x89PNG\r\n\x1a\n", 8) == 0;
+        if (bytes.empty() || (isPng ? !IsCompletePngTile(bytes) : path.ends_with(".png")) ||
+            !imagecodec::ImageDecoder::DecodeMemory(bytes.data(), bytes.size(), &image))
         {
-            LOG_ERROR("VT: failed to decode tile image: %s", path.c_str());
+            LOG_WARN("VT: could not load tile: %s", path.c_str());
             return {};
         }
 

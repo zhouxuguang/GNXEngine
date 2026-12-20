@@ -16,14 +16,14 @@
 #include "Runtime/RenderCore/include/CommandBuffer.h"
 #include "Runtime/MathUtil/include/Vector2.h"
 #include <vector>
-#include <unordered_set>
 
 NS_RENDERSYSTEM_BEGIN
 
 /// Feedback pass 结果：当前帧所需的虚拟 tile 集合。
 struct FeedbackResult
 {
-    std::unordered_set<PageRequest, std::hash<PageRequest>> requestedPages;
+    // 去重后按覆盖的反馈像素数从多到少排列。
+    std::vector<PageRequest> requestedPages;
     uint32_t feedbackWidth;
     uint32_t feedbackHeight;
 };

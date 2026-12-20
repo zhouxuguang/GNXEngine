@@ -17,6 +17,7 @@ VirtualTexturePageTable::VirtualTexturePageTable(const VirtualTextureConfig& con
     mGridWidth.resize(mMipLevels);
     mGridHeight.resize(mMipLevels);
     mCPUTables.resize(mMipLevels);
+    mDirty.resize(mMipLevels, true);
 
     for (uint32_t mip = 0; mip < mMipLevels; ++mip)
     {
@@ -34,6 +35,7 @@ VirtualTexturePageTable::VirtualTexturePageTable(const VirtualTextureConfig& con
 void VirtualTexturePageTable::WriteEntry(const PageRequest& request, PageTableEntry entry)
 {
     mCPUTables[request.mipLevel][LinearIndex(mGridWidth[request.mipLevel], request.pageX, request.pageY)] = entry;
+    mDirty[request.mipLevel] = true;
 }
 
 bool VirtualTexturePageTable::IsResident(const PageRequest& request) const
@@ -48,21 +50,20 @@ PageTableEntry VirtualTexturePageTable::ReadEntry(const PageRequest& request) co
 
 void VirtualTexturePageTable::ClearEntry(const PageRequest& request)
 {
-    mCPUTables[request.mipLevel][LinearIndex(mGridWidth[request.mipLevel], request.pageX, request.pageY)] &= ~1u;
+    WriteEntry(request, 0);
 }
 
 void VirtualTexturePageTable::SyncToGPU()
 {
-	for (size_t i = 0; i < mCPUTables.size(); ++i)
+    for (size_t i = 0; i < mCPUTables.size(); ++i)
     {
-		RenderCore::Rect2D region;
-		region.offsetX = 0;
-		region.offsetY = 0;
-		region.width = mGridWidth[i];
-		region.height = mGridHeight[i];
-
-        mGPUTableTexture->ReplaceRegion(region, i, (const uint8_t*)mCPUTables[i].data(), region.width * 4);
-	}
+        if (!mDirty[i])
+            continue;
+        const RenderCore::Rect2D region(0, 0, mGridWidth[i], mGridHeight[i]);
+        mGPUTableTexture->ReplaceRegionSync(region, static_cast<uint32_t>(i),
+            reinterpret_cast<const uint8_t*>(mCPUTables[i].data()), region.width * 4);
+        mDirty[i] = false;
+    }
 }
 
 NS_RENDERSYSTEM_END

@@ -72,6 +72,9 @@ public:
     /// 物理 atlas 的总 slot 容量。
     uint32_t GetCapacity() const { return mAtlasSlotsX * mAtlasSlotsY; }
 
+    // 常驻页不在 LRU 中。
+    uint32_t GetPinnedCount() const { return GetResidentCount() - static_cast<uint32_t>(mLRUList.size()); }
+
     /// 判断某个 mip 是否为常驻（不可淘汰）层级。
     /// 常驻层级是最粗糙的若干级 mip（mipLevel >= mTotalMipLevels - mPinnedMipLevels），
     /// 它们提供 mip 回退的兜底数据。

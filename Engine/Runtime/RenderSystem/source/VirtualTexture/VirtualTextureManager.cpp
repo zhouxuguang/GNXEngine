@@ -33,6 +33,13 @@ void VirtualTextureManager::Initialize(const VirtualTextureConfig& config,
     mAtlasTexture = RenderCore::GetRenderDevice()->CreateTexture2D(RenderCore::kTexFormatSRGB8_ALPHA8,
                 RenderCore::TextureUsage::TextureUsageShaderRead, resolved.atlasWidth, resolved.atlasHeight, 1);
 
+    if (!mAtlasTexture || !mAtlasTexture->IsValid() || !mPageTable->GetGPUTexture() ||
+        !mPageTable->GetGPUTexture()->IsValid())
+    {
+        mAtlasTexture.reset();
+        return;
+    }
+
     // VT info uniform buffer
     VTInfoBufferData vtInfoData;
     vtInfoData.FillFromConfig(resolved);
@@ -56,11 +63,26 @@ void VirtualTextureManager::Initialize(const VirtualTextureConfig& config,
     PreloadPinnedPages();
 }
 
+bool VirtualTextureManager::WaitForPinnedPages()
+{
+    if (!mAtlasTexture || !mConfig.pinnedMipLevels)
+        return false;
+    for (auto& load : mPendingLoads)
+        if (load.future.valid())
+            load.future.wait();
+    ProcessCompletedLoads(static_cast<uint32_t>(mPendingLoads.size()));
+    mPageTable->SyncToGPU();
+    return mPageTable->IsResident({mConfig.mipLevels - 1, 0, 0});
+}
+
 void VirtualTextureManager::Tick()
 {
-    ProcessCompletedLoads();
-
+    if (!mAtlasTexture)
+        return;
+    ++mFrame;
+    // Finish the previous frame's atlas reads before reusing any physical slot.
     FeedbackResult feedback = mFeedback->ReadbackAndDecode();
+    ProcessCompletedLoads(mConfig.uploadsPerFrame);
     mLastFeedbackPageCount = static_cast<uint32_t>(feedback.requestedPages.size());
 
     DispatchLoadRequests(feedback);
@@ -97,14 +119,29 @@ void VirtualTextureManager::SetUploadsPerFrame(uint32_t count)
 
 void VirtualTextureManager::DispatchLoadRequests(const FeedbackResult& feedback)
 {
+    // Protect only the most visible pages that fit alongside the pinned mips.
+    // Protecting every visible page can permanently starve a large foreground tile.
+    uint32_t budget = mCache->GetCapacity() - mCache->GetPinnedCount();
+    std::unordered_set<PageRequest> protectedPages;
     for (const auto& req : feedback.requestedPages)
     {
-        // 过滤非法请求：feedback 纹理首帧可能包含未初始化数据，
-        // 若直接用来索引 page table 会越界。
         if (!IsValidPageRequest(mConfig, req))
-        {
             continue;
+        if (auto retry = mRetryAfter.find(req); retry != mRetryAfter.end() && retry->second > mFrame)
+            continue;
+        if (!mCache->IsPinnedLod(req.mipLevel))
+        {
+            if (!budget)
+                continue;
+            --budget;
         }
+        protectedPages.insert(req);
+    }
+
+    for (const auto& req : feedback.requestedPages)
+    {
+        if (!protectedPages.contains(req))
+            continue;
 
         if (mPageTable->IsResident(req))
         {
@@ -117,15 +154,12 @@ void VirtualTextureManager::DispatchLoadRequests(const FeedbackResult& feedback)
         {
             continue;
         }
-
         if (mPendingLoads.size() >= mConfig.uploadsPerFrame * 2)
         {
             break; // 队列积压保护
         }
 
-        // 不淘汰同一帧 feedback 中仍可见的页。当可见工作集超过
-        // atlas 容量时，缺失页继续使用粗 mip 回退，避免每帧循环换页。
-        CacheAllocation alloc = mCache->Allocate(req, &feedback.requestedPages);
+        CacheAllocation alloc = mCache->Allocate(req, &protectedPages);
         if (!alloc.success)
         {
             continue;
@@ -141,12 +175,11 @@ void VirtualTextureManager::DispatchLoadRequests(const FeedbackResult& feedback)
     }
 }
 
-void VirtualTextureManager::ProcessCompletedLoads()
+void VirtualTextureManager::ProcessCompletedLoads(uint32_t maxUploads)
 {
     const uint32_t slotSizeX = mConfig.slotSize;
     const uint32_t slotSizeY = mConfig.slotSize;
     const uint32_t requiredBytes = slotSizeX * slotSizeY * 4;   // RGBA8
-    const uint32_t maxUploads = mConfig.uploadsPerFrame;
     uint32_t uploadedCount = 0;
 
     // 将处理完的 tile 从队列中移除；此处也是上传 tile 到 atlas、更新 page table 的时机。
@@ -158,12 +191,21 @@ void VirtualTextureManager::ProcessCompletedLoads()
             return false;
         }
 
-        if (req.future.wait_for(std::chrono::microseconds(0)) != std::future_status::ready)
+        if (req.future.valid() && req.future.wait_for(std::chrono::microseconds(0)) != std::future_status::ready)
         {
             return false;
         }
 
-        ByteVector result = req.future.get();
+        ByteVector result;
+        try
+        {
+            if (req.future.valid())
+                result = req.future.get();
+        }
+        catch (const std::exception& error)
+        {
+            LOG_WARN("VT: page load failed: %s", error.what());
+        }
         mPendingRequests.erase(req.page);
 
         if (result.size() != requiredBytes)
@@ -171,16 +213,18 @@ void VirtualTextureManager::ProcessCompletedLoads()
             // 加载失败 / 尺寸不符：归还 Allocate() 预留的 slot，允许后续重试。
             // 若这里不归还，反复失败会永久耗尽 atlas。
             mCache->FreeSlot(req.targetSlot);
+            mRetryAfter[req.page] = mFrame + 120;
             ++mFailedPageLoadCount;
             return true;
         }
+        mRetryAfter.erase(req.page);
 
         RenderCore::Rect2D region;
         region.offsetX = slotSizeX * req.targetSlot.atlasX;
         region.offsetY = slotSizeY * req.targetSlot.atlasY;
         region.width = slotSizeX;
         region.height = slotSizeY;
-        mAtlasTexture->ReplaceRegion(region, 0, result.data(), slotSizeX * 4);
+        mAtlasTexture->ReplaceRegionSync(region, 0, result.data(), slotSizeX * 4);
 
         const uint32_t entry = 0x1 | ((req.targetSlot.atlasX & 0xFFu) << 1)
                                    | ((req.targetSlot.atlasY & 0xFFu) << 9);
@@ -198,13 +242,16 @@ void VirtualTextureManager::RequestPageAsync(const PageRequest& page, const Page
 {
     mPendingRequests.insert(page);
 
-    if (!mDataSource)
+    std::future<ByteVector> future;
+    try
     {
-        mPendingLoads.push_back({page, {}, false, slot});
-        return;
+        if (mDataSource)
+            future = mDataSource->RequestTile(page);
     }
-
-    auto future = mDataSource->RequestTile(page);
+    catch (const std::exception& error)
+    {
+        LOG_WARN("VT: could not start page load: %s", error.what());
+    }
     mPendingLoads.push_back({page, std::move(future), false, slot});
 }
 
