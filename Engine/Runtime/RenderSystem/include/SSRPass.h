@@ -39,6 +39,7 @@ struct SSRParams
     FrameGraphResource gBufferC = -1; // albedo
     FrameGraphResource depthTexture = -1;
     UniformBufferPtr cameraUBO = nullptr;
+    FrameGraphResource depthRangeTiles = -1;
 };
 
 struct SSROutput

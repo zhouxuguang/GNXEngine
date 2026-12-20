@@ -35,6 +35,7 @@ struct HiZParams
     // 可选参数
     bool useReverseZ = false;               // 是否使用Reverse-Z
     bool enableDebug = false;               // 是否启用调试输出
+    bool depthRangesForSSR = false;         // SSR 使用 16x16 tile 的最近和最远深度
 };
 
 /**
@@ -42,8 +43,8 @@ struct HiZParams
  */
 struct HiZOutput
 {
-    FrameGraphResource hiZTexture;          // 输出：Hi-Z纹理（完整Mip链）
-    uint32_t numLevels;                     // Hi-Z层级数量
+    FrameGraphResource hiZTexture = -1;     // 输出：深度金字塔或 SSR 深度范围层
+    uint32_t numLevels = 0;                 // Hi-Z层级数量
 };
 
 /**
@@ -125,6 +126,7 @@ private:
     
     // Compute Pipeline
     RenderCore::ComputePipelinePtr mHiZPipeline = nullptr;
+    RenderCore::ComputePipelinePtr mSSRHiZPipeline;
     
     // Hi-Z配置
     uint32_t mHiZLevels = 0;

@@ -58,9 +58,18 @@ HiZOutput HiZPass::AddToFrameGraph(
     }
     
     // 计算层级数量
-    const uint32_t baseWidth = std::max(params.width / 2, 1u);
-    const uint32_t baseHeight = std::max(params.height / 2, 1u);
-    mHiZLevels = CalculateNumLevels(baseWidth, baseHeight);
+    const uint32_t baseWidth = params.depthRangesForSSR ? (params.width + 15) / 16 : std::max(params.width / 2, 1u);
+    const uint32_t baseHeight = params.depthRangesForSSR ? (params.height + 15) / 16 : std::max(params.height / 2, 1u);
+    mHiZLevels = params.depthRangesForSSR ? 1 : CalculateNumLevels(baseWidth, baseHeight);
+    if (params.depthRangesForSSR && !mSSRHiZPipeline)
+    {
+        auto shader = LoadShaderAsset("SSRHiZGeneration");
+        if (!shader.computeShader)
+            return {};
+        mSSRHiZPipeline = GetRenderDevice()->CreateComputePipeline(*shader.computeShader);
+        if (!mSSRHiZPipeline)
+            return {};
+    }
     
     // 定义Pass数据
     struct HiZPassData
@@ -89,7 +98,7 @@ HiZOutput HiZPass::AddToFrameGraph(
             hiZDesc.extent.offsetY = 0;
             hiZDesc.extent.width = baseWidth;
             hiZDesc.extent.height = baseHeight;
-            hiZDesc.format = RenderCore::kTexFormatR32Float;
+            hiZDesc.format = params.depthRangesForSSR ? RenderCore::kTexFormatRG32Float : RenderCore::kTexFormatR32Float;
             hiZDesc.numMipLevels = mHiZLevels;
             hiZDesc.layers = 1;
             
@@ -103,7 +112,8 @@ HiZOutput HiZPass::AddToFrameGraph(
             
             passData.numLevels = mHiZLevels;
             
-            builder.SetSideEffect();
+            if (!params.depthRangesForSSR)
+                builder.SetSideEffect();
         },
         // Execute阶段：执行Compute Shader
         [=](const HiZPassData& passData, FrameGraphPassResources& resources, void* context)
@@ -128,6 +138,16 @@ HiZOutput HiZPass::AddToFrameGraph(
                 return;
             }
             
+            if (params.depthRangesForSSR)
+            {
+                computeEncoder->SetComputePipeline(mSSRHiZPipeline);
+                computeEncoder->SetTexture("srcDepth", depthTexture, 0);
+                computeEncoder->SetOutTexture("dstDepth", hiZTexture, 0);
+                computeEncoder->Dispatch(baseWidth, baseHeight, 1);
+                computeEncoder->EndEncode();
+                return;
+            }
+
             computeEncoder->SetComputePipeline(mHiZPipeline);
             
             uint32_t groupSizeX;
@@ -218,6 +238,7 @@ uint32_t HiZPass::CalculateNumLevels(uint32_t width, uint32_t height) const
 void HiZPass::FreeGPUResources()
 {
     mHiZPipeline.reset();
+    mSSRHiZPipeline.reset();
     
     mHiZLevels = 0;
     mInitialized = false;

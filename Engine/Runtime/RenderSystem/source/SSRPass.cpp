@@ -20,6 +20,7 @@ struct cbSSRParams
 {
     mathutil::simd_float4 traceParams; // max distance, step length, thickness, max steps
     mathutil::simd_float4 fadeParams;  // edge fade, max roughness, intensity, binary steps
+    mathutil::simd_float4 hiZParams;   // depth dimensions, enable Hi-Z, unused
 };
 }
 
@@ -78,10 +79,13 @@ SSROutput SSRPass::AddToFrameGraph(
     shaderParams.fadeParams = mathutil::make_simd_float4(
         mConfig.edgeFade, mConfig.maxRoughness, mConfig.intensity,
         static_cast<float>(mConfig.binarySearchSteps));
+    shaderParams.hiZParams = mathutil::make_simd_float4(
+        params.width, params.height, params.depthRangeTiles != -1 ? 1.0f : 0.0f, 0.0f);
     mParamsUBO->SetData(&shaderParams, 0, sizeof(shaderParams));
 
     struct TraceData
     {
+        FrameGraphResource depthRangeTiles = -1;
         FrameGraphResource reflection = -1;
         FrameGraphResource sceneColor = -1;
         FrameGraphResource gBufferA = -1;
@@ -108,6 +112,8 @@ SSROutput SSRPass::AddToFrameGraph(
             data.depth = builder.Read(params.depthTexture, static_cast<uint32_t>(ResourceAccessType::ShaderRead));
             data.cameraUBO = params.cameraUBO;
             data.paramsUBO = mParamsUBO;
+            if (params.depthRangeTiles != -1)
+                data.depthRangeTiles = builder.Read(params.depthRangeTiles, static_cast<uint32_t>(ResourceAccessType::ShaderRead));
         },
         [=](const TraceData& data, FrameGraphPassResources& resources, void*)
         {
@@ -139,6 +145,9 @@ SSROutput SSRPass::AddToFrameGraph(
             encoder->SetFragmentTextureAndSampler("gGBufferA", gBufferA.texture, mPointSampler);
             encoder->SetFragmentTextureAndSampler("gGBufferB", gBufferB.texture, mPointSampler);
             encoder->SetFragmentTextureAndSampler("gDepth", depth.texture, mPointSampler);
+            auto tiles = data.depthRangeTiles != -1
+                ? resources.Get<FrameGraphTexture>(data.depthRangeTiles).texture : depth.texture;
+            encoder->SetFragmentTextureAndSampler("gDepthRangeTiles", tiles, nullptr);
             encoder->DrawPrimitives(PrimitiveMode_TRIANGLES, 0, 3);
             encoder->EndEncode();
         });

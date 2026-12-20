@@ -24,6 +24,18 @@
 
 NS_RENDERSYSTEM_BEGIN
 
+namespace
+{
+bool UseSSRHiZ()
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("GNX_SSR_HIZ");
+        return !value || value[0] != '0';
+    }();
+    return enabled;
+}
+}
+
 DeferredSceneRenderer::DeferredSceneRenderer()
     : SceneRenderer()
 {
@@ -358,6 +370,8 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
         params.gBufferA = gbufferData.gBufferA;
         params.gBufferB = gbufferData.gBufferB;
         params.gBufferC = gbufferData.gBufferC;
+        if (UseSSRHiZ())
+            params.depthRangeTiles = hiZOutput.hiZTexture;
         params.depthTexture = depthResource;
         params.cameraUBO = cameraUBO;
         reflectedResult = mSSRPass->AddToFrameGraph(
@@ -584,6 +598,7 @@ HiZOutput DeferredSceneRenderer::BuildHiZPass(
     params.height = mHeight;
     params.depthTexture = depthTexture;
     params.useReverseZ = BuildSetting::mUseReverseZ;
+    params.depthRangesForSSR = mEnableSSR && UseSSRHiZ();
 
     // 添加Hi-Z Pass到FrameGraph
     return mHiZPass->AddToFrameGraph("HiZPass", frameGraph, commandBuffer, params);

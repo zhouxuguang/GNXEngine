@@ -25,11 +25,13 @@ Texture2D gGBufferB;
 SamplerState gGBufferBSam;
 Texture2D gDepth;
 SamplerState gDepthSam;
+Texture2D<float2> gDepthRangeTiles;
 
 cbuffer cbSSRParams
 {
     float4 TraceParams; // max distance, step length, thickness, max steps
     float4 FadeParams;  // edge fade, max roughness, intensity, binary steps
+    float4 HiZParams;   // depth width, height, use Hi-Z, unused
 }
 
 float2 ProjectViewPosition(float3 viewPosition)
@@ -79,55 +81,110 @@ float4 PS(VertexOut input) : SV_Target0
     int maxSteps = min((int)TraceParams.w, 256);
     int binarySteps = min((int)FadeParams.w, 8);
 
-    float3 previousPosition = viewPosition + viewNormal * 0.03;
-    float3 rayPosition = previousPosition;
+    float3 rayStart = viewPosition + viewNormal * 0.03;
+    float3 rayStep = rayDirection * stepLength;
     float travelled = 0.0;
     float2 hitUV = 0.0;
     bool hit = false;
 
+    float4 clipStart = mul(float4(rayStart, 1.0), MATRIX_P);
+    float4 clipStep = mul(float4(rayStep, 0.0), MATRIX_P);
+    float4 clipThickness = mul(float4(0.0, 0.0, thickness, 0.0), MATRIX_P);
+    int stepCount = min(maxSteps, (int)floor(maxDistance / stepLength));
+    const int blockSize = 8;
+
     [loop]
-    for (int i = 0; i < maxSteps; ++i)
+    for (int first = 1; first <= stepCount; first += blockSize)
     {
-        previousPosition = rayPosition;
-        rayPosition += rayDirection * stepLength;
-        travelled += stepLength;
-        if (travelled > maxDistance)
+        int last = min(first + blockSize - 1, stepCount);
+        float4 firstClip = clipStart + clipStep * first;
+        float2 firstUV = fsScreenUVFlipY(firstClip.xy / firstClip.w * 0.5 + 0.5);
+        if (IsOutside(firstUV))
             break;
 
-        float2 sampleUV = ProjectViewPosition(rayPosition);
-        if (IsOutside(sampleUV))
-            break;
-
-        float sampleDepth = gDepth.SampleLevel(gDepthSam, sampleUV, 0).r;
-#ifdef USE_REVERSE_Z
-        if (sampleDepth <= 0.00001)
-            continue;
-#else
-        if (sampleDepth >= 0.99999)
-            continue;
-#endif
-        float sceneZ = ReconstructViewPosition(sampleUV, sampleDepth).z;
-        float depthDelta = sceneZ - rayPosition.z;
-        if (depthDelta >= 0.0 && depthDelta <= thickness)
+        if (HiZParams.z > 0.0 && last > first)
         {
-            float3 front = previousPosition;
-            float3 back = rayPosition;
-            [unroll]
-            for (int j = 0; j < binarySteps; ++j)
+            float4 lastClip = clipStart + clipStep * last;
+            float2 lastUV = fsScreenUVFlipY(lastClip.xy / lastClip.w * 0.5 + 0.5);
+            int2 tile = int2(firstUV * HiZParams.xy) / 16;
+            // The projected segment stays in the tile when both endpoints do.
+            if (all(tile == int2(lastUV * HiZParams.xy) / 16) &&
+                firstClip.w > 0.0 && lastClip.w > 0.0 && !IsOutside(lastUV))
             {
-                float3 middle = (front + back) * 0.5;
-                float2 middleUV = ProjectViewPosition(middle);
-                float middleDepth = gDepth.SampleLevel(gDepthSam, middleUV, 0).r;
-                float middleSceneZ = ReconstructViewPosition(middleUV, middleDepth).z;
-                if (middleSceneZ - middle.z >= 0.0)
-                    back = middle;
-                else
-                    front = middle;
+                float2 range = gDepthRangeTiles.Load(int3(tile, 0));
+                float4 shiftedFirst = firstClip + clipThickness;
+#ifdef USE_REVERSE_Z
+                bool misses = range.x < range.y || lastClip.z > (range.x + 1e-6) * lastClip.w ||
+                    (shiftedFirst.w > 0.0 && shiftedFirst.z < (range.y - 1e-6) * shiftedFirst.w);
+#else
+                bool misses = range.x > range.y || lastClip.z < (range.x - 1e-6) * lastClip.w ||
+                    (shiftedFirst.w > 0.0 && shiftedFirst.z > (range.y + 1e-6) * shiftedFirst.w);
+#endif
+                if (misses)
+                    continue;
             }
-            hitUV = ProjectViewPosition((front + back) * 0.5);
-            hit = !IsOutside(hitUV);
-            break;
         }
+
+        [loop]
+        for (int i = first; i <= last; ++i)
+        {
+            float4 rayClip = clipStart + clipStep * i;
+            float2 sampleUV = fsScreenUVFlipY(rayClip.xy / rayClip.w * 0.5 + 0.5);
+            if (IsOutside(sampleUV))
+                return 0.0;
+
+            float sampleDepth = gDepth.SampleLevel(gDepthSam, sampleUV, 0).r;
+#ifdef USE_REVERSE_Z
+            if (sampleDepth <= 0.00001)
+                continue;
+#else
+            if (sampleDepth >= 0.99999)
+                continue;
+#endif
+            // Reject samples outside the thickness interval in device depth before
+            // reconstructing view Z. Keep a margin and confirm hits in view space.
+            float rayDelta = rayClip.z - sampleDepth * rayClip.w;
+            float shiftedDelta = rayDelta + clipThickness.z - sampleDepth * clipThickness.w;
+            float margin = 1e-6 * max(rayClip.w, 1.0);
+            if (rayClip.w > 0.0)
+            {
+#ifdef USE_REVERSE_Z
+                if (rayDelta > margin || (rayClip.w + clipThickness.w > 0.0 && shiftedDelta < -margin))
+#else
+                if (rayDelta < -margin || (rayClip.w + clipThickness.w > 0.0 && shiftedDelta > margin))
+#endif
+                    continue;
+            }
+
+            float3 rayPosition = rayStart + rayStep * i;
+            float sceneZ = ReconstructViewPosition(sampleUV, sampleDepth).z;
+            float depthDelta = sceneZ - rayPosition.z;
+            if (depthDelta >= 0.0 && depthDelta <= thickness)
+            {
+                float3 front = rayStart + rayStep * (i - 1);
+                float3 back = rayPosition;
+                [loop]
+                for (int j = 0; j < binarySteps; ++j)
+                {
+                    float3 middle = (front + back) * 0.5;
+                    float2 middleUV = ProjectViewPosition(middle);
+                    float middleDepth = gDepth.SampleLevel(gDepthSam, middleUV, 0).r;
+                    float middleSceneZ = ReconstructViewPosition(middleUV, middleDepth).z;
+                    if (middleSceneZ - middle.z >= 0.0)
+                        back = middle;
+                    else
+                        front = middle;
+                }
+                hitUV = ProjectViewPosition((front + back) * 0.5);
+                travelled = stepLength * i;
+                if (IsOutside(hitUV))
+                    return 0.0;
+                hit = true;
+                break;
+            }
+        }
+        if (hit)
+            break;
     }
 
     if (!hit)
