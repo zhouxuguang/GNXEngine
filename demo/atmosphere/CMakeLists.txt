@@ -41,7 +41,11 @@ if(NOT IOS)
     get_filename_component(ATMOS_DEMO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
     set(ATMOS_DEMO_SHADER "${CMAKE_CURRENT_SOURCE_DIR}/Shader/AtmosphereDemoSky.shader")
     set(ATMOS_DEMO_SHADER_OUTPUTS)
-    foreach(ATMOS_FORMAT IN ITEMS msl_macos msl_ios spirv)
+    set(ATMOS_FORMATS msl_macos msl_ios spirv)
+    if(WIN32)
+        list(APPEND ATMOS_FORMATS dxil)
+    endif()
+    foreach(ATMOS_FORMAT IN LISTS ATMOS_FORMATS)
         set(ATMOS_OUTPUT "${ATMOS_DEMO_ROOT}/data_asset/Shader/AtmosphereDemo/Sky.${ATMOS_FORMAT}.gnxasset")
         add_custom_command(OUTPUT "${ATMOS_OUTPUT}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${ATMOS_DEMO_ROOT}/data_asset/Shader/AtmosphereDemo"
