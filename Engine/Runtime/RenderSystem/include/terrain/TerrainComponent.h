@@ -22,6 +22,7 @@
 NS_RENDERSYSTEM_BEGIN
 
 struct RenderInfo;
+class VirtualTextureManager;
 
 /**
  * 地形渲染组件。
@@ -48,6 +49,8 @@ public:
                            float worldSizeXZ = 512.0f,
                            float heightScale = 80.0f,
                            uint32_t maxLevel = 5);
+    bool InitFromHeightTiles(const char* directory, float worldSizeXZ,
+                             float heightScale, uint32_t maxLevel);
 
     /**
      * 从程序化噪声初始化地形。
@@ -61,6 +64,9 @@ public:
      * 设置地形材质（拥有地形专用 shader + 纹理）。
      */
     void SetMaterial(const MaterialPtr& material);
+    void SetColorVirtualTexture(const std::shared_ptr<VirtualTextureManager>& vt) { mColorVT = vt; }
+    const std::shared_ptr<VirtualTextureManager>& GetColorVirtualTexture() const { return mColorVT; }
+    void RenderFeedback(RenderEncoder* encoder, UniformBufferPtr cameraUBO, GraphicsPipelinePtr pipeline);
 
     /**
      * 每帧更新：根据相机位置进行 LOD 选择。
@@ -102,7 +108,7 @@ public:
 
     // ---- 访问器 ----
 
-    QuadTreeTerrain* GetQuadTreeTerrain() const { return mQuadTreeTerrain; }
+    QuadTreeTerrain* GetQuadTreeTerrain() const { return mQuadTreeTerrain.get(); }
 
     float GetHeight(float worldX, float worldZ) const;
 
@@ -211,7 +217,8 @@ private:
     void RenderDepthCPUInstanced(class RenderEncoder* renderEncoder,
                                  UniformBufferPtr cameraUBO,
                                  GraphicsPipelinePtr terrainDepthPSO,
-                                 const mathutil::Frustumf* frustum);
+                                 const mathutil::Frustumf* frustum,
+                                 UniformBufferPtr feedbackUBO = nullptr);
 
     /**
      * Mesh Shader 渲染路径（G-Buffer）。
@@ -227,14 +234,17 @@ private:
                        UniformBufferPtr cameraUBO);
 
     /**
-     * 绑定材质漫反射纹理（G-Buffer 和 Depth 路径共用）。
+     * 绑定普通或虚拟颜色贴图。缺少绘制资源时跳过本次绘制。
      */
-    void BindMaterialTextures(class RenderEncoder* renderEncoder);
+    bool BindMaterialTextures(class RenderEncoder* renderEncoder);
     void FlushFrameData();
     void DrawGPUCulledPatches(class RenderEncoder* renderEncoder, const RCBufferPtr& indexBuffer);
 
-    QuadTreeTerrain* mQuadTreeTerrain;
+    std::unique_ptr<QuadTreeTerrain> mQuadTreeTerrain;
     MaterialPtr      mMaterial;
+    std::shared_ptr<VirtualTextureManager> mColorVT;
+    RCTexture2DPtr mEmptyPageTable;
+    UniformBufferPtr mDisabledVTInfo;
     bool             mWireframe = false;
 
     // 地形参数 UBO — 按帧索引三缓冲，避免 CPU 写入与 GPU 读取的竞态

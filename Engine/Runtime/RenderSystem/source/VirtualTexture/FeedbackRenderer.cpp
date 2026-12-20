@@ -5,7 +5,6 @@
 
 #include "VirtualTexture/FeedbackRenderer.h"
 #include "ShaderAssetLoader.h"
-#include "SceneNode.h"
 
 NS_RENDERSYSTEM_BEGIN
 
@@ -35,16 +34,6 @@ bool FeedbackRenderer::Initialize()
         mFeedbackPipeline->AttachGraphicsShader(shaderInfo.graphicsShader);
     }
 
-    // 地形反馈渲染 PSO（使用 Terrain 的专用 VS — 内部读取 heightmap + SSBO）
-    {
-        /*GraphicsShaderInfo shaderInfo = CreateGraphicsShaderInfo("vt/TerrainFeedback");
-        shaderInfo.graphicsPipelineDesc.depthStencilDescriptor.depthCompareFunction = DepthConfig::GetDefaultDepthCompareFunc();
-        shaderInfo.graphicsPipelineDesc.depthStencilDescriptor.depthWriteEnabled = false;
-        mTerrainFeedbackPipeline = mDevice->CreateGraphicsPipeline(shaderInfo.graphicsPipelineDesc);
-        if (mTerrainFeedbackPipeline)
-            mTerrainFeedbackPipeline->AttachGraphicsShader(shaderInfo.graphicsShader);*/
-    }
-
     mInitialized = true;
     return true;
 }
@@ -64,6 +53,17 @@ FrameGraphResource FeedbackRenderer::Render(
     RCTexturePtr externalFeedbackTexture,
     RCTexturePtr externalFeedbackDepth)
 {
+    if (!params.terrainItems.empty() && !mTerrainFeedbackPipeline)
+    {
+        GraphicsShaderInfo shaderInfo = CreateGraphicsShaderInfo("TerrainFeedback");
+        auto& depth = shaderInfo.graphicsPipelineDesc.depthStencilDescriptor;
+        depth.depthCompareFunction = DepthConfig::GetDefaultDepthCompareFunc();
+        depth.depthWriteEnabled = true;
+        mTerrainFeedbackPipeline = mDevice->CreateGraphicsPipeline(shaderInfo.graphicsPipelineDesc);
+        if (mTerrainFeedbackPipeline)
+            mTerrainFeedbackPipeline->AttachGraphicsShader(shaderInfo.graphicsShader);
+    }
+
     // 先 Import 外部 feedback RT + depth 到 FrameGraph
     FrameGraphTexture::Desc feedbackDesc;
     feedbackDesc.SetName("VtFeedback");
@@ -156,35 +156,8 @@ FrameGraphResource FeedbackRenderer::Render(
                 }
             }
 
-            // 渲染地形
-            if (!data.terrainItems.empty())
-            {
-                for (TerrainComponent* terrain : data.terrainItems)
-                {
-                    if (!terrain || !terrain->IsInitialized())
-                        continue;
-
-                    UniformBufferPtr objectUBO = nullptr;
-                    SceneNode* terrainNode = terrain->GetSceneNode();
-                    if (terrainNode)
-                        objectUBO = terrainNode->GetOrCreateModelUBO(RenderCore::GetRenderDevice());
-
-                    if (mTerrainFeedbackPipeline)
-                    {
-                        // terrain 的 feedback 渲染走自定义路径
-                        // TODO: terrain->RenderFeedback(...)
-                        // 暂时 fallback 到普通 feedback pipeline
-                        if (mFeedbackPipeline)
-                        {
-                            terrain->RenderDepthOnly(renderEncoder.get(), data.cameraUBO, objectUBO, mFeedbackPipeline, nullptr);
-                        }
-                    }
-                    else if (mFeedbackPipeline)
-                    {
-                        terrain->RenderDepthOnly(renderEncoder.get(), data.cameraUBO, objectUBO, mFeedbackPipeline, nullptr);
-                    }
-                }
-            }
+            for (TerrainComponent* terrain : data.terrainItems)
+                terrain->RenderFeedback(renderEncoder.get(), data.cameraUBO, mTerrainFeedbackPipeline);
 
             renderEncoder->EndEncode();
         }

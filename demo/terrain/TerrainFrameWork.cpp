@@ -17,6 +17,7 @@
 #include "Runtime/RenderSystem/include/SkyBoxNode.h"
 #include "Runtime/RenderSystem/include/Material.h"
 #include "Runtime/RenderSystem/include/terrain/TerrainGenerator.h"
+#include "Runtime/RenderSystem/include/VirtualTexture/FileVirtualTextureDataSource.h"
 #include "Runtime/RenderSystem/include/terrain/TerrainComponent.h"
 #include "Runtime/ImageCodec/include/VImage.h"
 #include "Runtime/BaseLib/include/LogService.h"
@@ -153,6 +154,8 @@ void TerrainFrameWork::Resize(uint32_t width, uint32_t height)
     // 不守卫会重复创建灯光、天空盒与整棵四叉树地形。
     if (mSceneCreated)
     {
+        if (mTerrainComponent && mTerrainComponent->GetColorVirtualTexture())
+            mTerrainComponent->GetColorVirtualTexture()->Resize(Vector2i(width, height));
         return;
     }
     mSceneCreated = true;
@@ -177,7 +180,6 @@ void TerrainFrameWork::Resize(uint32_t width, uint32_t height)
     // 与之冲突（打包时把可执行文件覆盖成目录 → errno=21 EISDIR）。
     // 因此地形资源放在 data_asset/terrain_assets/ 下，Android/iOS/桌面路径一致。
     std::string heightmapPath = GetProjectAssetDir() + "terrain_assets/ps_height_1k.png";
-    std::string texturePath   = GetProjectAssetDir() + "terrain_assets/ps_texture_1k.png";
 
     LOG_INFO("Generating QuadTree terrain (worldSize=%.0f, heightScale=%.1f, maxLevel=%u)...",
              kTerrainWorldSize, kTerrainHeightScale, kMaxQuadTreeLevel);
@@ -187,8 +189,14 @@ void TerrainFrameWork::Resize(uint32_t width, uint32_t height)
 
     // Create TerrainComponent and initialize from heightmap
     mTerrainComponent = terrainNode->AddComponent<RenderSystem::TerrainComponent>();
-    mTerrainComponent->InitFromHeightMap(
-        heightmapPath.c_str(), kTerrainWorldSize, kTerrainHeightScale, kMaxQuadTreeLevel);
+    const char* heightVT = std::getenv("GNX_TERRAIN_HEIGHT_VT");
+    if ((heightVT && std::string_view(heightVT) == "0") ||
+        !mTerrainComponent->InitFromHeightTiles("terrain_assets/height_pages_16k",
+            kTerrainWorldSize, kTerrainHeightScale, 11))
+    {
+        mTerrainComponent->InitFromHeightMap(
+            heightmapPath.c_str(), kTerrainWorldSize, kTerrainHeightScale, kMaxQuadTreeLevel);
+    }
 
     if (!mTerrainComponent->IsInitialized())
     {
@@ -197,15 +205,42 @@ void TerrainFrameWork::Resize(uint32_t width, uint32_t height)
             kTerrainResolution, kTerrainWorldSize, kTerrainHeightScale, kMaxQuadTreeLevel);
     }
 
-    // Load diffuse texture from image, or generate procedural one as fallback
-    RenderCore::RCTexture2DPtr diffuseTexture = RenderSystem::TerrainGenerator::LoadDiffuseTexture(
-        texturePath.c_str());
-
-    if (!diffuseTexture)
+    const char* colorVT = std::getenv("GNX_TERRAIN_COLOR_VT");
+    if (!colorVT || std::string_view(colorVT) != "0")
     {
-        LOG_WARN("Failed to load terrain texture, falling back to procedural coloring");
-        diffuseTexture = RenderSystem::TerrainGenerator::GenerateDiffuseTexture(
-            kTerrainResolution, kTerrainWorldSize, kTerrainHeightScale);
+        RenderSystem::VirtualTextureConfig config;
+        config.virtualWidth = config.virtualHeight = 16384;
+        config.pageSize = 512;
+        config.pageBorder = 2;
+        config.atlasSlotsX = config.atlasSlotsY = 8;
+        config.pinnedMipLevels = 2;
+        config.uploadsPerFrame = 4;
+        auto source = std::make_shared<RenderSystem::FileVirtualTextureDataSource>(
+            GetProjectAssetDir() + "terrain_assets/vt_pages_16k", ".png");
+        auto vt = std::make_shared<RenderSystem::VirtualTextureManager>();
+        vt->Initialize(config, source, Vector2i(width, height), 8);
+        if (vt->WaitForPinnedPages())
+        {
+            sceneManager->AddVTManager(vt);
+            mTerrainComponent->SetColorVirtualTexture(vt);
+            LOG_INFO("Terrain color VT: %ux%u, %u mips, %u slots, %u pinned pages resident",
+                config.virtualWidth, config.virtualHeight, vt->GetConfig().mipLevels,
+                vt->GetAtlasSlotCapacity(), vt->GetResidentPageCount());
+        }
+        else
+            LOG_WARN("Terrain color VT root unavailable, falling back to the 1K diffuse map");
+    }
+
+    RenderCore::RCTexturePtr diffuseTexture;
+    if (mTerrainComponent->GetColorVirtualTexture())
+        diffuseTexture = mTerrainComponent->GetColorVirtualTexture()->GetAtlasTexture();
+    else
+    {
+        const auto texturePath = GetProjectAssetDir() + "terrain_assets/ps_texture_1k.png";
+        diffuseTexture = RenderSystem::TerrainGenerator::LoadDiffuseTexture(texturePath.c_str());
+        if (!diffuseTexture)
+            diffuseTexture = RenderSystem::TerrainGenerator::GenerateDiffuseTexture(
+                kTerrainResolution, kTerrainWorldSize, kTerrainHeightScale);
     }
 
     // Create default PBR textures

@@ -17,7 +17,7 @@ if(NOT IOS AND NOT ANDROID)
         set(terrain_shader_formats spirv)
     endif()
     set(terrain_shader_outputs)
-    foreach(shader IN ITEMS Terrain TerrainDepth TerrainCull)
+    foreach(shader IN ITEMS Terrain TerrainDepth TerrainCull TerrainFeedback TerrainMS TerrainMSDepth)
         foreach(format IN LISTS terrain_shader_formats)
             set(output "${terrain_shader_output_dir}/${shader}.${format}.gnxasset")
             add_custom_command(OUTPUT "${output}"
@@ -27,6 +27,8 @@ if(NOT IOS AND NOT ANDROID)
                     "${terrain_shader_dir}/GNXEngineVariables.hlsl"
                     "${terrain_shader_dir}/GBufferCommon.hlsl"
                     "${terrain_shader_dir}/TerrainCommon.hlsl"
+                    "${terrain_shader_dir}/TerrainColor.hlsl"
+                    "${terrain_shader_dir}/vt/VirtualTextureCommon.hlsl"
                     "${terrain_shader_dir}/Culling.hlsl"
                     "${terrain_shader_dir}/Surface/IndexedDrawCommand.hlsl"
                     "${terrain_shader_dir}/Surface/PatchCull.hlsl"

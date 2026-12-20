@@ -388,18 +388,27 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
 
     // VT Feedback Pass（在 MotionBlur/Skybox 之后、Present 之前）
     // 降分辨率重绘 VT 物体，PS 输出 encoded page 到 R32Uint target
-    if (mEnableOptionalPasses && mFeedbackRender && mFeedbackRender->IsInitialized() && !feedbackMeshItems.empty())
+    if (mEnableOptionalPasses && mFeedbackRender && mFeedbackRender->IsInitialized())
     {
-        auto vtManager = sceneManager->GetVTManager(0);
-        if (vtManager)
+        for (uint32_t index = 0; index < sceneManager->GetVTManagerCount(); ++index)
         {
+            auto vtManager = sceneManager->GetVTManager(index);
+            if (!vtManager)
+                continue;
+            FeedbackRenderParams fbParams;
+            if (index == 0)
+                fbParams.staticMeshes = feedbackMeshItems;
+            for (auto* terrain : terrainItems)
+                if (terrain && terrain->GetColorVirtualTexture() == vtManager)
+                    fbParams.terrainItems.push_back(terrain);
+            if (fbParams.staticMeshes.empty() && fbParams.terrainItems.empty())
+                continue;
+
             uint32_t fbWidth = vtManager->GetFeedbackTarget()->GetWidth();
             uint32_t fbHeight = vtManager->GetFeedbackTarget()->GetHeight();
 
-            FeedbackRenderParams fbParams;
             fbParams.width = fbWidth;
             fbParams.height = fbHeight;
-            fbParams.staticMeshes = feedbackMeshItems;
             fbParams.cameraUBO = cameraUBO;
             fbParams.feedbackUBO = vtManager->GetFeedbackUBO();
 

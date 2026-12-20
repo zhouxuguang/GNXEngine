@@ -20,6 +20,8 @@
 
 NS_RENDERSYSTEM_BEGIN
 
+class VirtualHeightMap;
+
 // GPU 驱动地形渲染的叶节点元数据（SSBO）。
 // 48 字节，按 16 字节对齐以匹配 StructuredBuffer stride 要求。
 struct PatchMeta
@@ -38,9 +40,9 @@ struct PatchMeta
     // bit0: 左(-X)邻居更粗  bit1: 右(+X)邻居更粗
     // bit2: 下(+Z)邻居更粗  bit3: 上(-Z)邻居更粗
     uint32_t neighborFlags;
-    uint32_t _pad0;
-    uint32_t _pad1;
-    uint32_t _pad2;
+    uint32_t heightTexelX;
+    uint32_t heightTexelY;
+    uint32_t heightTexelStep; // zero selects the original whole-heightmap sampling path
 };
 static_assert(sizeof(PatchMeta) == 48, "PatchMeta must be 48 bytes for StructuredBuffer 16-byte alignment");
 
@@ -55,6 +57,9 @@ public:
         float worldSizeXZ = 512.0f,
         float heightScale = 80.0f,
         uint32_t maxLevel = 5);
+
+    static QuadTreeTerrain* CreateFromHeightTiles(const char* directory,
+        float worldSizeXZ, float heightScale, uint32_t maxLevel);
 
     // 从程序化正弦波噪声创建
     static QuadTreeTerrain* Create(
@@ -74,7 +79,7 @@ public:
     // 获取网格（供渲染管线使用）
     MeshPtr GetMesh() const { return mMesh; }
 
-    // 获取世界位置的高度（双线性插值）
+    // 流式地形查询当前 LOD 的三角形表面，整图模式使用双线性插值。
     float GetHeight(float worldX, float worldZ) const;
 
     // 配置参数
@@ -151,6 +156,8 @@ private:
     // 四叉树操作
     void BuildNode(Node* node);
     void UpdateNode(Node* node, const mathutil::Vector3f& cameraPos);
+    bool RequestChildHeightPages(const Node& node);
+    double DistanceToNode(const Node& node, const mathutil::Vector3f& cameraPos) const;
     bool ShouldSubdivide(const Node& node, const mathutil::Vector3f& cameraPos) const;
     bool ShouldMerge(const Node& node, const mathutil::Vector3f& cameraPos) const;
     void Subdivide(Node* node);
@@ -166,6 +173,8 @@ private:
     static int GetChildIndex(const Node* node);
     uint32_t GetMinNeighborLevel(const Node* node, int direction) const;
     void EnforceNeighborConstraint();
+    void CoarsenUnbalancedLeaves();
+    PatchMeta MakePatchMeta(size_t index) const;
 
     // 每个叶节点的邻居 LOD 信息（用于裂缝修复三角形扇形）
     struct LeafNeighborInfo
@@ -206,6 +215,7 @@ private:
 
     // 高度数据
     std::vector<float> mHeightMap;
+    std::unique_ptr<VirtualHeightMap> mVirtualHeightMap;
     uint32_t mGridSize = 0;          // 每边顶点数（2^n + 1）
     uint32_t mGridSizeCells = 0;     // 每边单元数（2^n）
     float mWorldSize = 512.0f;

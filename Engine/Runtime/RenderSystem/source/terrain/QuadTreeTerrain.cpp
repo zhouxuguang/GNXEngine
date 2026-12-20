@@ -8,6 +8,7 @@
 //
 
 #include "terrain/QuadTreeTerrain.h"
+#include "VirtualHeightMap.h"
 #include "ImageTextureUtil.h"
 #include "Runtime/RenderCore/include/RenderDevice.h"
 #include "Runtime/RenderCore/include/TextureFormat.h"
@@ -46,6 +47,34 @@ float QuadTreeTerrain::ComputeHeight(float x, float z)
 
 QuadTreeTerrain::QuadTreeTerrain() = default;
 QuadTreeTerrain::~QuadTreeTerrain() = default;
+
+QuadTreeTerrain* QuadTreeTerrain::CreateFromHeightTiles(const char* directory,
+    float worldSizeXZ, float heightScale, uint32_t maxLevel)
+{
+    if (!directory || !std::isfinite(worldSizeXZ) || worldSizeXZ <= 0.0f ||
+        !std::isfinite(heightScale) || heightScale <= 0.0f)
+        return nullptr;
+    auto pages = std::make_unique<VirtualHeightMap>();
+    if (!pages->Open(directory, heightScale))
+        return nullptr;
+
+    auto terrain = std::unique_ptr<QuadTreeTerrain>(new QuadTreeTerrain());
+    terrain->mGridSizeCells = pages->GetLayout().cells;
+    terrain->mGridSize = terrain->mGridSizeCells + 1;
+    terrain->mWorldSize = worldSizeXZ;
+    terrain->mHeightScale = heightScale;
+    terrain->mMaxLevel = std::min(maxLevel, uint32_t(std::countr_zero(terrain->mGridSizeCells / (kLeafVerticesPerSide - 1))));
+    terrain->mHeightMapTexture = pages->GetTexture();
+    terrain->mVirtualHeightMap = std::move(pages);
+    terrain->BuildNode(&terrain->mRoot);
+    terrain->CreateTemplateMesh();
+    if (!terrain->mTemplateVB || !terrain->mTemplateIB)
+        return nullptr;
+    terrain->mLeafNodes.push_back(&terrain->mRoot);
+    terrain->mLeafBounds.push_back(terrain->mRoot.bounds);
+    terrain->mLeafNeighborInfo.resize(1);
+    return terrain.release();
+}
 
 //=============================================================================
 // 工厂方法：从高度图创建地形
@@ -423,37 +452,36 @@ void QuadTreeTerrain::CreateHeightMapTexture()
 //（compute 剔除、实例化绘制等）。
 //=============================================================================
 
+PatchMeta QuadTreeTerrain::MakePatchMeta(size_t index) const
+{
+    const auto* leaf = mLeafNodes[index];
+    const auto& neighbors = mLeafNeighborInfo[index];
+    const float step = mWorldSize / float(mGridSizeCells);
+    const float halfSize = mWorldSize * 0.5f;
+    PatchMeta meta{};
+    meta.worldX = -halfSize + float(leaf->x) * step;
+    meta.worldZ = -halfSize + float(leaf->z) * step;
+    meta.worldSize = float(leaf->size) * step;
+    meta.minHeight = leaf->bounds.minimum.y;
+    meta.gridX = leaf->x;
+    meta.gridZ = leaf->z;
+    meta.gridSize = leaf->size;
+    meta.level = leaf->level;
+    meta.neighborFlags = (neighbors.leftCoarser ? 1u : 0u) | (neighbors.rightCoarser ? 2u : 0u) |
+                         (neighbors.bottomCoarser ? 4u : 0u) | (neighbors.topCoarser ? 8u : 0u);
+    if (mVirtualHeightMap)
+        mVirtualHeightMap->GetPatchLocation(leaf->x, leaf->z, leaf->size,
+            meta.heightTexelX, meta.heightTexelY, meta.heightTexelStep);
+    return meta;
+}
+
 void QuadTreeTerrain::BuildPatchMetaBuffer()
 {
     mPatchMetaData.clear();
     mPatchMetaData.reserve(mLeafNodes.size());
 
-    float step = mWorldSize / (float)(mGridSize - 1);
-    float halfSize = mWorldSize * 0.5f;
-
     for (size_t i = 0; i < mLeafNodes.size(); ++i)
-    {
-        Node* leaf = mLeafNodes[i];
-
-        PatchMeta meta = {};
-        meta.worldX    = -halfSize + (float)leaf->x * step;
-        meta.worldZ    = -halfSize + (float)leaf->z * step;
-        meta.worldSize = (float)leaf->size * step;
-        meta.minHeight = leaf->bounds.minimum.y;
-        meta.gridX     = leaf->x;
-        meta.gridZ     = leaf->z;
-        meta.gridSize  = leaf->size;
-        meta.level     = leaf->level;
-
-        // 从已计算的邻居信息填充 neighborFlags
-        const LeafNeighborInfo& nbrInfo = mLeafNeighborInfo[i];
-        meta.neighborFlags = (nbrInfo.leftCoarser   ? 1u : 0u)
-                           | (nbrInfo.rightCoarser  ? 2u : 0u)
-                           | (nbrInfo.bottomCoarser ? 4u : 0u)
-                           | (nbrInfo.topCoarser    ? 8u : 0u);
-
-        mPatchMetaData.push_back(meta);
-    }
+        mPatchMetaData.push_back(MakePatchMeta(i));
 
     // 上传到 GPU 作为 SSBO
     if (!mPatchMetaData.empty())
@@ -590,8 +618,6 @@ void QuadTreeTerrain::BuildGPUPathData(const mathutil::Frustumf* frustum)
     mVisiblePatchMeta.clear();
 
     const auto& leafBounds = GetLeafBounds();
-    float step = mWorldSize / (float)(mGridSize - 1);
-    float halfSize = mWorldSize * 0.5f;
 
     for (size_t i = 0; i < mLeafNodes.size(); ++i)
     {
@@ -602,30 +628,7 @@ void QuadTreeTerrain::BuildGPUPathData(const mathutil::Frustumf* frustum)
                 continue;
         }
 
-        Node* leaf = mLeafNodes[i];
-
-        // 构建可见 PatchMeta
-        PatchMeta meta = {};  // 零初始化，确保 neighborFlags 和 padding 正确
-        meta.worldX    = -halfSize + (float)leaf->x * step;
-        meta.worldZ    = -halfSize + (float)leaf->z * step;
-        meta.worldSize = (float)leaf->size * step;
-        meta.minHeight = leaf->bounds.minimum.y;
-        meta.gridX     = leaf->x;
-        meta.gridZ     = leaf->z;
-        meta.gridSize  = leaf->size;
-        meta.level     = leaf->level;
-
-        // 从已计算的邻居信息填充 neighborFlags
-        if (i < mLeafNeighborInfo.size())
-        {
-            const LeafNeighborInfo& nbrInfo = mLeafNeighborInfo[i];
-            meta.neighborFlags = (nbrInfo.leftCoarser   ? 1u : 0u)
-                               | (nbrInfo.rightCoarser  ? 2u : 0u)
-                               | (nbrInfo.bottomCoarser ? 4u : 0u)
-                               | (nbrInfo.topCoarser    ? 8u : 0u);
-        }
-
-        mVisiblePatchMeta.push_back(meta);
+        mVisiblePatchMeta.push_back(MakePatchMeta(i));
     }
 
     // 上传可见 PatchMeta 到 GPU 作为 SSBO（三缓冲：每帧写入对应 slot，避免 GPU/CPU 竞态）
@@ -696,6 +699,15 @@ void QuadTreeTerrain::ComputeNodeBounds(Node* node)
     float worldMaxX = -halfSize + (float)(node->x + node->size) * step;
     float worldMaxZ = -halfSize + (float)(node->z + node->size) * step;
 
+    if (mVirtualHeightMap)
+    {
+        const auto& layout = mVirtualHeightMap->GetLayout();
+        node->bounds.minimum = Vector3f(worldMinX, layout.minHeight * mHeightScale, worldMinZ);
+        node->bounds.maximum = Vector3f(worldMaxX, layout.maxHeight * mHeightScale, worldMaxZ);
+        node->bounds.center = (node->bounds.minimum + node->bounds.maximum) * 0.5f;
+        return;
+    }
+
     // 在该节点区域内查找最小/最大高度
     float minY =  std::numeric_limits<float>::max();
     float maxY = -std::numeric_limits<float>::max();
@@ -727,14 +739,7 @@ bool QuadTreeTerrain::ShouldSubdivide(const Node& node, const Vector3f& cameraPo
     // 基于距离的 LOD：相机足够近时细分。
     // 较大的节点在更远的距离就细分，较小的节点只在很近时才细分。
     double nodeWorldSize = (double)node.size * (mWorldSize / (double)(mGridSize - 1));
-    double threshold = nodeWorldSize * mLODDistanceFactor;
-
-    double dx = cameraPos.x - node.bounds.center.x;
-    double dz = cameraPos.z - node.bounds.center.z;
-    double dy = cameraPos.y - node.bounds.center.y;
-    double distance = sqrt(dx * dx + dy * dy + dz * dz);
-
-    return (distance / nodeWorldSize) < mLODDistanceFactor;
+    return DistanceToNode(node, cameraPos) < nodeWorldSize * mLODDistanceFactor;
 }
 
 bool QuadTreeTerrain::ShouldMerge(const Node& node, const mathutil::Vector3f& cameraPos) const
@@ -742,14 +747,23 @@ bool QuadTreeTerrain::ShouldMerge(const Node& node, const mathutil::Vector3f& ca
 	// 基于距离的 LOD：相机足够近时细分。
 	// 较大的节点在更远的距离就细分，较小的节点只在很近时才细分。
     double nodeWorldSize = (double)node.size * (mWorldSize / (double)(mGridSize - 1));
-    double threshold = nodeWorldSize * mLODDistanceFactor;
+    return DistanceToNode(node, cameraPos) > nodeWorldSize * mLODDistanceFactor * 1.49;
+}
 
-	double dx = cameraPos.x - node.bounds.center.x;
+double QuadTreeTerrain::DistanceToNode(const Node& node, const Vector3f& cameraPos) const
+{
+    double height = node.bounds.center.y;
+    if (mVirtualHeightMap)
+    {
+        const float scale = float(mGridSizeCells) / mWorldSize;
+        const float x = std::clamp((cameraPos.x + mWorldSize * 0.5f) * scale, float(node.x), float(node.x + node.size));
+        const float z = std::clamp((cameraPos.z + mWorldSize * 0.5f) * scale, float(node.z), float(node.z + node.size));
+        height = mVirtualHeightMap->Sample(node.x, node.z, node.size, x, z);
+    }
+    double dx = cameraPos.x - node.bounds.center.x;
     double dz = cameraPos.z - node.bounds.center.z;
-    double dy = cameraPos.y - node.bounds.center.y;
-    double distance = sqrt(dx * dx + dy * dy + dz * dz);
-
-	return (distance / nodeWorldSize) > mLODDistanceFactor * 1.49;
+    double dy = cameraPos.y - height;
+    return sqrt(dx * dx + dy * dy + dz * dz);
 }
 
 //=============================================================================
@@ -818,7 +832,7 @@ void QuadTreeTerrain::UpdateNode(Node* node, const Vector3f& cameraPos)
         for (int dir = 0; dir < 4; ++dir)
         {
             uint32_t minNbr = GetMinNeighborLevel(node, dir);
-            if (minNbr + 1 < node->level)
+            if (minNbr < node->level - 1)
             {
                 wantSubdivide = true;
                 break;
@@ -826,37 +840,39 @@ void QuadTreeTerrain::UpdateNode(Node* node, const Vector3f& cameraPos)
         }
     }
 
-    if (wantSubdivide)
+    if (!wantSubdivide && ShouldMerge(*node, cameraPos))
     {
-        if (node->IsLeaf())
-        {
-			LOG_INFO("Split node: level=%d, center=(%.2f, %.2f)",
-				node->level, node->bounds.center.x, node->bounds.center.z);
+        for (auto& child : node->children)
+            child.reset();
+        return;
+    }
+    if (!wantSubdivide && (!mVirtualHeightMap || node->IsLeaf()))
+        return;
 
-            Subdivide(node);
-        }
-        else
-        {
-			for (int i = 0; i < 4; ++i)
-			{
-                bool wantSubdivide = ShouldSubdivide(*node->children[i], cameraPos);
-                if (!wantSubdivide)
-                {
-                    //continue;
-                }
-				UpdateNode(node->children[i].get(), cameraPos);
-			}
-        }
-    }
-    else if (ShouldMerge(*node, cameraPos))
+    if (!RequestChildHeightPages(*node))
     {
-		LOG_INFO("Merge node: level=%d, center=(%.2f, %.2f)",
-			node->level, node->bounds.center.x, node->bounds.center.z);
-        for (int i = 0; i < 4; ++i)
-        {
-            node->children[i].reset();
-        }
+        for (auto& child : node->children)
+            child.reset();
+        return;
     }
+
+    if (node->IsLeaf())
+        Subdivide(node);
+    else
+        for (auto& child : node->children)
+            UpdateNode(child.get(), cameraPos);
+}
+
+bool QuadTreeTerrain::RequestChildHeightPages(const Node& node)
+{
+    if (!mVirtualHeightMap)
+        return true;
+    const uint32_t size = node.size / 2;
+    bool ready = true;
+    for (uint32_t z = 0; z < 2; ++z)
+        for (uint32_t x = 0; x < 2; ++x)
+            ready &= mVirtualHeightMap->Request(node.x + x * size, node.z + z * size, size);
+    return ready;
 }
 
 //=============================================================================
@@ -1402,7 +1418,7 @@ void QuadTreeTerrain::EnforceNeighborConstraint()
             {
                 uint32_t minNeighbor = GetMinNeighborLevel(leaf, dir);
                 // 邻居比自身细（层级号更小）超过 1 级 → 细分
-                if (minNeighbor + 1 < leaf->level)
+                if (minNeighbor < leaf->level - 1 && RequestChildHeightPages(*leaf))
                 {
                     Subdivide(leaf);
                     changed = true;
@@ -1410,6 +1426,37 @@ void QuadTreeTerrain::EnforceNeighborConstraint()
                 }
             }
         }
+    }
+}
+
+void QuadTreeTerrain::CoarsenUnbalancedLeaves()
+{
+    // If a neighbor cannot split yet, render the fine side's resident ancestor.
+    for (;;)
+    {
+        mLeafNodes.clear();
+        CollectLeaves(&mRoot);
+        Node* merge = nullptr;
+        for (Node* leaf : mLeafNodes)
+        {
+            for (int direction = 0; direction < 4; ++direction)
+            {
+                const uint32_t level = GetMinNeighborLevel(leaf, direction);
+                if (level <= mMaxLevel && level > leaf->level + 1)
+                {
+                    merge = leaf->parent;
+                    while (merge->level < level - 1)
+                        merge = merge->parent;
+                    break;
+                }
+            }
+            if (merge)
+                break;
+        }
+        if (!merge)
+            return;
+        for (auto& child : merge->children)
+            child.reset();
     }
 }
 
@@ -1421,7 +1468,9 @@ void QuadTreeTerrain::Update(const Vector3f& cameraPos,
                               float fovY,
                               float screenHeight)
 {
-    if (!mMesh) return;
+    if (!mMesh && !mVirtualHeightMap) return;
+    if (mVirtualHeightMap)
+        mVirtualHeightMap->Update();
 
     // 缓存相机参数用于 SSE
     if (fovY > 0.0f)
@@ -1441,8 +1490,13 @@ void QuadTreeTerrain::Update(const Vector3f& cameraPos,
     EnforceNeighborConstraint();
 
     // 收集所有叶节点
-    mLeafNodes.clear();
-    CollectLeaves(&mRoot);
+    if (mVirtualHeightMap)
+        CoarsenUnbalancedLeaves();
+    else
+    {
+        mLeafNodes.clear();
+        CollectLeaves(&mRoot);
+    }
 
     // 为每个叶节点计算邻居 LOD 信息（用于裂缝修复扇形）
     mLeafNeighborInfo.resize(mLeafNodes.size());
@@ -1465,7 +1519,14 @@ void QuadTreeTerrain::Update(const Vector3f& cameraPos,
     }
 
     // 从叶节点构建网格
-    GenerateLeafMesh();
+    if (mVirtualHeightMap)
+    {
+        mLeafBounds.clear();
+        for (const Node* leaf : mLeafNodes)
+            mLeafBounds.push_back(leaf->bounds);
+    }
+    else
+        GenerateLeafMesh();
 
     // 注意：BuildPatchMetaBuffer() 和 mFrameIndex++ 推迟到 FlushFrameData() 中
     // 由渲染路径在 vkWaitForFences 之后调用，避免 GPU/CPU 数据竞态
@@ -1483,11 +1544,55 @@ void QuadTreeTerrain::FlushFrameData()
 }
 
 //=============================================================================
-// GetHeight - 高度图的双线性插值查询
+// GetHeight - 查询世界坐标对应的地形高度
 //=============================================================================
 
 float QuadTreeTerrain::GetHeight(float worldX, float worldZ) const
 {
+    if (!std::isfinite(worldX) || !std::isfinite(worldZ))
+        return 0.0f;
+    if (mVirtualHeightMap)
+    {
+        const float scale = float(mGridSizeCells) / mWorldSize;
+        const float x = std::clamp((worldX + mWorldSize * 0.5f) * scale, 0.0f, float(mGridSizeCells));
+        const float z = std::clamp((worldZ + mWorldSize * 0.5f) * scale, 0.0f, float(mGridSizeCells));
+        const Node* node = &mRoot;
+        while (!node->IsLeaf())
+        {
+            const auto half = node->size / 2;
+            const int child = (x >= float(node->x + half) ? 1 : 0) + (z >= float(node->z + half) ? 2 : 0);
+            node = node->children[child].get();
+        }
+        // Match TerrainPatchHeight, including odd vertices on a coarser neighbor's edge.
+        constexpr uint32_t segments = kLeafVerticesPerSide - 1;
+        const uint32_t stride = node->size / segments;
+        const auto sample = [&](uint32_t i, uint32_t j)
+        {
+            return mVirtualHeightMap->Sample(node->x, node->z, node->size,
+                float(node->x + i * stride), float(node->z + j * stride));
+        };
+        const auto vertex = [&](uint32_t i, uint32_t j)
+        {
+            if ((j & 1u) && (i == 0 || i == segments) &&
+                GetMinNeighborLevel(node, i == 0 ? 0 : 1) > node->level)
+                return 0.5f * (sample(i, j - 1) + sample(i, j + 1));
+            if ((i & 1u) && (j == 0 || j == segments) &&
+                GetMinNeighborLevel(node, j == 0 ? 3 : 2) > node->level)
+                return 0.5f * (sample(i - 1, j) + sample(i + 1, j));
+            return sample(i, j);
+        };
+
+        // CreateTemplateMesh splits each cell along the v00-v11 diagonal.
+        const float u = (x - node->x) / stride;
+        const float v = (z - node->z) / stride;
+        const uint32_t i = std::min(uint32_t(u), segments - 1);
+        const uint32_t j = std::min(uint32_t(v), segments - 1);
+        const float tx = u - i, tz = v - j;
+        const float h00 = vertex(i, j), h11 = vertex(i + 1, j + 1);
+        if (tx <= tz)
+            return (1 - tz) * h00 + (tz - tx) * vertex(i, j + 1) + tx * h11;
+        return (1 - tx) * h00 + (tx - tz) * vertex(i + 1, j) + tz * h11;
+    }
     if (mHeightMap.empty()) return 0.0f;
 
     float halfSize = mWorldSize * 0.5f;

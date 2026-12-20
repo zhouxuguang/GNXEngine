@@ -199,6 +199,9 @@ public:
                           const mathutil::Vector2i& viewSize,
                           uint32_t feedbackScale = 16);
 
+    /// 注册已初始化并完成资源检查的 VT 管理器。
+    uint32_t AddVTManager(VirtualTextureManagerPtr vt);
+
     /// 获取第 index 个 VT 管理器
     VirtualTextureManagerPtr GetVTManager(uint32_t index) const;
 

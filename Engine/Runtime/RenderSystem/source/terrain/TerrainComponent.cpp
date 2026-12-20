@@ -9,6 +9,7 @@
 //
 
 #include "terrain/TerrainComponent.h"
+#include "VirtualTexture/VirtualTextureManager.h"
 #include "terrain/TerrainCullPass.h"
 #include "FrameGraph/FrameGraph.h"              // DispatchCullViaFrameGraph
 #include "Runtime/RenderCore/include/RenderDevice.h"
@@ -37,8 +38,8 @@ void TerrainComponent::InitFromHeightMap(const char* heightmapPath,
                                           float heightScale,
                                           uint32_t maxLevel)
 {
-    mQuadTreeTerrain = QuadTreeTerrain::CreateFromHeightMap(
-        heightmapPath, worldSizeXZ, heightScale, maxLevel);
+    mQuadTreeTerrain.reset(QuadTreeTerrain::CreateFromHeightMap(
+        heightmapPath, worldSizeXZ, heightScale, maxLevel));
 
     if (mQuadTreeTerrain)
     {
@@ -52,13 +53,25 @@ void TerrainComponent::InitFromHeightMap(const char* heightmapPath,
     }
 }
 
+bool TerrainComponent::InitFromHeightTiles(const char* directory, float worldSizeXZ,
+                                            float heightScale, uint32_t maxLevel)
+{
+    std::unique_ptr<QuadTreeTerrain> terrain(QuadTreeTerrain::CreateFromHeightTiles(
+        directory, worldSizeXZ, heightScale, maxLevel));
+    if (!terrain)
+        return false;
+    mQuadTreeTerrain = std::move(terrain);
+    mTerrainParamsDirty = true;
+    return true;
+}
+
 void TerrainComponent::InitProcedural(uint32_t gridSize,
                                        float worldSizeXZ,
                                        float heightScale,
                                        uint32_t maxLevel)
 {
-    mQuadTreeTerrain = QuadTreeTerrain::Create(
-        gridSize, worldSizeXZ, heightScale, maxLevel);
+    mQuadTreeTerrain.reset(QuadTreeTerrain::Create(
+        gridSize, worldSizeXZ, heightScale, maxLevel));
 
     if (mQuadTreeTerrain)
     {
@@ -248,7 +261,8 @@ void TerrainComponent::RenderGPUCulled(RenderEncoder* renderEncoder,
     renderEncoder->SetVertexBuffer(mQuadTreeTerrain->GetTemplateVB(), 0, 0);
 
     // 材质纹理
-    BindMaterialTextures(renderEncoder);
+    if (!BindMaterialTextures(renderEncoder))
+        return;
 
     DrawGPUCulledPatches(renderEncoder, templateIB);
 }
@@ -305,7 +319,8 @@ void TerrainComponent::RenderCPUInstanced(RenderEncoder* renderEncoder,
     renderEncoder->SetVertexBuffer(templateVB, 0, 0);
 
     // 材质纹理
-    BindMaterialTextures(renderEncoder);
+    if (!BindMaterialTextures(renderEncoder))
+        return;
 
     // ---- 实例化绘制：每个可见 patch 一个实例 ----
     renderEncoder->DrawIndexedInstancePrimitives(
@@ -391,23 +406,41 @@ void TerrainComponent::RenderDepthGPUCulled(RenderEncoder* renderEncoder,
 }
 
 //=============================================================================
-// 仅深度 CPU 实例化路径（原始路径）
+// 高度位移后的地形反馈与深度绘制共用模板网格
 //=============================================================================
+
+void TerrainComponent::RenderFeedback(RenderEncoder* encoder, UniformBufferPtr cameraUBO, GraphicsPipelinePtr pipeline)
+{
+    if (!mColorVT || !mQuadTreeTerrain || !encoder || !pipeline)
+        return;
+    // Feedback uses the same displaced template even when the main pass uses mesh shaders.
+    FlushFrameData();
+    RenderDepthCPUInstanced(encoder, cameraUBO, pipeline, nullptr, mColorVT->GetFeedbackUBO());
+}
 
 void TerrainComponent::RenderDepthCPUInstanced(RenderEncoder* renderEncoder,
                                                 UniformBufferPtr cameraUBO,
                                                 GraphicsPipelinePtr terrainDepthPSO,
-                                                const Frustumf* frustum)
+                                                const Frustumf* frustum,
+                                                UniformBufferPtr feedbackUBO)
 {
-    PrepareGPUPathData(frustum);
+    // GPU culling and mesh shaders already uploaded the full patch list. Avoid
+    // rebuilding a second CPU-visible list just for the low-resolution pass.
+    const bool useAllPatches = feedbackUBO && !mGPUPathDataPrepared;
+    if (useAllPatches)
+        EnsureTerrainUBO();
+    else
+        PrepareGPUPathData(frustum);
 
-    uint32_t visibleCount = mQuadTreeTerrain->GetVisiblePatchMetaCount();
+    uint32_t visibleCount = useAllPatches ? mQuadTreeTerrain->GetPatchMetaCount()
+                                         : mQuadTreeTerrain->GetVisiblePatchMetaCount();
     if (visibleCount == 0)
         return;
 
     auto templateVB = mQuadTreeTerrain->GetTemplateVB();
     auto templateIB = mQuadTreeTerrain->GetTemplateIB();
-    auto visiblePatchMeta = mQuadTreeTerrain->GetVisiblePatchMetaBuffer();
+    auto visiblePatchMeta = useAllPatches ? mQuadTreeTerrain->GetPatchMetaBuffer()
+                                         : mQuadTreeTerrain->GetVisiblePatchMetaBuffer();
     auto heightmapTexture = mQuadTreeTerrain->GetHeightMapTexture();
 
     if (!templateVB || !templateIB || !visiblePatchMeta || !heightmapTexture)
@@ -422,7 +455,10 @@ void TerrainComponent::RenderDepthCPUInstanced(RenderEncoder* renderEncoder,
 
     renderEncoder->SetVertexUniformBuffer("cbPerCamera", cameraUBO);
     renderEncoder->SetVertexUniformBuffer("cbTerrain", mTerrainParamsUBOs[mQuadTreeTerrain->GetFrameIndex() % kFrameInFlightCount]);
-    renderEncoder->SetFragmentUniformBuffer("cbPerCamera", cameraUBO);
+    if (feedbackUBO)
+        renderEncoder->SetFragmentUniformBuffer("cbVTFeedback", feedbackUBO);
+    else
+        renderEncoder->SetFragmentUniformBuffer("cbPerCamera", cameraUBO);
 
     renderEncoder->SetStorageBuffer("gPatchMeta", visiblePatchMeta,
         RenderCore::ShaderStage_Vertex);
@@ -496,7 +532,8 @@ void TerrainComponent::RenderMS(RenderEncoder* renderEncoder,
     renderEncoder->SetMeshTextureAndSampler("gHeightmap", heightmapTexture, heightmapSampler);
 
     // 材质漫反射纹理 → Fragment 阶段
-    BindMaterialTextures(renderEncoder);
+    if (!BindMaterialTextures(renderEncoder))
+        return;
 
     // ---- DrawMeshTasks：从 PSO 查询 TS threadgroup size 动态计算 dispatch 数 ----
     const uint32_t* taskGroupSizes = mTerrainMSPipeline->GetTaskThreadgroupSize();
@@ -713,40 +750,51 @@ void TerrainComponent::DispatchCullViaFrameGraph(FrameGraph& frameGraph,
 // BindMaterialTextures - 共享材质纹理绑定（DRY 辅助函数）
 //=============================================================================
 
-void TerrainComponent::BindMaterialTextures(RenderEncoder* renderEncoder)
+bool TerrainComponent::BindMaterialTextures(RenderEncoder* renderEncoder)
 {
-    TextureSamplerPtr textureSampler;
-    if (auto mesh = mQuadTreeTerrain->GetMesh())
-        textureSampler = mesh->GetSampler();
-    if (!textureSampler)
+    const auto device = RenderCore::GetRenderDevice();
+    if (mColorVT)
     {
-        RenderCore::SamplerDesc defaultDesc;
-        defaultDesc.filterMag = RenderCore::MAG_LINEAR;
-        defaultDesc.filterMin = RenderCore::MIN_LINEAR;
-        defaultDesc.filterMip = RenderCore::MIN_LINEAR_MIPMAP_LINEAR;
-        defaultDesc.anisotropyLog2 = 2;
-        defaultDesc.wrapS = RenderCore::REPEAT;
-        defaultDesc.wrapT = RenderCore::REPEAT;
-        textureSampler = RenderCore::GetRenderDevice()->CreateSamplerWithDescriptor(defaultDesc);
+        const RenderCore::SamplerDesc linear(RenderCore::MAG_LINEAR, RenderCore::MIN_LINEAR,
+            RenderCore::CLAMP_TO_EDGE, RenderCore::CLAMP_TO_EDGE);
+        renderEncoder->SetFragmentUniformBuffer("cbVTInfo", mColorVT->GetVTInfoUBO());
+        renderEncoder->SetFragmentTextureAndSampler("pageTable", mColorVT->GetPageTableTexture(),
+            mColorVT->GetPageTableSampler());
+        renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", mColorVT->GetAtlasTexture(),
+            device->CreateSamplerWithDescriptor(linear));
+        return true;
     }
 
+    // A plain texture uses the same pipeline. Keep all reflected resources bound.
+    if (!mDisabledVTInfo || !mEmptyPageTable)
+    {
+        const VTInfoBufferData disabled{};
+        mDisabledVTInfo = device->CreateUniformBufferWithSize(sizeof(disabled));
+        mEmptyPageTable = device->CreateTexture2D(RenderCore::kTexFormatR32Uint,
+            RenderCore::TextureUsage::TextureUsageShaderRead, 1, 1, 1);
+        if (!mDisabledVTInfo || !mEmptyPageTable || !mEmptyPageTable->IsValid())
+        {
+            mEmptyPageTable.reset();
+            return false;
+        }
+        mDisabledVTInfo->SetData(&disabled, 0, sizeof(disabled));
+        const uint32_t empty = 0;
+        mEmptyPageTable->ReplaceRegionSync(RenderCore::Rect2D(0, 0, 1, 1), 0,
+            reinterpret_cast<const uint8_t*>(&empty), sizeof(empty));
+    }
+    renderEncoder->SetFragmentUniformBuffer("cbVTInfo", mDisabledVTInfo);
+    renderEncoder->SetFragmentTextureAndSampler("pageTable", mEmptyPageTable, nullptr);
     auto diffuseSlot = mMaterial->GetTextureSlot("diffuseTexture");
-    if (diffuseSlot)
-    {
-        RenderCore::SamplerDesc optimizedDesc = diffuseSlot->samplerDesc;
-        optimizedDesc.filterMin = RenderCore::MIN_LINEAR;
-        optimizedDesc.filterMip = RenderCore::MIN_LINEAR_MIPMAP_LINEAR;
-        optimizedDesc.anisotropyLog2 = 2;
-        optimizedDesc.wrapS = RenderCore::REPEAT;
-        optimizedDesc.wrapT = RenderCore::REPEAT;
-
-        auto sampler = RenderCore::GetRenderDevice()->CreateSamplerWithDescriptor(optimizedDesc);
-        renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", diffuseSlot->texture, sampler);
-    }
-    else
-    {
-        renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", nullptr, textureSampler);
-    }
+    if (!diffuseSlot || !diffuseSlot->texture)
+        return false;
+    RenderCore::SamplerDesc desc = diffuseSlot->samplerDesc;
+    desc.filterMin = RenderCore::MIN_LINEAR;
+    desc.filterMip = RenderCore::MIN_LINEAR_MIPMAP_LINEAR;
+    desc.anisotropyLog2 = 2;
+    desc.wrapS = desc.wrapT = RenderCore::REPEAT;
+    renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", diffuseSlot->texture,
+        device->CreateSamplerWithDescriptor(desc));
+    return true;
 }
 
 NS_RENDERSYSTEM_END

@@ -4,7 +4,7 @@
 //
 //  Terrain G-buffer pass shader.
 //  VS reads PatchMeta SSBO (via SV_InstanceID) and samples heightmap texture
-//  to compute world-space vertex positions, normals, and tangents.
+//  to compute world-space vertex positions and normals.
 //  PS outputs the 5 G-buffer render targets for deferred lighting.
 //
 
@@ -22,9 +22,7 @@ StructuredBuffer<PatchMeta> gPatchMeta;
 Texture2D<float> gHeightmap;
 SamplerState gHeightmapSam;
 
-// Material textures (currently only diffuse map)
-Texture2D gDiffuseMap;
-SamplerState gDiffuseMapSam;
+#include "TerrainColor.hlsl"
 
 //=============================================================================
 // Vertex shader
@@ -39,9 +37,9 @@ struct VertexOutput
 {
     float4 position    : SV_POSITION;
     float3 normal      : NORMAL;
-    float4 tangent     : TANGENT;
     float2 texCoord    : TEXCOORD0;
     float4 prevClipPos : TEXCOORD1;
+    float4 clipPos     : TEXCOORD2;
 };
 
 VertexOutput VS(VertexInput input)
@@ -49,8 +47,9 @@ VertexOutput VS(VertexInput input)
     PatchMeta meta = gPatchMeta[input.instanceID];
 
     // Compute world XZ from template local position + PatchMeta
-    float worldX = meta.worldX + input.position.x * meta.worldSize;
-    float worldZ = meta.worldZ + input.position.z * meta.worldSize;
+    float2 worldXZ = TerrainPatchXZ(meta, input.position.xz);
+    float worldX = worldXZ.x;
+    float worldZ = worldXZ.y;
 
     // Sample heightmap: convert world XZ to UV [0,1]
     float u = (worldX + _HalfWorldSize) / _WorldSize;
@@ -58,26 +57,7 @@ VertexOutput VS(VertexInput input)
     float height = TerrainPatchHeight(gHeightmap, gHeightmapSam, meta, input.position.xz, float2(u, v));
     float worldY = height;  // heightmap already stores world-space Y
 
-    // Compute normal from heightmap finite differences
-    float texelSize = 1.0 / (float)_GridSize;
-    float hL = gHeightmap.SampleLevel(gHeightmapSam, float2(u - texelSize, v), 0);
-    float hR = gHeightmap.SampleLevel(gHeightmapSam, float2(u + texelSize, v), 0);
-    float hD = gHeightmap.SampleLevel(gHeightmapSam, float2(u, v - texelSize), 0);
-    float hU = gHeightmap.SampleLevel(gHeightmapSam, float2(u, v + texelSize), 0);
-
-    // World-space step between texels
-    float worldStep = _WorldSize / (float)_GridSize;
-    float3 computedNormal = normalize(float3(
-        -(hR - hL) / (2.0 * worldStep),
-        1.0,
-        -(hU - hD) / (2.0 * worldStep)
-    ));
-
-    // Compute tangent (perpendicular to normal in the XZ plane)
-    float3 computedTangent = normalize(cross(float3(0, 1, 0), computedNormal));
-    // Fallback if cross product is zero (normal pointing straight up)
-    if (length(computedTangent) < 0.001)
-        computedTangent = float3(1, 0, 0);
+    float3 computedNormal = TerrainPatchNormal(gHeightmap, gHeightmapSam, meta, input.position.xz, float2(u, v));
 
     // Transform to clip space
     float4 worldPos = float4(worldX, worldY, worldZ, 1.0);
@@ -93,7 +73,7 @@ VertexOutput VS(VertexInput input)
     VertexOutput output;
     output.position    = clipPos;
     output.normal      = computedNormal;
-    output.tangent     = float4(computedTangent, 1.0);
+    output.clipPos     = clipPos;
     output.texCoord    = materialUV;
     output.prevClipPos = prevClipPos;
     return output;
@@ -116,7 +96,7 @@ FragmentOutput PS(VertexOutput input)
     float3 normal = normalize(input.normal);
 
     // Sample diffuse texture only
-    float4 baseColor = gDiffuseMap.Sample(gDiffuseMapSam, input.texCoord);
+    float4 baseColor = TerrainColor(input.texCoord);
 
     // Use default material properties since we only have diffuse map
     float metallic = 0.0f;
@@ -141,14 +121,7 @@ FragmentOutput PS(VertexOutput input)
     output.outRT3 = float4(baseColor.rgb, ao);
 
     // RT4: Motion Vector (NDC-space offset)
-    float2 motionVector = float2(0.0, 0.0);
-    if (input.prevClipPos.w != 0.0)
-    {
-        float2 curNDC = input.position.xy / input.position.w;
-        float2 prevNDC = input.prevClipPos.xy / input.prevClipPos.w;
-        motionVector = curNDC - prevNDC;
-    }
-    output.outRT4 = float4(motionVector, 0.0, 0.0);
+    output.outRT4 = float4(TerrainMotionVector(input.clipPos, input.prevClipPos), 0.0, 0.0);
 
     return output;
 }

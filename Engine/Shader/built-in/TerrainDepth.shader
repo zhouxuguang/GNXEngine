@@ -39,8 +39,9 @@ VertexOutput VS(VertexInput input)
     PatchMeta meta = gPatchMeta[input.instanceID];
 
     // Compute world XZ from template local position + PatchMeta
-    float worldX = meta.worldX + input.position.x * meta.worldSize;
-    float worldZ = meta.worldZ + input.position.z * meta.worldSize;
+    float2 worldXZ = TerrainPatchXZ(meta, input.position.xz);
+    float worldX = worldXZ.x;
+    float worldZ = worldXZ.y;
 
     // Sample heightmap: convert world XZ to UV [0,1]
     float u = (worldX + _HalfWorldSize) / _WorldSize;

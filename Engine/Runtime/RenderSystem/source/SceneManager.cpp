@@ -648,12 +648,17 @@ uint32_t SceneManager::AddVTManager(const VirtualTextureConfig& config,
                                     const mathutil::Vector2i& viewSize,
                                     uint32_t feedbackScale)
 {
-    uint32_t index = (uint32_t)mVTManagers.size();
-    
     auto vt = std::make_shared<VirtualTextureManager>();
     vt->Initialize(config, dataSource, viewSize, feedbackScale);
-    mVTManagers.push_back(vt);
-    
+    return AddVTManager(std::move(vt));
+}
+
+uint32_t SceneManager::AddVTManager(VirtualTextureManagerPtr vt)
+{
+    if (!vt)
+        return UINT32_MAX;
+    const uint32_t index = GetVTManagerCount();
+    mVTManagers.push_back(std::move(vt));
     return index;
 }
 
