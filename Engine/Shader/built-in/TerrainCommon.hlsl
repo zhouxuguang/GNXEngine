@@ -47,50 +47,41 @@ float2 TerrainMotionVector(float4 currentClip, float4 previousClip)
     return currentClip.xy / currentClip.w - previousClip.xy / previousClip.w;
 }
 
-float2 TerrainPatchXZ(PatchMeta patch, float2 local)
+// Collapse odd vertices onto the preceding coarse vertex. A midpoint with
+// interpolated height still creates a T-junction after subpixel rounding.
+uint2 TerrainPatchVertex(PatchMeta patch, float2 local)
 {
-    if (patch.heightTexelStep != 0)
-    {
-        uint2 grid = uint2(patch.gridX, patch.gridZ) + uint2(round(local * TerrainSegments)) * (patch.gridSize / TerrainSegments);
-        return float2(grid) * (_WorldSize / float(_GridSize - 1)) - _HalfWorldSize;
-    }
-    return float2(patch.worldX, patch.worldZ) + local * patch.worldSize;
+    uint2 vertex = uint2(round(local * TerrainSegments));
+    uint flags = patch.neighborFlags;
+    if ((vertex.x == 0 && (flags & 1u)) || (vertex.x == TerrainSegments && (flags & 2u)))
+        vertex.y &= ~1u;
+    if ((vertex.y == TerrainSegments && (flags & 4u)) || (vertex.y == 0 && (flags & 8u)))
+        vertex.x &= ~1u;
+    return vertex;
 }
 
-int2 TerrainAtlasCoord(PatchMeta patch, uint2 vertex)
+float2 TerrainPatchXZ(PatchMeta patch, float2 local)
 {
+    uint2 vertex = TerrainPatchVertex(patch, local);
+    if (patch.heightTexelStep != 0)
+    {
+        uint2 grid = uint2(patch.gridX, patch.gridZ) + vertex * (patch.gridSize / TerrainSegments);
+        return float2(grid) * (_WorldSize / float(_GridSize - 1)) - _HalfWorldSize;
+    }
+    return float2(patch.worldX, patch.worldZ) + (float2(vertex) / TerrainSegments) * patch.worldSize;
+}
+
+int2 TerrainAtlasCoord(PatchMeta patch, float2 local)
+{
+    uint2 vertex = TerrainPatchVertex(patch, local);
     return int2(uint2(patch.heightTexelX, patch.heightTexelY) + vertex * patch.heightTexelStep);
 }
 
-// Snap a fine patch's odd edge vertices to the coarse edge's height.
-// The quadtree keeps adjacent patches within one LOD level.
 float TerrainPatchHeight(Texture2D<float> heightmap, SamplerState samplerState,
                          PatchMeta patch, float2 local, float2 uv)
 {
-    const uint segments = TerrainSegments;
-    uint2 vertex = uint2(round(local * segments));
-    float stepUV = patch.worldSize / (_WorldSize * segments);
-    uint flags = patch.neighborFlags;
-    bool stitchZ = (vertex.y & 1u) != 0 &&
-        ((vertex.x == 0 && (flags & 1u)) || (vertex.x == segments && (flags & 2u)));
-    bool stitchX = (vertex.x & 1u) != 0 &&
-        ((vertex.y == segments && (flags & 4u)) || (vertex.y == 0 && (flags & 8u)));
     if (patch.heightTexelStep != 0)
-    {
-        int2 coord = TerrainAtlasCoord(patch, vertex);
-        if (stitchZ || stitchX)
-        {
-            int2 offset = (stitchZ ? int2(0, 1) : int2(1, 0)) * int(patch.heightTexelStep);
-            return 0.5 * (heightmap.Load(int3(coord - offset, 0)) + heightmap.Load(int3(coord + offset, 0)));
-        }
-        return heightmap.Load(int3(coord, 0));
-    }
-    if (stitchZ || stitchX)
-    {
-        float2 step = stitchZ ? float2(0, stepUV) : float2(stepUV, 0);
-        return 0.5 * (heightmap.SampleLevel(samplerState, uv - step, 0)
-                    + heightmap.SampleLevel(samplerState, uv + step, 0));
-    }
+        return heightmap.Load(int3(TerrainAtlasCoord(patch, local), 0));
     return heightmap.SampleLevel(samplerState, uv, 0);
 }
 
@@ -100,7 +91,7 @@ float3 TerrainPatchNormal(Texture2D<float> heightmap, SamplerState samplerState,
     float dx, dz, worldStep;
     if (patch.heightTexelStep != 0)
     {
-        int2 texel = TerrainAtlasCoord(patch, uint2(round(local * TerrainSegments)));
+        int2 texel = TerrainAtlasCoord(patch, local);
         dx = heightmap.Load(int3(texel + int2(1, 0), 0)) - heightmap.Load(int3(texel - int2(1, 0), 0));
         dz = heightmap.Load(int3(texel + int2(0, 1), 0)) - heightmap.Load(int3(texel - int2(0, 1), 0));
         worldStep = patch.worldSize / (TerrainSegments * patch.heightTexelStep);

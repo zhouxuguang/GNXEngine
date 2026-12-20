@@ -1563,35 +1563,52 @@ float QuadTreeTerrain::GetHeight(float worldX, float worldZ) const
             const int child = (x >= float(node->x + half) ? 1 : 0) + (z >= float(node->z + half) ? 2 : 0);
             node = node->children[child].get();
         }
-        // Match TerrainPatchHeight, including odd vertices on a coarser neighbor's edge.
+        // A stitched edge can move a vertex by one cell. The affected triangles
+        // stay inside their aligned 2x2 block, including at patch corners.
         constexpr uint32_t segments = kLeafVerticesPerSide - 1;
         const uint32_t stride = node->size / segments;
-        const auto sample = [&](uint32_t i, uint32_t j)
-        {
-            return mVirtualHeightMap->Sample(node->x, node->z, node->size,
-                float(node->x + i * stride), float(node->z + j * stride));
-        };
+        const Vector2f point((x - node->x) / stride, (z - node->z) / stride);
+        const uint32_t startX = std::min(uint32_t(point.x) & ~1u, segments - 2);
+        const uint32_t startZ = std::min(uint32_t(point.y) & ~1u, segments - 2);
+        const bool stitchZ = (startX == 0 && GetMinNeighborLevel(node, 0) > node->level) ||
+                             (startX == segments - 2 && GetMinNeighborLevel(node, 1) > node->level);
+        const bool stitchX = (startZ == 0 && GetMinNeighborLevel(node, 3) > node->level) ||
+                             (startZ == segments - 2 && GetMinNeighborLevel(node, 2) > node->level);
         const auto vertex = [&](uint32_t i, uint32_t j)
         {
-            if ((j & 1u) && (i == 0 || i == segments) &&
-                GetMinNeighborLevel(node, i == 0 ? 0 : 1) > node->level)
-                return 0.5f * (sample(i, j - 1) + sample(i, j + 1));
-            if ((i & 1u) && (j == 0 || j == segments) &&
-                GetMinNeighborLevel(node, j == 0 ? 3 : 2) > node->level)
-                return 0.5f * (sample(i - 1, j) + sample(i + 1, j));
-            return sample(i, j);
+            if (stitchZ && (i == 0 || i == segments))
+                j &= ~1u;
+            if (stitchX && (j == 0 || j == segments))
+                i &= ~1u;
+            return Vector2f(float(i), float(j));
+        };
+        const auto sample = [&](const Vector2f& p)
+        {
+            return mVirtualHeightMap->Sample(node->x, node->z, node->size,
+                node->x + p.x * stride, node->z + p.y * stride);
         };
 
-        // CreateTemplateMesh splits each cell along the v00-v11 diagonal.
-        const float u = (x - node->x) / stride;
-        const float v = (z - node->z) / stride;
-        const uint32_t i = std::min(uint32_t(u), segments - 1);
-        const uint32_t j = std::min(uint32_t(v), segments - 1);
-        const float tx = u - i, tz = v - j;
-        const float h00 = vertex(i, j), h11 = vertex(i + 1, j + 1);
-        if (tx <= tz)
-            return (1 - tz) * h00 + (tz - tx) * vertex(i, j + 1) + tx * h11;
-        return (1 - tx) * h00 + (tx - tz) * vertex(i + 1, j) + tz * h11;
+        // Same diagonal and vertex collapse as CreateTemplateMesh and TerrainPatchVertex.
+        for (uint32_t j = startZ; j < startZ + 2; ++j)
+        {
+            for (uint32_t i = startX; i < startX + 2; ++i)
+            {
+                const auto a = vertex(i, j);
+                const auto b = vertex(i + 1, j + 1);
+                for (const auto& c : {vertex(i, j + 1), vertex(i + 1, j)})
+                {
+                    const float area = (b - a).CrossProduct(c - a);
+                    if (area == 0.0f)
+                        continue;
+                    const float wa = (b - point).CrossProduct(c - point) / area;
+                    const float wb = (c - point).CrossProduct(a - point) / area;
+                    const float wc = (a - point).CrossProduct(b - point) / area;
+                    if (wa >= 0 && wb >= 0 && wc >= 0)
+                        return wa * sample(a) + wb * sample(b) + wc * sample(c);
+                }
+            }
+        }
+        return 0.0f;
     }
     if (mHeightMap.empty()) return 0.0f;
 
