@@ -16,6 +16,7 @@
 #include "Runtime/RenderSystem/include/ImageTextureUtil.h"
 #include "Runtime/RenderSystem/include/VirtualTexture/FileVirtualTextureDataSource.h"
 #include "Runtime/RenderSystem/include/mesh/MeshRenderer.h"
+#include "Runtime/RenderSystem/include/terrain/TerrainGenerator.h"
 #include "Runtime/AssetManager/include/AssetFileHeader.h"
 #include "Runtime/AssetManager/include/MeshMessageUtil.h"
 #include "Runtime/GNXEngine/include/RenderWindow.h"
@@ -26,8 +27,10 @@
 #include "Runtime/BaseLib/include/FileUtil.h"
 
 #include <imgui.h>
+#include <cstdlib>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace mathutil;
@@ -120,6 +123,8 @@ void VTFrameWork::SetupScene()
     using namespace RenderSystem;
 
     SceneManager* sceneManager = SceneManager::GetInstance();
+    const char* terrainPreview = std::getenv("GNX_VT_TERRAIN_16K");
+    const bool useTerrain = terrainPreview && std::string_view(terrainPreview) == "1";
 
     // ── Camera：参考模型和 GNXEngine 都使用右手、Y-up 世界坐标，模型无需轴旋转。──
     // 屏幕坐标则交给引擎 Camera/ImGui 转换：3D 为左下 NDC，UI 为左上像素坐标。
@@ -152,12 +157,10 @@ void VTFrameWork::SetupScene()
     }
 
     // ── Virtual Texture Manager ──
-    // 与参考 demo / 离线切图资产 (assets/pages) 完全对齐：
-    //   虚拟尺寸 8192，page 512 → mip0 为 16x16 网格，共 5 级 mip (16/8/4/2/1)
     //   atlas 8x8 slot，每个 slot 512 + 2*2 padding = 516
     VirtualTextureConfig vtConfig;
-    vtConfig.virtualWidth    = 8192;
-    vtConfig.virtualHeight   = 8192;
+    vtConfig.virtualWidth    = useTerrain ? 16384 : 8192;
+    vtConfig.virtualHeight   = vtConfig.virtualWidth;
     vtConfig.pageSize        = 512;
     vtConfig.pageBorder      = 2;
     vtConfig.atlasSlotsX     = 8;
@@ -165,7 +168,7 @@ void VTFrameWork::SetupScene()
     vtConfig.pinnedMipLevels = 2;   // 常驻最粗糙的 2 级 mip，作为回退兜底
     vtConfig.uploadsPerFrame = mUploadsPerFrame;
 
-    const std::string tilePath = GetProjectAssetDir() + "vt/pages";
+    const std::string tilePath = GetProjectAssetDir() + (useTerrain ? "terrain_assets/vt_pages_16k" : "vt/pages");
     auto fileSource = std::make_shared<FileVirtualTextureDataSource>(tilePath, ".png");
 
     Vector2i viewSize((int)mWindowWidth, (int)mWindowHeight);
@@ -193,11 +196,14 @@ void VTFrameWork::SetupScene()
         LOG_INFO("Tile source: %s (0_0_0.png ...)", tilePath.c_str());
     }
 
-    // ── 加载模型（.meshasset），材质设为 VirtualTexturePBR ──
+    // 两种预览都使用 VirtualTexturePBR 材质与同一套反馈机制。
     {
-        const std::string modelPath = GetProjectAssetDir() + "vt/snowy_mountain.meshasset";
+        const std::string modelPath = GetProjectAssetDir() +
+            (useTerrain ? "terrain_assets/ps_height_1k.png" : "vt/snowy_mountain.meshasset");
 
-        RenderSystem::MeshPtr mesh = LoadMeshAsset(modelPath);
+        RenderSystem::MeshPtr mesh = useTerrain
+            ? TerrainGenerator::GenerateMeshFromHeightMap(modelPath.c_str(), 600.0f, 140.0f)
+            : LoadMeshAsset(modelPath);
         if (!mesh)
         {
             LOG_ERROR("Failed to load VT model asset: %s", modelPath.c_str());
@@ -207,7 +213,8 @@ void VTFrameWork::SetupScene()
             Transform transform;
             transform.position = Vector3f(0.0f, 0.0f, 0.0f);
             transform.rotation = Quaternionf();
-            transform.scale    = Vector3f(30.0f, 30.0f, 30.0f);  // 与参考 demo 一致
+            const float scale = useTerrain ? 1.0f : 30.0f;
+            transform.scale    = Vector3f(scale, scale, scale);
 
             SceneNode* modelNode = sceneManager->GetRootNode()->CreateChildSceneNode(
                 "VTModel", transform.position, transform.rotation, transform.scale);

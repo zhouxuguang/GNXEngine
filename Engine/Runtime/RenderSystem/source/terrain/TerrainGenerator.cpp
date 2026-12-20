@@ -342,7 +342,7 @@ MeshPtr TerrainGenerator::GenerateMeshFromHeightMap(const char* heightmapPath,
             float v = (float)iz / (float)(resolution - 1);
             float x = -halfSize + (float)ix * step;
             float z = -halfSize + (float)iz * step;
-            float y = heightmapImage.GetPixel(ix, iz).x * heightScale;
+            float y = SampleHeightBilinear(heightmapImage, u, v) * heightScale;
 
             positions[idx]  = Vector3f(x, y, z);
             texcoords[idx]  = Vector2f(u, v);
