@@ -5,6 +5,7 @@
 #include "MeshMessage.pb.h"
 #include "Runtime/BaseLib/include/LogService.h"
 #include "PBUtils.h"
+#include <memory>
 
 NS_ASSETMANAGER_BEGIN
 
@@ -123,14 +124,23 @@ bool MeshMessageUtil::DecodeMeshMessage(const uint8_t* pData, uint32_t dataSize,
 
 	// 1 先填充结构体，设置编解码回调函数 2 执行解码
 	MeshMessage meshMessage = MeshMessage_init_default;
+	std::vector<SubMeshMessage> submeshes;
+	std::vector<VertexChannelMessage> channelInfos;
 	meshMessage.vertexData.funcs.decode = nanopb_decode_gnx_bytes;
 	meshMessage.indiceData.funcs.decode = nanopb_decode_gnx_bytes;
 	meshMessage.subMeshInfos.funcs.decode = nanopb_decode_gnx_submeshinfo;
+	meshMessage.subMeshInfos.arg = &submeshes;
 	meshMessage.vertexChannelInfos.funcs.decode = nanopb_decode_gnx_vertex_channel_info;
+	meshMessage.vertexChannelInfos.arg = &channelInfos;
 
 	// decode data
 	pb_istream_t dec_stream = pb_istream_from_buffer(pData, dataSize);
-	if (!pb_decode(&dec_stream, MeshMessage_fields, &meshMessage))
+	const bool decoded = pb_decode(&dec_stream, MeshMessage_fields, &meshMessage);
+	std::unique_ptr<pb_bytes_array_t, decltype(&free)> vertices(
+		static_cast<pb_bytes_array_t*>(meshMessage.vertexData.arg), free);
+	std::unique_ptr<pb_bytes_array_t, decltype(&free)> indices(
+		static_cast<pb_bytes_array_t*>(meshMessage.indiceData.arg), free);
+	if (!decoded)
 	{
 		LOG_INFO("pb decode error in %s, error %s\n", __func__, dec_stream.errmsg);
 		return false;
@@ -139,31 +149,30 @@ bool MeshMessageUtil::DecodeMeshMessage(const uint8_t* pData, uint32_t dataSize,
 	VertexData& vertexData = mesh->GetVertexData();
 	vertexData.Resize(meshMessage.vertexCount, meshMessage.vertexSize);
 
-	pb_bytes_array_t* pVertexArray = (pb_bytes_array_t*)meshMessage.vertexData.arg;
-	memcpy(vertexData.GetDataPtr(), pVertexArray->bytes, pVertexArray->size);
-
-	pb_bytes_array_t* pIndiceArray = (pb_bytes_array_t*)meshMessage.indiceData.arg;
-	mesh->SetIndices((const uint32_t*)pIndiceArray->bytes, pIndiceArray->size / sizeof(uint32_t));
-
-	std::vector<VertexChannelMessage>* pChannelInfos = (std::vector<VertexChannelMessage>*)meshMessage.vertexChannelInfos.arg;
+	if (!vertices || vertices->size != vertexData.GetDataSize() ||
+		!indices || indices->size % sizeof(uint32_t) != 0)
+		return false;
+	memcpy(vertexData.GetDataPtr(), vertices->bytes, vertices->size);
+	mesh->SetIndices(reinterpret_cast<const uint32_t*>(indices->bytes), indices->size / sizeof(uint32_t));
 
 	ChannelInfo* channels = vertexData.GetChannels();
-	for (size_t i = 0; i < pChannelInfos->size(); i ++)
+	for (const auto& channel : channelInfos)
 	{
-		VertexChannel vertexChannel = (*pChannelInfos)[i].vertexChannel;
-		channels[vertexChannel].offset = (*pChannelInfos)[i].offset;
-		channels[vertexChannel].stride = (*pChannelInfos)[i].stride;
-		channels[vertexChannel].format = (VertexFormat)(*pChannelInfos)[i].format;
+		const size_t index = static_cast<size_t>(channel.vertexChannel);
+		if (index >= kShaderChannelCount)
+			return false;
+		channels[index].offset = channel.offset;
+		channels[index].stride = channel.stride;
+		channels[index].format = static_cast<VertexFormat>(channel.format);
 	}
 
-	std::vector<SubMeshMessage>* pSubMeshInfos = (std::vector<SubMeshMessage>*)meshMessage.subMeshInfos.arg;
-	for (size_t i = 0; i < pSubMeshInfos->size(); i ++)
+	for (const auto& section : submeshes)
 	{
-		SubMeshInfo subMeshInfo;
-		subMeshInfo.firstIndex = (*pSubMeshInfos)[i].firstIndex;
-		subMeshInfo.indexCount = (*pSubMeshInfos)[i].indexCount;
-		subMeshInfo.vertexCount = (*pSubMeshInfos)[i].vertexCount;
-		subMeshInfo.topology = (PrimitiveMode)(*pSubMeshInfos)[i].topology;
+		SubMeshInfo subMeshInfo{};
+		subMeshInfo.firstIndex = section.firstIndex;
+		subMeshInfo.indexCount = section.indexCount;
+		subMeshInfo.vertexCount = section.vertexCount;
+		subMeshInfo.topology = static_cast<PrimitiveMode>(section.topology);
 		mesh->AddSubMeshInfo(subMeshInfo);
 	}
 
@@ -182,22 +191,28 @@ ByteVectorPtr MeshMessageUtil::EncodeMeshMessage(const Mesh* mesh)
 	const VertexData& vertexData = mesh->GetVertexData();
 
 	// 顶点数据
-	pb_bytes_array_t* pDataBytes = (pb_bytes_array_t*)malloc(PB_BYTES_ARRAY_T_ALLOCSIZE(vertexData.GetDataSize()));
+	std::unique_ptr<pb_bytes_array_t, decltype(&free)> pDataBytes(
+		static_cast<pb_bytes_array_t*>(malloc(PB_BYTES_ARRAY_T_ALLOCSIZE(vertexData.GetDataSize()))), free);
+	if (!pDataBytes)
+		return nullptr;
 	pDataBytes->size = vertexData.GetDataSize();
-	meshMessage.vertexData.arg = pDataBytes;
+	meshMessage.vertexData.arg = pDataBytes.get();
 	meshMessage.vertexData.funcs.encode = nanopb_encode_gnx_bytes;
 	memcpy(pDataBytes->bytes, vertexData.GetDataPtr(), pDataBytes->size);
 
 	// 索引数据
-	pb_bytes_array_t* pIndiceBytes = (pb_bytes_array_t*)malloc(PB_BYTES_ARRAY_T_ALLOCSIZE(mesh->GetIndices().size() * sizeof(uint32_t)));
+	std::unique_ptr<pb_bytes_array_t, decltype(&free)> pIndiceBytes(
+		static_cast<pb_bytes_array_t*>(malloc(PB_BYTES_ARRAY_T_ALLOCSIZE(mesh->GetIndices().size() * sizeof(uint32_t)))), free);
+	if (!pIndiceBytes)
+		return nullptr;
 	pIndiceBytes->size = mesh->GetIndices().size() * sizeof(uint32_t);
-	meshMessage.indiceData.arg = pIndiceBytes;
+	meshMessage.indiceData.arg = pIndiceBytes.get();
 	meshMessage.indiceData.funcs.encode = nanopb_encode_gnx_bytes;
 	memcpy(pIndiceBytes->bytes, mesh->GetIndices().data(), pIndiceBytes->size);
 
 	// submesh信息
-	std::vector<SubMeshMessage>* pSubMeshInfos = new std::vector<SubMeshMessage>();
-	meshMessage.subMeshInfos.arg = pSubMeshInfos;
+	std::vector<SubMeshMessage> submeshes;
+	meshMessage.subMeshInfos.arg = &submeshes;
 	for (int i = 0; i < mesh->GetSubMeshCount(); i ++)
 	{
 		SubMeshMessage subMesh = SubMeshMessage_init_default;
@@ -206,13 +221,13 @@ ByteVectorPtr MeshMessageUtil::EncodeMeshMessage(const Mesh* mesh)
 		subMesh.indexCount = subMeshInfo.indexCount;
 		subMesh.topology = (PrimitiveType)subMeshInfo.topology;
 		subMesh.vertexCount = subMeshInfo.vertexCount;
-		pSubMeshInfos->push_back(subMesh);
+		submeshes.push_back(subMesh);
 	}
 	meshMessage.subMeshInfos.funcs.encode = nanopb_encode_gnx_submeshinfo;
 
 	// 顶点通道信息
-	std::vector<VertexChannelMessage>* pVertexChannels = new std::vector<VertexChannelMessage>();
-	meshMessage.vertexChannelInfos.arg = pVertexChannels;
+	std::vector<VertexChannelMessage> channels;
+	meshMessage.vertexChannelInfos.arg = &channels;
 	for (int i = 0; i < kShaderChannelCount; i ++)
 	{
 		const ChannelInfo& channelInfo = vertexData.GetChannel(i);
@@ -227,7 +242,7 @@ ByteVectorPtr MeshMessageUtil::EncodeMeshMessage(const Mesh* mesh)
 		vertexChannel.format = (VertexDataFormat)channelInfo.format;
 		vertexChannel.vertexChannel = (VertexChannel)i;
 
-		pVertexChannels->push_back(vertexChannel);
+		channels.push_back(vertexChannel);
 	}
 	meshMessage.vertexChannelInfos.funcs.encode = nanopb_encode_gnx_vertex_channel_info;
 
