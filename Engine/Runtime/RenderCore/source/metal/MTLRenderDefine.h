@@ -163,6 +163,12 @@ inline MTLPixelFormat ConvertTextureFormatToMetal(uint32_t textureFormat)
         //    → MTLPixelFormatBC6H_RGBFloat
         //    映射错会花屏/噪声。
 #if GNX_OS_MACOS
+        case kTexFormatDXT5_RGB:
+            return MTLPixelFormatBC3_RGBA;
+        case kTexFormatDXT5_SRGB:
+            return MTLPixelFormatBC3_RGBA_sRGB;
+        case kTexFormatBC5_UNorm:
+            return MTLPixelFormatBC5_RGUnorm;
         // kTexFormatBC6H(兼容别名) == kTexFormatBC6H_UFLOAT，无需单独 case
         case kTexFormatBC6H_UFLOAT:
             return MTLPixelFormatBC6H_RGBUfloat;

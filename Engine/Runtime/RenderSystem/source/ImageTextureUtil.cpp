@@ -380,6 +380,12 @@ static TextureFormat ConvertGLInternalFormatToEngine(uint32_t glFormat)
         case KTX_GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM:   return kTexFormatBC7_SRGB;
         case KTX_GL_COMPRESSED_RGB_S3TC_DXT1_EXT:       return kTexFormatDXT1_RGB;
         case KTX_GL_COMPRESSED_SRGB_S3TC_DXT1_EXT:      return kTexFormatDXT1_SRGB;
+        case 0x83F3: // GL_COMPRESSED_RGBA_S3TC_DXT5_EXT
+            return kTexFormatDXT5_RGB;
+        case 0x8C4F: // GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT
+            return kTexFormatDXT5_SRGB;
+        case 0x8DBD: // GL_COMPRESSED_RG_RGTC2
+            return kTexFormatBC5_UNorm;
         default:
             break;
     }

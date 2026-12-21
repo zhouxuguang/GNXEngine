@@ -123,6 +123,8 @@ DXGI_FORMAT DX12Util::ConvertTextureFormat(TextureFormat texFormat)
             return DXGI_FORMAT_BC3_UNORM;
         case kTexFormatDXT5_SRGB:
             return DXGI_FORMAT_BC3_UNORM_SRGB;
+        case kTexFormatBC5_UNorm:
+            return DXGI_FORMAT_BC5_UNORM;
         case kTexFormatBC6H_UFLOAT:
             return DXGI_FORMAT_BC6H_UF16;
         case kTexFormatBC6H_SFLOAT:

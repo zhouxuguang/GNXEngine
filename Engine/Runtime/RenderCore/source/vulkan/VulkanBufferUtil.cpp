@@ -784,6 +784,10 @@ case kTexFormatRGBA32Float:
             format = VK_FORMAT_BC3_SRGB_BLOCK;
             break;
 
+        case kTexFormatBC5_UNorm:
+            format = VK_FORMAT_BC5_UNORM_BLOCK;
+            break;
+
         case kTexFormatBC6H_UFLOAT:
             format = VK_FORMAT_BC6H_UFLOAT_BLOCK;
             break;

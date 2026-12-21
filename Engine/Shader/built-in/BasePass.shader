@@ -75,8 +75,11 @@ FragmentOutput PS(VertexOutput input)
     float4 tangent = float4(normalize(input.tangent.xyz), input.tangent.w);
     
     // 采样法线贴图（如果有）
-    float3 normalTS = gNormalMap.Sample(gNormalMapSam, input.texCoord).xyz;
-    normalTS = normalTS * 2.0 - 1.0;  // [0,1] -> [-1,1]
+    float3 encodedNormal = gNormalMap.Sample(gNormalMapSam, input.texCoord).xyz;
+    float3 normalTS = encodedNormal * 2.0 - 1.0;
+    // Two-channel BC5 normals sample zero in the missing blue channel.
+    if (encodedNormal.z == 0.0)
+        normalTS.z = sqrt(saturate(1.0 - dot(normalTS.xy, normalTS.xy)));
     normal = NormalSampleToWorldSpace(normalTS, normal, tangent);
     
     // 采样材质贴图

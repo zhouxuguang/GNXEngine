@@ -152,6 +152,8 @@ enum
     kTexFormatRG16Sint = 112,
     kTexFormatRGBA16Sint=113,
 
+    kTexFormatBC5_UNorm = 114,
+
     kTexFormatTotalCount    = 1000 // keep this last!
 };
 
@@ -221,7 +223,8 @@ inline bool IsASTCUNORMFormat(TextureFormat format)
 
 inline bool IsCompressedBCTextureFormat(TextureFormat format)
 {
-	return format >= kTexFormatBC6H_UFLOAT && format <= kTexFormatBC7_SRGB;
+	return format == kTexFormatBC5_UNorm ||
+           (format >= kTexFormatBC6H_UFLOAT && format <= kTexFormatBC7_SRGB);
 }
 
 inline bool IsAnyCompressedTextureFormat(TextureFormat format)

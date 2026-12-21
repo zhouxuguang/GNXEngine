@@ -16,6 +16,8 @@ enum GLInternalFormat : uint32_t
     GL_COMPRESSED_RGBA_S3TC_DXT1_EXT         = 0x83F1,
     GL_COMPRESSED_RGBA_S3TC_DXT3_EXT         = 0x83F2,
     GL_COMPRESSED_RGBA_S3TC_DXT5_EXT         = 0x83F3,
+    GL_COMPRESSED_SRGB_S3TC_DXT1_EXT         = 0x8C4C,
+    GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT   = 0x8C4F,
     
     // BPTC 压缩格式 (ARB_texture_compression_bptc)
     GL_COMPRESSED_RGBA_BPTC_UNORM            = 0x8E8C,
@@ -42,6 +44,7 @@ enum GLInternalFormat : uint32_t
     GL_COMPRESSED_SIGNED_RG11_EAC            = 0x9273,
     
     // 浮点格式
+    GL_RGBA8                                 = 0x8058,
     GL_RGBA32F                               = 0x8814
 };
 
@@ -283,8 +286,12 @@ static RenderCore::TextureFormat ConvertGLFormatToEngineFormat(uint32_t glIntern
             return RenderCore::kTexFormatDXT1_SRGB;
         case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:
             return RenderCore::kTexFormatDXT3_RGB;
+        case GL_COMPRESSED_SRGB_S3TC_DXT1_EXT:
+            return RenderCore::kTexFormatDXT1_SRGB;
         case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:
-            return RenderCore::kTexFormatDXT3_SRGB;
+            return RenderCore::kTexFormatDXT5_RGB;
+        case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT:
+            return RenderCore::kTexFormatDXT5_SRGB;
         
         // BPTC 压缩格式 (BC7, BC6H)
         case GL_COMPRESSED_RGBA_BPTC_UNORM:
@@ -302,7 +309,7 @@ static RenderCore::TextureFormat ConvertGLFormatToEngineFormat(uint32_t glIntern
         case GL_COMPRESSED_SIGNED_RED_RGTC1:
             return RenderCore::kTexFormatEAC_R_SIGNED;
         case GL_COMPRESSED_RG_RGTC2:
-            return RenderCore::kTexFormatEAC_RG;
+            return RenderCore::kTexFormatBC5_UNorm;
         case GL_COMPRESSED_SIGNED_RG_RGTC2:
             return RenderCore::kTexFormatEAC_RG_SIGNED;
         
@@ -327,6 +334,8 @@ static RenderCore::TextureFormat ConvertGLFormatToEngineFormat(uint32_t glIntern
             return RenderCore::kTexFormatEAC_RG_SIGNED;
         
         // 浮点格式
+        case GL_RGBA8:
+            return RenderCore::kTexFormatRGBA8;
         case GL_RGBA32F:
             return RenderCore::kTexFormatRGBA32Float;
         
