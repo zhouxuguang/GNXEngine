@@ -60,6 +60,7 @@ struct Payload
 };
 
 groupshared Payload sPayload;
+groupshared uint sVisibleCount;
 
 [numthreads(AS_GROUP_SIZE, 1, 1)]
 void TS(
@@ -68,11 +69,10 @@ void TS(
     uint gid  : SV_GroupID
 )
 {
-    // MUST be uint, NOT bool! SPIRV-Cross only pattern-matches
-    // WavePrefixCountBits/WaveActiveCountBits → simd_prefix_exclusive_sum/simd_sum
-    // when the operand is an integer type (OpTypeInt), not a boolean (OpTypeBool).
-    // bool visible generates mismatched SPIR-V instructions that fail pattern matching,
-    // resulting in broken MSL code.
+    if (gtid == 0)
+        sVisibleCount = 0;
+    GroupMemoryBarrierWithGroupSync();
+
     uint visible = 0;
     uint lod = 0;  // 在 if 块外声明，Payload 赋值时需要访问
 
@@ -81,13 +81,8 @@ void TS(
     
     if (instanceIndex < gInstanceCount) 
     {
-        // ---- 距离选 LOD ----
-        float3 instanceWorldPos = Instances[instanceIndex].M[3].xyz;
-        float dist = length(_WorldSpaceCameraPos - instanceWorldPos);
-
-        // 强制：Instance0 → LOD 0, Instance1 → LOD 1
-        lod = instanceIndex;
-        // lod = 0; if (dist > 2.0) lod = 1;  // 距离模式（备用）  // 后续 LOD 扩展
+        // Alternate the two demo LODs across columns for side-by-side comparison.
+        lod = instanceIndex % 2;
 
         uint lodMeshletCount = gLODMeshletCounts[lod].x;
 
@@ -105,15 +100,15 @@ void TS(
 
     if (visible) 
     {
-        uint index = WavePrefixSum(visible);
-        sPayload.InstanceIndices[gtid] = instanceIndex;
-        sPayload.MeshletIndices[gtid]  = meshletIndex;
-        sPayload.LodIndices[gtid]      = lod;  // 传到 MS 用于着色
+        uint index;
+        InterlockedAdd(sVisibleCount, 1, index);
+        sPayload.InstanceIndices[index] = instanceIndex;
+        sPayload.MeshletIndices[index]  = meshletIndex;
+        sPayload.LodIndices[index]      = lod;  // 传到 MS 用于着色
     }
 
-    // WaveActiveSum(visible): since visible is 0 or 1, sum == count
-    uint visibleCount = WaveActiveSum(visible);
-    DispatchMesh(AS_GROUP_SIZE, 1, 1, sPayload);
+    GroupMemoryBarrierWithGroupSync();
+    DispatchMesh(sVisibleCount, 1, 1, sPayload);
 }
 
 [outputtopology("triangle")]

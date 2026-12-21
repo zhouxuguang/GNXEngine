@@ -56,74 +56,24 @@ void MeshletFrameWork::Initlize()
     InitCullingData();
     CreatePipeline();
 
-//	const uint32_t    kNumInstanceCols = 20;
-//#if GNX_OS_WINDOWS
-//    const uint32_t    kNumInstanceRows = 10;
-//#else
-//    const uint32_t    kNumInstanceRows = 5;
-//#endif
-    
-    const uint32_t        kNumInstanceCols = 1;
-    const uint32_t        kNumInstanceRows = 2;
-	
-	std::vector<mathutil::Matrix4x4f> instances(kNumInstanceCols * kNumInstanceRows);
-
-	float maxSpan = std::max<float>(mMeshAABB.Width(), mMeshAABB.Depth());
-	float instanceSpanX = 2.0f * maxSpan;
-    instanceSpanX = 4.0f * maxSpan;
-	float instanceSpanZ = 4.5f * maxSpan;
-	float totalSpanX = kNumInstanceCols * instanceSpanX;
-	float totalSpanZ = kNumInstanceRows * instanceSpanZ;
-
-//	for (uint32_t j = 0; j < kNumInstanceRows; ++j)
-//	{
-//		for (uint32_t i = 0; i < kNumInstanceCols; ++i)
-//		{
-//			float x = i * instanceSpanX - (totalSpanX / 2.0f) + instanceSpanX / 2.0f;
-//			float y = 0;
-//			float z = j * instanceSpanZ - (totalSpanZ / 2.0f) - 2.15f * instanceSpanZ;
-//
-//			uint32_t index = j * kNumInstanceCols + i;
-//            instances[index] = mathutil::Matrix4x4f::CreateTranslate(mathutil::Vector3f(x, y, z)) *
-//                mathutil::Matrix4x4f::CreateRotation(mathutil::Vector3f(0, 1, 0), 0);
-//		}
-//	}
-    
-    // 0
+    constexpr uint32_t cols = 20;
+    constexpr uint32_t rows = 10;
+    mInstancesCount = cols * rows;
+    std::vector<Matrix4x4f> instances(mInstancesCount);
+    const float spacing = 1.6f * std::max(mMeshAABB.Width(), mMeshAABB.Depth());
+    for (uint32_t row = 0; row < rows; ++row)
     {
-        Vector3f P =       Vector3f(0, 0, -static_cast<float>(0 * instanceSpanZ));
-        instances[0] = Matrix4x4f::CreateTranslate(P) * Matrix4x4f::CreateRotation(Vector3f(0, 1, 0), 0);
+        for (uint32_t col = 0; col < cols; ++col)
+        {
+            const float x = (col - (cols - 1) * 0.5f) * spacing;
+            const float z = (row - (rows - 1) * 0.5f) * spacing;
+            instances[row * cols + col] = Matrix4x4f::CreateTranslate(Vector3f(x, 0, z));
+        }
     }
-
-    // 1
-    {
-        Vector3f P       = Vector3f(0, 0, -static_cast<float>(0.75f * instanceSpanZ));
-        instances[1] = Matrix4x4f::CreateTranslate(P) * Matrix4x4f::CreateRotation(Vector3f(0, 1, 0), 0);
-    }
-
-    // 2
-    {
-        Vector3f P       = Vector3f(0, 0, -static_cast<float>(2.5 * instanceSpanZ));
-        //instances[2] = Matrix4x4f::CreateTranslate(P) * Matrix4x4f::CreateRotation(Vector3f(0, 1, 0), 0);
-    }
-
-    // 3
-    {
-        Vector3f P       = Vector3f(0, 0, -static_cast<float>(8 * instanceSpanZ));
-        //instances[3] = Matrix4x4f::CreateTranslate(P) * Matrix4x4f::CreateRotation(Vector3f(0, 1, 0), 0);
-    }
-
-    // 4
-    {
-        Vector3f P       = Vector3f(0, 0, -static_cast<float>(40 * instanceSpanZ));
-        //instances[4] = Matrix4x4f::CreateTranslate(P) * Matrix4x4f::CreateRotation(Vector3f(0, 1, 0), 0);
-    }
-    
-    mInstancesCount = kNumInstanceCols * kNumInstanceRows;
 
     // ---- cbMeshletParams UBO (传递给 Task Shader) ----
     {
-        cbMeshletParams params;
+        cbMeshletParams params{};
         params.instanceCount = mInstancesCount;
         params.meshletCount  = mMeshletCount;
         params.numPartitions = mMeshletData.numPartitions;
@@ -312,7 +262,7 @@ void MeshletFrameWork::Resize(uint32_t width, uint32_t height)
     if (!cameraPtr)
     {
         cameraPtr = sceneManager->CreateCamera("MainCamera");
-        cameraPtr->LookAt(mathutil::Vector3f(0.3f, 0.125f, 0.525f), mathutil::Vector3f(0, 0.1f, -0.425f), mathutil::Vector3f(0, 1, 0));
+        cameraPtr->LookAt(mathutil::Vector3f(0.8f, 2.9f, 3.8f), mathutil::Vector3f(0, 0.1f, 0), mathutil::Vector3f(0, 1, 0));
     }
 
     cameraPtr->SetLens(45, width, height, 0.1f, 1000.f);
@@ -404,9 +354,8 @@ void MeshletFrameWork::RenderFrame()
             renderEncoder->SetStorageBuffer("MeshletPartitions", mMeshletPartitionSSBO, ShaderStage_Mesh);
         }
 
-        // Dispatch one task group per meshlet
-        // Amplification shader uses 32 for thread group size
-        uint32_t threadGroupCountX = ((mMeshletCount * mInstancesCount) / 32) + 1;
+        // Each task group processes up to 32 instance/meshlet pairs.
+        uint32_t threadGroupCountX = (mMeshletCount * mInstancesCount + 31) / 32;
         renderEncoder->DrawMeshTasks(threadGroupCountX, 1, 1);
 
         renderEncoder->EndEncode();
