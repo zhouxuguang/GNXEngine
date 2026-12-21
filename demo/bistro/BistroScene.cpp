@@ -1,0 +1,254 @@
+#include "BistroScene.h"
+#include "Runtime/AssetManager/include/AssetContainerWriter.h"
+#include "Runtime/AssetManager/include/MeshMessageUtil.h"
+#include "Runtime/RenderSystem/include/mesh/Mesh.h"
+#include <assimp/Importer.hpp>
+#include <assimp/config.h>
+#include <assimp/postprocess.h>
+#include <assimp/scene.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cctype>
+#include <fstream>
+#include <iostream>
+#include <unordered_map>
+
+namespace fs = std::filesystem;
+using namespace mathutil;
+using namespace RenderSystem;
+using namespace RenderCore;
+using nlohmann::json;
+
+namespace
+{
+Vector3f ToVector(const aiVector3D& v)
+{
+    return Vector3f(v.x, v.y, v.z);
+}
+
+struct TextureBinding
+{
+    std::array<aiTextureType, 3> types;
+};
+
+constexpr TextureBinding kBindings[] = {
+    {{aiTextureType_BASE_COLOR, aiTextureType_DIFFUSE, aiTextureType_NONE}},
+    {{aiTextureType_NORMALS, aiTextureType_NORMAL_CAMERA, aiTextureType_HEIGHT}},
+    {{aiTextureType_SPECULAR, aiTextureType_DIFFUSE_ROUGHNESS, aiTextureType_METALNESS}},
+    {{aiTextureType_EMISSIVE, aiTextureType_EMISSION_COLOR, aiTextureType_NONE}},
+};
+
+MeshPtr BuildMesh(const aiMesh& part)
+{
+    const uint32_t vertexCount = part.mNumVertices;
+    auto mesh = std::make_shared<Mesh>();
+    auto& data = mesh->GetVertexData();
+    auto* channels = data.GetChannels();
+    uint32_t offset = 0;
+    const auto addChannel = [&](ShaderChannel channel, VertexFormat format, uint32_t stride)
+    {
+        channels[channel].offset = offset;
+        channels[channel].format = format;
+        channels[channel].stride = stride;
+        offset += vertexCount * stride;
+    };
+    addChannel(kShaderChannelPosition, VertexFormatFloat3, sizeof(Vector3f));
+    addChannel(kShaderChannelNormal, VertexFormatFloat3, sizeof(Vector3f));
+    addChannel(kShaderChannelTangent, VertexFormatFloat4, sizeof(Vector4f));
+    addChannel(kShaderChannelTexCoord0, VertexFormatFloat2, sizeof(Vector2f));
+    data.Resize(vertexCount, offset / vertexCount);
+
+    auto position = mesh->GetPositionBegin();
+    auto normal = mesh->GetNormalBegin<Vector3f>();
+    auto tangent = mesh->GetTangentBegin<Vector4f>();
+    auto uv = mesh->GetUvBegin();
+    std::vector<uint32_t> indices;
+    indices.reserve(size_t(part.mNumFaces) * 3);
+    for (unsigned int vertex = 0; vertex < part.mNumVertices; ++vertex)
+    {
+        const auto n = part.HasNormals() ? part.mNormals[vertex] : aiVector3D(0, 1, 0);
+        const auto t = part.HasTangentsAndBitangents() ? part.mTangents[vertex]
+            : (std::abs(n.y) < 0.99f ? aiVector3D(0, 1, 0) : aiVector3D(1, 0, 0)) ^ n;
+        const float handedness = part.HasTangentsAndBitangents() &&
+            ((n ^ t) * part.mBitangents[vertex] < 0.0f) ? -1.0f : 1.0f;
+        const auto texcoord = part.HasTextureCoords(0) ? part.mTextureCoords[0][vertex] : aiVector3D();
+        *position = ToVector(part.mVertices[vertex]);
+        *normal = ToVector(n);
+        *tangent = Vector4f(t.x, t.y, t.z, handedness);
+        *uv = Vector2f(texcoord.x, texcoord.y);
+        ++position;
+        ++normal;
+        ++tangent;
+        ++uv;
+    }
+
+    SubMeshInfo sub{};
+    sub.vertexCount = part.mNumVertices;
+    sub.topology = PrimitiveMode_TRIANGLES;
+    for (unsigned int f = 0; f < part.mNumFaces; ++f)
+    {
+        const auto& face = part.mFaces[f];
+        if (face.mNumIndices == 3)
+            for (unsigned int v = 0; v < 3; ++v)
+                indices.push_back(face.mIndices[v]);
+    }
+    sub.indexCount = static_cast<uint32_t>(indices.size());
+    if (!sub.indexCount)
+        return nullptr;
+    mesh->AddSubMeshInfo(sub);
+    mesh->SetIndices(indices.data(), indices.size());
+    return mesh;
+}
+
+json Vector(const aiVector3D& v)
+{
+    return {v.x, v.y, v.z};
+}
+
+json BakeNode(const aiNode& node, const aiMatrix4x4& parent,
+              std::unordered_map<std::string, aiMatrix4x4>& transforms)
+{
+    const auto& local = node.mTransformation;
+    const auto world = parent * local;
+    transforms.emplace(node.mName.C_Str(), world);
+    json matrix = json::array();
+    for (unsigned row = 0; row < 4; ++row)
+        for (unsigned col = 0; col < 4; ++col)
+            matrix.push_back(local[row][col]);
+
+    json result = {{"name", node.mName.C_Str()}, {"localMatrix", std::move(matrix)}};
+    auto& meshes = result["meshes"] = json::array();
+    for (unsigned i = 0; i < node.mNumMeshes; ++i)
+        meshes.push_back(node.mMeshes[i]);
+    auto& children = result["children"] = json::array();
+    for (unsigned i = 0; i < node.mNumChildren; ++i)
+        children.push_back(BakeNode(*node.mChildren[i], world, transforms));
+    return result;
+}
+
+json BakeMaterial(const aiMaterial& material, const fs::path& assets)
+{
+    json textures = json::array();
+    for (const auto& binding : kBindings)
+    {
+        std::string bakedPath;
+        for (const auto type : binding.types)
+        {
+            aiString file;
+            if (type == aiTextureType_NONE || material.GetTexture(type, 0, &file) != AI_SUCCESS)
+                continue;
+            std::string path = file.C_Str();
+            std::replace(path.begin(), path.end(), '\\', '/');
+            const auto texturesRoot = path.rfind("Textures/");
+            fs::path relative = texturesRoot == std::string::npos
+                ? fs::path("Textures") / fs::path(path).filename() : fs::path(path.substr(texturesRoot));
+            auto extension = relative.extension().string();
+            std::transform(extension.begin(), extension.end(), extension.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            relative.replace_extension(extension == ".tga" ? ".tga.texture" : ".texture");
+            if (fs::is_regular_file(assets / relative))
+            {
+                bakedPath = relative.generic_string();
+                break;
+            }
+        }
+        textures.push_back(bakedPath);
+    }
+    return {{"name", material.GetName().C_Str()}, {"textures", std::move(textures)}};
+}
+}
+
+bool BakeBistroScene(const fs::path& fbx, const fs::path& destination)
+{
+    Assimp::Importer importer;
+    importer.SetPropertyInteger(AI_CONFIG_PP_SBP_REMOVE, aiPrimitiveType_POINT | aiPrimitiveType_LINE);
+    const aiScene* source = importer.ReadFile(fbx.string(),
+        aiProcess_Triangulate | aiProcess_SortByPType | aiProcess_JoinIdenticalVertices |
+        aiProcess_GenSmoothNormals | aiProcess_CalcTangentSpace | aiProcess_FlipUVs);
+    if (!source || !source->mRootNode || !source->HasMeshes())
+    {
+        std::cerr << "Cannot import Bistro FBX " << fbx << ": " << importer.GetErrorString() << '\n';
+        return false;
+    }
+
+    const auto assets = destination.parent_path();
+    const auto sceneName = fbx.stem().string();
+    json scene = {{"version", 1}, {"name", sceneName}};
+    auto& materials = scene["materials"] = json::array();
+    for (unsigned i = 0; i < source->mNumMaterials; ++i)
+        materials.push_back(BakeMaterial(*source->mMaterials[i], assets));
+
+    std::unordered_map<std::string, aiMatrix4x4> transforms;
+    scene["root"] = BakeNode(*source->mRootNode, aiMatrix4x4(), transforms);
+
+    auto& cameras = scene["cameras"] = json::array();
+    for (unsigned i = 0; i < source->mNumCameras; ++i)
+    {
+        const auto& camera = *source->mCameras[i];
+        const auto& world = transforms.at(camera.mName.C_Str());
+        const aiMatrix3x3 basis(world);
+        cameras.push_back({{"name", camera.mName.C_Str()}, {"eye", Vector(world * camera.mPosition)},
+                           {"direction", Vector(basis * camera.mLookAt)}, {"up", Vector(basis * camera.mUp)},
+                           {"aspect", camera.mAspect}, {"horizontalFov", camera.mHorizontalFOV}});
+    }
+
+    auto& lights = scene["lights"] = json::array();
+    for (unsigned i = 0; i < source->mNumLights; ++i)
+    {
+        const auto& light = *source->mLights[i];
+        if (light.mType != aiLightSource_DIRECTIONAL && light.mType != aiLightSource_POINT)
+            continue;
+        const auto& world = transforms.at(light.mName.C_Str());
+        const aiMatrix3x3 basis(world);
+        lights.push_back({{"type", light.mType == aiLightSource_DIRECTIONAL ? "directional" : "point"},
+                          {"position", Vector(world * light.mPosition)}, {"direction", Vector(basis * light.mDirection)},
+                          {"color", {light.mColorDiffuse.r, light.mColorDiffuse.g, light.mColorDiffuse.b}}});
+    }
+
+    // The manifest only refers to complete assets. Changed meshes get new paths,
+    // so a failed bake cannot replace geometry used by the previous manifest.
+    auto& meshes = scene["meshes"] = json::array();
+    uint64_t triangles = 0;
+    for (unsigned i = 0; i < source->mNumMeshes; ++i)
+    {
+        const auto& imported = *source->mMeshes[i];
+        auto mesh = BuildMesh(imported);
+        if (!mesh)
+            return false;
+        const auto encoded = AssetManager::MeshMessageUtil::EncodeMeshMessage(mesh.get());
+        if (!encoded || encoded->empty())
+            return false;
+        const auto hash = AssetManager::AssetFileHeaderUtil::ComputeHash(encoded->data(), encoded->size());
+        const auto file = fs::path(sceneName) / (std::to_string(i) + "-" + std::to_string(hash) + ".meshasset");
+        const auto path = destination / file;
+        if (!fs::exists(path))
+        {
+            auto temporary = path;
+            temporary += ".tmp";
+            if (!AssetManager::AssetContainerWriter::WriteAssetFile(
+                temporary.string(), AssetManager::AssetType::Mesh, imported.mName.C_Str(),
+                encoded->data(), encoded->size()))
+            {
+                std::cerr << "Cannot write Bistro mesh " << file << '\n';
+                return false;
+            }
+            fs::rename(temporary, path);
+        }
+        triangles += mesh->GetIndices().size() / 3;
+        meshes.push_back({{"asset", file.generic_string()}, {"material", imported.mMaterialIndex}});
+    }
+
+    const auto finalPath = destination / (sceneName + ".scene.json");
+    auto temporary = finalPath;
+    temporary += ".tmp";
+    std::ofstream file(temporary, std::ios::binary);
+    file << scene.dump(2);
+    file.close();
+    if (!file)
+        return false;
+    fs::rename(temporary, finalPath);
+    std::cout << sceneName << " baked " << meshes.size()
+              << " mesh assets and " << triangles << " unique triangles\n";
+    return true;
+}

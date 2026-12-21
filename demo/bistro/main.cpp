@@ -1,0 +1,333 @@
+#include "BistroTextures.h"
+#include "BistroScene.h"
+#include "Runtime/AssetManager/include/AssetFileHeader.h"
+#include "Runtime/AssetManager/include/MeshMessageUtil.h"
+#include "Runtime/BaseLib/include/FileUtil.h"
+
+#include "Runtime/GNXEngine/include/AppFrameWork.h"
+#include "Runtime/RenderSystem/include/ImageTextureUtil.h"
+#include "Runtime/RenderSystem/include/RenderEngine.h"
+#include "Runtime/RenderSystem/include/SceneManager.h"
+#include "Runtime/RenderSystem/include/SkyBox.h"
+#include "Runtime/RenderSystem/include/SkyBoxNode.h"
+#include "Runtime/RenderSystem/include/mesh/MeshRenderer.h"
+#include "Runtime/BaseLib/include/LogService.h"
+#include "Runtime/BaseLib/include/DateTime.h"
+#include <fstream>
+#include <cstring>
+
+#include <array>
+#include <algorithm>
+#include <cmath>
+#include <cctype>
+#include <iostream>
+#include <optional>
+#include <unordered_map>
+
+namespace fs = std::filesystem;
+using namespace RenderSystem;
+using namespace RenderCore;
+using namespace mathutil;
+using nlohmann::json;
+
+namespace
+{
+struct View
+{
+    Vector3f eye;
+    Vector3f target;
+};
+
+Vector3f ReadVector(const json& value)
+{
+    const auto xyz = value.get<std::array<float, 3>>();
+    return Vector3f(xyz[0], xyz[1], xyz[2]);
+}
+
+struct SceneMesh
+{
+    MeshPtr mesh;
+    MaterialPtr material;
+};
+
+void AddNodes(SceneNode& parent, const json& data, const std::vector<SceneMesh>& meshes,
+              size_t& nodeCount, size_t& triangleCount)
+{
+    auto* node = parent.CreateChildSceneNode(data.at("name").get<std::string>());
+    auto matrix = data.at("localMatrix").get<std::array<float, 16>>();
+    node->SetLocalTransformMatrix(Matrix4x4f(matrix.data()));
+    ++nodeCount;
+    const auto& references = data.at("meshes");
+    for (const auto& id : references)
+    {
+        const auto index = id.get<size_t>();
+        const auto& entry = meshes.at(index);
+        // SceneNode accepts one MeshRenderer. Add an attachment only for multi-mesh nodes.
+        auto* attachment = references.size() == 1 ? node
+            : node->CreateChildSceneNode("Mesh " + std::to_string(index));
+        auto* renderer = attachment->AddComponent<MeshRenderer>();
+        renderer->SetSharedMesh(entry.mesh);
+        renderer->AddMaterial(entry.material);
+        triangleCount += entry.mesh->GetIndices().size() / 3;
+    }
+    for (const auto& child : data.at("children"))
+        AddNodes(*node, child, meshes, nodeCount, triangleCount);
+}
+
+MeshPtr LoadMesh(const fs::path& path)
+{
+    const auto bytes = baselib::FileUtil::ReadBinaryFile(path.string());
+    AssetManager::AssetFileHeader header;
+    if (bytes.size() < sizeof(header))
+        throw std::runtime_error("Missing or incomplete mesh asset " + path.string());
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    if (!header.IsValid() || header.GetAssetType() != AssetManager::AssetType::Mesh ||
+        header.dataOffset < sizeof(header) || header.dataOffset > bytes.size() ||
+        header.dataSize > bytes.size() - header.dataOffset || header.dataSize > UINT32_MAX)
+        throw std::runtime_error("Invalid mesh asset " + path.string());
+    auto mesh = std::make_shared<Mesh>();
+    if (!AssetManager::MeshMessageUtil::DecodeMeshMessage(bytes.data() + header.dataOffset,
+                                                        static_cast<uint32_t>(header.dataSize), mesh.get()))
+        throw std::runtime_error("Cannot decode mesh asset " + path.string());
+    mesh->SetUpBuffer();
+    return mesh;
+}
+
+RCTexture2DPtr CreateSolidTexture(uint32_t rgba)
+{
+    auto texture = GetRenderDevice()->CreateTexture2D(kTexFormatRGBA8, TextureUsage::TextureUsageShaderRead, 1, 1, 1);
+    const uint8_t color[] = {uint8_t(rgba >> 24), uint8_t(rgba >> 16), uint8_t(rgba >> 8), uint8_t(rgba)};
+    texture->ReplaceRegion(Rect2D(0, 0, 1, 1), 0, color, sizeof(color));
+    return texture;
+}
+
+class BistroDemo : public GNXEngine::AppFrameWork
+{
+public:
+    BistroDemo(fs::path model, fs::path assets, std::optional<View> view)
+        : AppFrameWork(GNXEngine::WindowProps("GNXEngine_Bistro", 1280, 720)),
+          mModel(std::move(model)), mAssets(std::move(assets)), mView(view)
+    {
+    }
+
+    void Initlize() override
+    {
+        auto* scene = SceneManager::GetInstance();
+        auto camera = scene->CreateCamera("MainCamera");
+        auto loadEnv = [&](const char* name)
+        {
+            return ImageTextureUtil::LoadTextureAssetCube((mAssets / name).string());
+        };
+        auto sky = loadEnv("sky.texture");
+        auto irradiance = loadEnv("env_irradiance.texture");
+        auto prefilter = loadEnv("env_prefilter.texture");
+        auto brdf = LoadTexture("env_brdfLUT.texture");
+        if (!sky || !irradiance || !prefilter || !brdf)
+        {
+            LOG_ERROR("Bistro environment assets are missing. Run bistro --bake <Bistro directory>.");
+            GNXEngine::GetRenderWindow()->RequestClose();
+            return;
+        }
+        scene->GetSkyBox()->AttachSkyBoxObject(SkyBox::createFromTexture(GetRenderDevice(), sky));
+        scene->SetIBLTextures(irradiance, prefilter, brdf);
+        scene->SetFXAAEnabled(true);
+
+        std::ifstream input(mModel, std::ios::binary);
+        const json source = json::parse(input);
+        if (source.at("version") != 1)
+            throw std::runtime_error("Unsupported Bistro scene version");
+        View view{Vector3f(0, 2, 8), Vector3f(0, 1.5f, 0)};
+        Vector3f up(0, 1, 0);
+        const auto& cameras = source.at("cameras");
+        if (mView)
+        {
+            view = *mView;
+        }
+        else if (source.at("name") == "BistroExterior")
+        {
+            view = View{Vector3f(-10.9f, 2.9f, 5.2f), Vector3f(-7.0f, 3.2f, 0.1f)};
+        }
+        else if (!cameras.empty())
+        {
+            const auto& imported = cameras.front();
+            view.eye = ReadVector(imported.at("eye"));
+            view.target = view.eye + ReadVector(imported.at("direction")).Normalize() * 10.0f;
+            up = ReadVector(imported.at("up")).Normalize();
+            const float importedAspect = imported.at("aspect");
+            const float aspect = importedAspect > 0 ? importedAspect : 16.0f / 9.0f;
+            const float horizontalFov = imported.at("horizontalFov");
+            if (horizontalFov > 0.2f && horizontalFov < 3.0f)
+            {
+                const float verticalFov = 2.0f * std::atan(std::tan(horizontalFov * 0.5f) / aspect);
+                mFovY = std::clamp(verticalFov * (180.0f / 3.14159265f), 38.0f, 75.0f);
+            }
+        }
+        camera->LookAt(view.eye, view.target, up);
+        LOG_INFO("Bistro view: eye %f %f %f target %f %f %f, FOV %f",
+                 view.eye.x, view.eye.y, view.eye.z, view.target.x, view.target.y, view.target.z, mFovY);
+        CreateLights(*scene, source.at("lights"));
+
+        const auto materials = LoadMaterials(source.at("materials"));
+        std::vector<SceneMesh> meshes;
+        for (const auto& entry : source.at("meshes"))
+        {
+            meshes.push_back({LoadMesh(mModel.parent_path() / entry.at("asset").get<std::string>()),
+                              materials.at(entry.at("material").get<size_t>())});
+        }
+        size_t nodeCount = 0;
+        size_t triangleCount = 0;
+        AddNodes(*scene->GetRootNode(), source.at("root"), meshes, nodeCount, triangleCount);
+        LOG_INFO("Bistro loaded %zu FBX nodes, %zu engine mesh assets and %zu placed triangles",
+                 nodeCount, meshes.size(), triangleCount);
+        LOG_INFO("Bistro scene ready: %s", mModel.string().c_str());
+        mReady = true;
+    }
+
+    void Resize(uint32_t width, uint32_t height) override
+    {
+        AppFrameWork::Resize(width, height);
+        if (width && height)
+            SceneManager::GetInstance()->GetCamera("MainCamera")->SetLens(mFovY, width, height, 0.1f, 500.0f);
+    }
+
+    void RenderFrame() override
+    {
+        if (!mReady)
+            return;
+        const uint64_t now = baselib::GetTickNanoSeconds();
+        const double delta = mLastFrame ? static_cast<double>(now - mLastFrame) * 1e-9 : 0.0;
+        mLastFrame = now;
+        auto* scene = SceneManager::GetInstance();
+        scene->Update(static_cast<float>(delta));
+        scene->Render(nullptr);
+    }
+
+    bool Ready() const { return mReady; }
+
+private:
+    void CreateLights(SceneManager& scene, const json& lights)
+    {
+        bool hasSun = false;
+        for (size_t i = 0; i < lights.size(); ++i)
+        {
+            const auto& light = lights.at(i);
+            const auto radiance = ReadVector(light.at("color"));
+            const float intensity = std::max({radiance.x, radiance.y, radiance.z, 1.0f});
+            const Vector3f color = radiance / intensity;
+            if (light.at("type") == "directional" && !hasSun)
+            {
+                auto* sun = static_cast<DirectionLight*>(scene.CreateLight("Sun", Light::DirectionLight));
+                sun->setDirection(-ReadVector(light.at("direction")).Normalize());
+                sun->setColor(color);
+                sun->setStrength(Vector3f(2.6f, 2.6f, 2.6f));
+                hasSun = true;
+            }
+            else if (light.at("type") == "point")
+            {
+                auto* point = static_cast<PointLight*>(
+                    scene.CreateLight("Bistro light " + std::to_string(i), Light::PointLight));
+                point->setPosition(ReadVector(light.at("position")));
+                point->setColor(color);
+                point->setStrength(Vector3f(2.0f, 2.0f, 2.0f));
+                point->setFalloffStart(0.0f);
+                point->setFalloffEnd(8.0f);
+            }
+        }
+    }
+
+    RCTexture2DPtr LoadTexture(const fs::path& relative)
+    {
+        const auto key = relative.generic_string();
+        auto [it, inserted] = mTextures.try_emplace(key);
+        if (inserted)
+            it->second = ImageTextureUtil::LoadTextureAsset2D((mAssets / relative).string());
+        return it->second;
+    }
+
+    std::vector<MaterialPtr> LoadMaterials(const json& source)
+    {
+        const auto white = ImageTextureUtil::CreateAOTexture();
+        const std::array<RCTexture2DPtr, 4> fallback = {
+            white, ImageTextureUtil::CreateNormalTexture(),
+            ImageTextureUtil::CreateMetalRoughTexture(), CreateSolidTexture(0x000000ff)};
+        const std::array<const char*, 4> slots = {
+            "diffuseTexture", "normalTexture", "roughnessTexture", "emissiveTexture"};
+        const SamplerDesc sampler(MAG_LINEAR, MIN_LINEAR, REPEAT, REPEAT);
+        std::vector<MaterialPtr> materials;
+        for (const auto& imported : source)
+        {
+            auto material = std::make_shared<Material>();
+            material->SetName(imported.at("name").get<std::string>());
+            const auto textures = imported.at("textures").get<std::array<std::string, 4>>();
+            for (size_t slot = 0; slot < slots.size(); ++slot)
+            {
+                const auto texture = textures[slot].empty() ? nullptr : LoadTexture(textures[slot]);
+                if (slot == 0 && texture && texture->GetTextureFormat() == kTexFormatDXT5_SRGB)
+                    material->SetValue("alphaMask", 1.0f);
+                material->SetTexture(slots[slot], texture ? texture : fallback[slot], sampler);
+            }
+            // Bistro's packed specular maps store zero in R (no occlusion).
+            // The deferred AO slot expects one where environment light is unobstructed.
+            material->SetTexture("ambientTexture", white, sampler);
+            materials.push_back(std::move(material));
+        }
+        LOG_INFO("Bistro materials: %zu, texture assets requested: %zu", materials.size(), mTextures.size());
+        return materials;
+    }
+
+    fs::path mModel;
+    fs::path mAssets;
+    std::optional<View> mView;
+    uint64_t mLastFrame = 0;
+    float mFovY = 55.0f;
+    bool mReady = false;
+};
+}
+
+int main(int argc, char** argv)
+{
+    const fs::path assets = fs::path(GetProjectAssetDir()) / "bistro";
+    try
+    {
+        if (argc >= 2 && std::string_view(argv[1]) == "--bake")
+        {
+            if (argc != 3 || !BakeBistroAssets(argv[2], assets))
+                return 1;
+            for (const auto* name : {"BistroExterior.fbx", "BistroInterior.fbx", "BistroInterior_Wine.fbx"})
+                if (!BakeBistroScene(fs::path(argv[2]) / name, assets / "Scenes"))
+                    return 1;
+            return 0;
+        }
+        if (argc != 1 && argc != 2 && argc != 8)
+        {
+            std::cerr << "Usage: bistro --bake <Bistro directory> | "
+                         "bistro [scene name or scene.json [eyeX eyeY eyeZ targetX targetY targetZ]]\n";
+            return 1;
+        }
+        std::optional<View> view;
+        if (argc == 8)
+        {
+            const auto* args = argv + 2;
+            view = View{Vector3f(std::stof(args[0]), std::stof(args[1]), std::stof(args[2])),
+                        Vector3f(std::stof(args[3]), std::stof(args[4]), std::stof(args[5]))};
+        }
+        fs::path model = argc > 1 ? fs::path(argv[1]) : fs::path("BistroExterior");
+        if (fs::is_directory(model))
+            model = "BistroExterior";
+        if (model.extension() != ".json")
+            model = assets / "Scenes" / (model.stem().string() + ".scene.json");
+        if (!fs::is_regular_file(model))
+        {
+            std::cerr << "Baked Bistro scene not found: " << model << ". Run bistro --bake <Bistro directory>.\n";
+            return 1;
+        }
+        BistroDemo demo(std::move(model), assets, view);
+        demo.RunLoop();
+        return demo.Ready() ? 0 : 1;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "Bistro: " << error.what() << '\n';
+        return 1;
+    }
+}
