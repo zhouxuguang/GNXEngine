@@ -29,6 +29,7 @@
 #include "DX12Pipeline.h"
 #include "DX12SwapChain.h"
 #include "CommandBuffer.h"
+#include <map>
 
 NAMESPACE_RENDERCORE_BEGIN
 
@@ -118,15 +119,16 @@ public:
                                              uint32_t stageGroup = 0) const;
     D3D12_GPU_DESCRIPTOR_HANDLE GetGpuHandle(DX12DescriptorClass cls, uint32_t stageGroup = 0) const;
     uint32_t GetBlockWidth(DX12DescriptorClass cls) const;
+    void SetSampler(uint32_t registerIndex, const SamplerDesc& sampler, uint32_t stageGroup);
 
     /// 当前描述符块的 stage 组数（1 = 普通图形/计算；3 = Mesh 的 AS/MS/PS）
     uint32_t GetStageGroupCount() const { return mBlockValid ? mBlock.groupCount : 1; }
 
     /// 绑定图形根签名 + 各组描述符表（Mesh 管线会绑定全部 3 组）
-    void BindGraphicsDescriptorTables(bool isMeshPipeline);
+    bool BindGraphicsDescriptorTables(bool isMeshPipeline);
 
     /// 绑定计算根签名 + 4 张表
-    void BindComputeDescriptorTables();
+    bool BindComputeDescriptorTables();
 
     /// 当前的图形/计算根签名（由 SetPipeline 时记录）
     void SetCurrentRootSignature(ID3D12RootSignature* rootSignature, bool isMeshPipeline)
@@ -198,6 +200,7 @@ private:
 
     /// 把旧块的描述符拷贝到新块（实现“绑定持续有效”的继承语义）
     void InheritDescriptors(const DescriptorBlock& oldBlock, const DescriptorBlock& newBlock);
+    bool BindSamplerTable();
 
     /// 按块宽度从「写入堆 + 绑定堆」同步分配，保证两级环的下标严格一致
     bool AllocateBlockDescriptors(DescriptorBlock& block);
@@ -242,9 +245,14 @@ private:
     // 绑定堆（shader-visible）：绑定时把当前块整体拷过来，根签名表指向这里的
     // GPU 句柄。
     std::unique_ptr<DX12DescriptorPool> mCbvSrvUavPool;
-    std::unique_ptr<DX12DescriptorPool> mSamplerPool;
     std::unique_ptr<DX12DescriptorPool> mBindCbvSrvUavPool;
     std::unique_ptr<DX12DescriptorPool> mBindSamplerPool;
+
+    // Sampler tables are immutable once referenced by a draw. Identical tables
+    // share their GPU range for the lifetime of this recording.
+    std::vector<SamplerDesc> mSamplerDescs;
+    std::vector<uint32_t> mSamplerSlots;
+    std::map<std::vector<uint32_t>, uint32_t> mSamplerTables;
 
     DescriptorBlock mBlock;
     bool mBlockValid = false;

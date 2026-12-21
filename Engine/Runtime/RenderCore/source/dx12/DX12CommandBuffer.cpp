@@ -45,7 +45,7 @@ DX12CommandBuffer::~DX12CommandBuffer()
 
 bool DX12CommandBuffer::EnsureDescriptorPools()
 {
-    if (mCbvSrvUavPool && mSamplerPool && mBindCbvSrvUavPool && mBindSamplerPool)
+    if (mCbvSrvUavPool && mBindCbvSrvUavPool && mBindSamplerPool)
     {
         return true;
     }
@@ -55,15 +55,6 @@ bool DX12CommandBuffer::EnsureDescriptorPools()
     if (!mCbvSrvUavPool->Init(mContext->device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                               GNX_DX12_FRAME_CBV_SRV_UAV_CAPACITY, /*shaderVisible*/ false,
                               "DX12 CBV/SRV/UAV Ring (write)"))
-    {
-        return false;
-    }
-
-    // 采样器堆受硬件上限 2048 约束
-    mSamplerPool = std::make_unique<DX12DescriptorPool>();
-    if (!mSamplerPool->Init(mContext->device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
-                            GNX_DX12_FRAME_SAMPLER_CAPACITY, /*shaderVisible*/ false,
-                            "DX12 Sampler Ring (write)"))
     {
         return false;
     }
@@ -90,49 +81,19 @@ bool DX12CommandBuffer::EnsureDescriptorPools()
 
 bool DX12CommandBuffer::AllocateBlockDescriptors(DescriptorBlock& block)
 {
-    // CBV / SRV / UAV 共用 CBV_SRV_UAV 堆，Sampler 用独立堆。
-    // 两级环按完全相同的顺序与宽度分配，因此下标天然一致；
-    // 一旦不一致说明分配序列被打乱（会导致寄存器错位），必须立即失败而不是继续跑。
-    //
-    // 每个类别的分配量是 width × groupCount：Mesh 管线需要 3 组（AS/MS/PS）连续段。
-    const uint32_t cbvTotal = block.Total((size_t)DX12DescriptorClass::CBV);
-    const uint32_t srvTotal = block.Total((size_t)DX12DescriptorClass::SRV);
-    const uint32_t uavTotal = block.Total((size_t)DX12DescriptorClass::UAV);
-    const uint32_t smpTotal = block.Total((size_t)DX12DescriptorClass::Sampler);
-
-    if (!mCbvSrvUavPool->Allocate(cbvTotal, block.base[(size_t)DX12DescriptorClass::CBV]) ||
-        !mCbvSrvUavPool->Allocate(srvTotal, block.base[(size_t)DX12DescriptorClass::SRV]) ||
-        !mCbvSrvUavPool->Allocate(uavTotal, block.base[(size_t)DX12DescriptorClass::UAV]) ||
-        !mSamplerPool->Allocate(smpTotal, block.base[(size_t)DX12DescriptorClass::Sampler]))
-    {
+    const uint32_t cbv = static_cast<uint32_t>(DX12DescriptorClass::CBV);
+    const uint32_t srv = static_cast<uint32_t>(DX12DescriptorClass::SRV);
+    const uint32_t uav = static_cast<uint32_t>(DX12DescriptorClass::UAV);
+    const uint32_t count = block.Total(cbv) + block.Total(srv) + block.Total(uav);
+    uint32_t writeOffset = 0;
+    uint32_t bindOffset = 0;
+    if (!mCbvSrvUavPool->Allocate(count, writeOffset) ||
+        !mBindCbvSrvUavPool->Allocate(count, bindOffset) || writeOffset != bindOffset)
         return false;
-    }
 
-    // 绑定堆镜像同样的布局（下标必须与写入堆完全一致）
-    uint32_t bindCbv = 0;
-    uint32_t bindSrv = 0;
-    uint32_t bindUav = 0;
-    uint32_t bindSmp = 0;
-    if (!mBindCbvSrvUavPool->Allocate(cbvTotal, bindCbv) ||
-        !mBindCbvSrvUavPool->Allocate(srvTotal, bindSrv) ||
-        !mBindCbvSrvUavPool->Allocate(uavTotal, bindUav) ||
-        !mBindSamplerPool->Allocate(smpTotal, bindSmp))
-    {
-        return false;
-    }
-
-    if (bindCbv != block.base[(size_t)DX12DescriptorClass::CBV] ||
-        bindSrv != block.base[(size_t)DX12DescriptorClass::SRV] ||
-        bindUav != block.base[(size_t)DX12DescriptorClass::UAV] ||
-        bindSmp != block.base[(size_t)DX12DescriptorClass::Sampler])
-    {
-        LOG_ERROR("[DX12] 描述符写入堆与绑定堆下标不一致（写入 %u/%u/%u/%u，绑定 %u/%u/%u/%u）："
-                  "两级环的分配序列被破坏，寄存器编号会错位",
-                  block.base[0], block.base[1], block.base[2], block.base[3],
-                  bindCbv, bindSrv, bindUav, bindSmp);
-        return false;
-    }
-
+    block.base[cbv] = writeOffset;
+    block.base[srv] = writeOffset + block.Total(cbv);
+    block.base[uav] = block.base[srv] + block.Total(srv);
     return true;
 }
 
@@ -146,29 +107,14 @@ void DX12CommandBuffer::SyncBlockToBindHeaps()
     // 整块拷贝：绑定堆必须完整镜像写入堆，否则未重新绑定的资源会指向旧数据。
     // 源是普通堆、目标是 shader-visible 堆，这是 D3D12 允许的方向。
     // 拷贝范围按 Total()（含全部 stage 组），否则 Mesh 管线的 MS/PS 组会读到旧数据。
-    for (uint32_t cls = 0; cls < (uint32_t)DX12DescriptorClass::Count; ++cls)
+    for (uint32_t cls = 0; cls < static_cast<uint32_t>(DX12DescriptorClass::Sampler); ++cls)
     {
-        const bool isSampler = (cls == (uint32_t)DX12DescriptorClass::Sampler);
-        DX12DescriptorPool* src = isSampler ? mSamplerPool.get() : mCbvSrvUavPool.get();
-        DX12DescriptorPool* dst = isSampler ? mBindSamplerPool.get() : mBindCbvSrvUavPool.get();
-        if (src == nullptr || dst == nullptr || !src->IsValid() || !dst->IsValid())
-        {
-            continue;
-        }
-
         const uint32_t total = mBlock.Total(cls);
-        if (total == 0)
+        if (total)
         {
-            continue;
+            mContext->device->CopyDescriptorsSimple(total, mBindCbvSrvUavPool->GetCpuHandle(mBlock.base[cls]),
+                mCbvSrvUavPool->GetCpuHandle(mBlock.base[cls]), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         }
-
-        D3D12_CPU_DESCRIPTOR_HANDLE dstHandle = dst->GetCpuHandle(mBlock.base[cls]);
-        D3D12_CPU_DESCRIPTOR_HANDLE srcHandle = src->GetCpuHandle(mBlock.base[cls]);
-        UINT rangeSizes[1] = { total };
-        mContext->device->CopyDescriptors(
-            1, &dstHandle, rangeSizes, 1, &srcHandle, rangeSizes,
-            isSampler ? D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER
-                      : D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
 }
 
@@ -240,7 +186,7 @@ bool DX12CommandBuffer::BlockCoversPipeline(DX12ComputePipeline* pipeline) const
 
 void DX12CommandBuffer::BindDescriptorHeaps()
 {
-    if (!mCommandList || !mCbvSrvUavPool || !mSamplerPool)
+    if (!mCommandList || !mCbvSrvUavPool || !mBindSamplerPool)
     {
         return;
     }
@@ -288,13 +234,15 @@ bool DX12CommandBuffer::BeginRecording()
 
     // 重置描述符环形堆：此时 GPU 已确认不再读取上一帧的描述符
     if (mCbvSrvUavPool)     mCbvSrvUavPool->Reset();
-    if (mSamplerPool)       mSamplerPool->Reset();
     if (mBindCbvSrvUavPool) mBindCbvSrvUavPool->Reset();
     if (mBindSamplerPool)   mBindSamplerPool->Reset();
 
     mBlockValid = false;
     mBlockUsedByDraw = false;
     mBlock = {};
+    mSamplerSlots.clear();
+    mSamplerDescs.assign(1, SamplerDesc{});
+    mSamplerTables.clear();
     mCurrentRootSignature = nullptr;
     mCurrentGraphicsPipeline = nullptr;
     mCurrentComputePipeline = nullptr;
@@ -353,25 +301,15 @@ void DX12CommandBuffer::InheritDescriptors(const DescriptorBlock& oldBlock,
                                        ? newBlock.groupCount
                                        : 1;
 
-    for (uint32_t cls = 0; cls < (uint32_t)DX12DescriptorClass::Count; ++cls)
+    for (uint32_t cls = 0; cls < static_cast<uint32_t>(DX12DescriptorClass::Sampler); ++cls)
     {
-        const uint32_t count = (std::min)(oldBlock.width[cls], newBlock.width[cls]) * inheritGroups;
-        if (count == 0)
+        const uint32_t count = (std::min)(oldBlock.width[cls], newBlock.width[cls]);
+        for (uint32_t group = 0; group < inheritGroups && count > 0; ++group)
         {
-            continue;
+            const auto dest = mCbvSrvUavPool->GetCpuHandle(newBlock.base[cls] + group * newBlock.width[cls]);
+            const auto src = mCbvSrvUavPool->GetCpuHandle(oldBlock.base[cls] + group * oldBlock.width[cls]);
+            mContext->device->CopyDescriptorsSimple(count, dest, src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         }
-
-        const bool isSampler = (cls == (uint32_t)DX12DescriptorClass::Sampler);
-        DX12DescriptorPool& pool = isSampler ? *mSamplerPool : *mCbvSrvUavPool;
-
-        D3D12_CPU_DESCRIPTOR_HANDLE dest = pool.GetCpuHandle(newBlock.base[cls]);
-        D3D12_CPU_DESCRIPTOR_HANDLE src  = pool.GetCpuHandle(oldBlock.base[cls]);
-
-        UINT rangeSizes[1] = { count };
-        mContext->device->CopyDescriptors(
-            1, &dest, rangeSizes, 1, &src, rangeSizes,
-            isSampler ? D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER
-                      : D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
 }
 
@@ -422,6 +360,17 @@ bool DX12CommandBuffer::AcquireDescriptorBlock(DX12GraphicsPipeline* graphicsPip
         InheritDescriptors(mBlock, block);
     }
 
+    const auto samplerClass = static_cast<uint32_t>(DX12DescriptorClass::Sampler);
+    std::vector<uint32_t> samplerSlots(block.Total(samplerClass), 0);
+    if (mBlockValid)
+    {
+        const uint32_t groups = block.groupCount == mBlock.groupCount ? block.groupCount : 1;
+        const uint32_t width = (std::min)(block.width[samplerClass], mBlock.width[samplerClass]);
+        for (uint32_t group = 0; group < groups; ++group)
+            std::copy_n(mSamplerSlots.begin() + group * mBlock.width[samplerClass], width,
+                        samplerSlots.begin() + group * block.width[samplerClass]);
+    }
+    mSamplerSlots = std::move(samplerSlots);
     mBlock = block;
     mBlockValid = true;
     mBlockUsedByDraw = false;
@@ -465,6 +414,17 @@ bool DX12CommandBuffer::AcquireComputeDescriptorBlock(DX12ComputePipeline* compu
         InheritDescriptors(mBlock, block);
     }
 
+    const auto samplerClass = static_cast<uint32_t>(DX12DescriptorClass::Sampler);
+    std::vector<uint32_t> samplerSlots(block.Total(samplerClass), 0);
+    if (mBlockValid)
+    {
+        const uint32_t groups = block.groupCount == mBlock.groupCount ? block.groupCount : 1;
+        const uint32_t width = (std::min)(block.width[samplerClass], mBlock.width[samplerClass]);
+        for (uint32_t group = 0; group < groups; ++group)
+            std::copy_n(mSamplerSlots.begin() + group * mBlock.width[samplerClass], width,
+                        samplerSlots.begin() + group * block.width[samplerClass]);
+    }
+    mSamplerSlots = std::move(samplerSlots);
     mBlock = block;
     mBlockValid = true;
     mBlockUsedByDraw = false;
@@ -492,10 +452,6 @@ D3D12_CPU_DESCRIPTOR_HANDLE DX12CommandBuffer::GetCpuHandle(DX12DescriptorClass 
     const uint32_t index = mBlock.base[classIndex] + stageGroup * mBlock.width[classIndex]
                            + registerIndex;
 
-    if (cls == DX12DescriptorClass::Sampler)
-    {
-        return mSamplerPool->GetCpuHandle(index);
-    }
     return mCbvSrvUavPool->GetCpuHandle(index);
 }
 
@@ -524,11 +480,55 @@ uint32_t DX12CommandBuffer::GetBlockWidth(DX12DescriptorClass cls) const
     return (classIndex < (uint32_t)DX12DescriptorClass::Count) ? mBlock.width[classIndex] : 0;
 }
 
-void DX12CommandBuffer::BindGraphicsDescriptorTables(bool isMeshPipeline)
+void DX12CommandBuffer::SetSampler(uint32_t registerIndex, const SamplerDesc& sampler, uint32_t stageGroup)
 {
-    if (!mCommandList || !mBlockValid)
-    {
+    const auto width = GetBlockWidth(DX12DescriptorClass::Sampler);
+    if (registerIndex >= width || stageGroup >= mBlock.groupCount)
         return;
+
+    const auto it = std::find_if(mSamplerDescs.begin(), mSamplerDescs.end(), [&](const SamplerDesc& cached)
+    {
+        return cached == sampler && cached.filterMip == sampler.filterMip;
+    });
+    const auto index = static_cast<uint32_t>(it - mSamplerDescs.begin());
+    if (it == mSamplerDescs.end())
+        mSamplerDescs.push_back(sampler);
+    mSamplerSlots[stageGroup * width + registerIndex] = index;
+}
+
+bool DX12CommandBuffer::BindSamplerTable()
+{
+    const auto samplerClass = static_cast<uint32_t>(DX12DescriptorClass::Sampler);
+    auto found = mSamplerTables.find(mSamplerSlots);
+    if (found == mSamplerTables.end())
+    {
+        const uint32_t count = static_cast<uint32_t>(mSamplerSlots.size());
+        if (count > mBindSamplerPool->GetCapacity() - mBindSamplerPool->GetUsedCount())
+        {
+            LOG_ERROR("[DX12] Unique sampler tables exceed the shader-visible heap capacity");
+            return false;
+        }
+
+        uint32_t offset = 0;
+        if (!mBindSamplerPool->Allocate(count, offset))
+            return false;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            D3D12_SAMPLER_DESC desc{};
+            DX12Util::FillSamplerDesc(mSamplerDescs[mSamplerSlots[i]], desc);
+            mContext->device->CreateSampler(&desc, mBindSamplerPool->GetCpuHandle(offset + i));
+        }
+        found = mSamplerTables.emplace(mSamplerSlots, offset).first;
+    }
+    mBlock.base[samplerClass] = found->second;
+    return true;
+}
+
+bool DX12CommandBuffer::BindGraphicsDescriptorTables(bool isMeshPipeline)
+{
+    if (!mCommandList || !mBlockValid || !BindSamplerTable())
+    {
+        return false;
     }
 
     // 先把当前块同步到 shader-visible 绑定堆，再设置根表
@@ -555,14 +555,14 @@ void DX12CommandBuffer::BindGraphicsDescriptorTables(bool isMeshPipeline)
                 GetGpuHandle((DX12DescriptorClass)i, group));
         }
     }
-
+    return true;
 }
 
-void DX12CommandBuffer::BindComputeDescriptorTables()
+bool DX12CommandBuffer::BindComputeDescriptorTables()
 {
-    if (!mCommandList || !mBlockValid)
+    if (!mCommandList || !mBlockValid || !BindSamplerTable())
     {
-        return;
+        return false;
     }
 
     // 先把当前块同步到 shader-visible 绑定堆，再设置根表
@@ -577,6 +577,7 @@ void DX12CommandBuffer::BindComputeDescriptorTables()
     {
         mCommandList->SetComputeRootDescriptorTable(i, GetGpuHandle((DX12DescriptorClass)i));
     }
+    return true;
 }
 
 // ============================================================================

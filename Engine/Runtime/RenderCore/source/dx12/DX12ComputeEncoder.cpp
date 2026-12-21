@@ -294,7 +294,8 @@ void DX12ComputeEncoder::Dispatch(uint32_t threadGroupsX, uint32_t threadGroupsY
         mPendingUAVBarriers.clear();
     }
 
-    mCommandBuffer->BindComputeDescriptorTables();
+    if (!mCommandBuffer->BindComputeDescriptorTables())
+        return;
     mCommandList->Dispatch(threadGroupsX, threadGroupsY, threadGroupsZ);
     mCommandBuffer->MarkBlockUsedByDraw();
 }

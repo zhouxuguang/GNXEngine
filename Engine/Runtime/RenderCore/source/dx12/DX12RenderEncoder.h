@@ -208,7 +208,7 @@ private:
     void ApplyTopology(PrimitiveMode mode);
 
     /// Draw / Dispatch 前统一提交描述符表绑定
-    void FlushDescriptorTables();
+    bool FlushDescriptorTables();
 
     DX12CommandBufferPtr mCommandBuffer;
     ComPtr<ID3D12GraphicsCommandList>  mCommandList;

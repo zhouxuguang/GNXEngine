@@ -719,17 +719,13 @@ void DX12RenderEncoder::WriteSampler(uint32_t registerIndex, TextureSamplerPtr s
     {
         return;
     }
-    dx12Sampler->WriteSampler(mContext->device.Get(),
-        mCommandBuffer->GetCpuHandle(DX12DescriptorClass::Sampler, registerIndex, stageGroup));
+    mCommandBuffer->SetSampler(registerIndex, dx12Sampler->GetEngineDesc(), stageGroup);
 }
 
-void DX12RenderEncoder::FlushDescriptorTables()
+bool DX12RenderEncoder::FlushDescriptorTables()
 {
-    if (!mGraphicsPipeline)
-    {
-        return;
-    }
-    mCommandBuffer->BindGraphicsDescriptorTables(mGraphicsPipeline->IsMeshPipeline());
+    return mGraphicsPipeline &&
+           mCommandBuffer->BindGraphicsDescriptorTables(mGraphicsPipeline->IsMeshPipeline());
 }
 
 // ---- Uniform Buffer ----
@@ -937,7 +933,8 @@ void DX12RenderEncoder::DrawPrimitives(PrimitiveMode mode, int offset, int size)
         return;
     }
     ApplyTopology(mode);
-    FlushDescriptorTables();
+    if (!FlushDescriptorTables())
+        return;
     mCommandList->DrawInstanced((UINT)size, 1, (UINT)offset, 0);
     mCommandBuffer->MarkBlockUsedByDraw();
 }
@@ -950,7 +947,8 @@ void DX12RenderEncoder::DrawInstancePrimitives(PrimitiveMode mode, int offset, i
         return;
     }
     ApplyTopology(mode);
-    FlushDescriptorTables();
+    if (!FlushDescriptorTables())
+        return;
     mCommandList->DrawInstanced((UINT)size, instanceCount, (UINT)offset, firstInstance);
     mCommandBuffer->MarkBlockUsedByDraw();
 }
@@ -964,7 +962,8 @@ void DX12RenderEncoder::DrawIndexedPrimitives(PrimitiveMode mode, int size, RCBu
     }
     BindIndexBuffer(buffer, 0, indexType);
     ApplyTopology(mode);
-    FlushDescriptorTables();
+    if (!FlushDescriptorTables())
+        return;
     mCommandList->DrawIndexedInstanced((UINT)size, 1, (UINT)offset, baseVertex, 0);
     mCommandBuffer->MarkBlockUsedByDraw();
 }
@@ -980,7 +979,8 @@ void DX12RenderEncoder::DrawIndexedInstancePrimitives(PrimitiveMode mode, int si
     }
     BindIndexBuffer(buffer, 0, indexType);
     ApplyTopology(mode);
-    FlushDescriptorTables();
+    if (!FlushDescriptorTables())
+        return;
     mCommandList->DrawIndexedInstanced((UINT)size, instanceCount, (UINT)offset, 0, firstInstance);
     mCommandBuffer->MarkBlockUsedByDraw();
 }
@@ -1074,7 +1074,8 @@ void DX12RenderEncoder::DrawPrimitivesIndirect(PrimitiveMode mode, RCBufferPtr b
     }
     mCommandBuffer->ResourceBarrier(buffer, ResourceAccessType::IndirectCommandRead);
     ApplyTopology(mode);
-    FlushDescriptorTables();
+    if (!FlushDescriptorTables())
+        return;
     mCommandList->ExecuteIndirect(signature, drawCount, args->GetResource(), offset, nullptr, 0);
     mCommandBuffer->MarkBlockUsedByDraw();
 }
@@ -1102,7 +1103,8 @@ void DX12RenderEncoder::DrawIndexedPrimitivesIndirect(PrimitiveMode mode, RCBuff
     mCommandBuffer->ResourceBarrier(indirectBuffer, ResourceAccessType::IndirectCommandRead);
     BindIndexBuffer(indexBuffer, indexBufferOffset, indexType);
     ApplyTopology(mode);
-    FlushDescriptorTables();
+    if (!FlushDescriptorTables())
+        return;
     mCommandList->ExecuteIndirect(signature, drawCount, args->GetResource(),
                                   indirectBufferOffset, nullptr, 0);
     mCommandBuffer->MarkBlockUsedByDraw();
@@ -1136,7 +1138,8 @@ void DX12RenderEncoder::DrawIndexedPrimitivesIndirectCount(PrimitiveMode mode, R
     mCommandBuffer->ResourceBarrier(countBuffer, ResourceAccessType::IndirectCommandRead);
     BindIndexBuffer(indexBuffer, indexBufferOffset, indexType);
     ApplyTopology(mode);
-    FlushDescriptorTables();
+    if (!FlushDescriptorTables())
+        return;
     mCommandList->ExecuteIndirect(signature, maxDrawCount, args->GetResource(),
                                   indirectBufferOffset, count->GetResource(), countBufferOffset);
     mCommandBuffer->MarkBlockUsedByDraw();
@@ -1158,7 +1161,8 @@ void DX12RenderEncoder::DrawMeshTasks(uint32_t groupCountX, uint32_t groupCountY
         return;
     }
 
-    FlushDescriptorTables();
+    if (!FlushDescriptorTables())
+        return;
     commandList6->DispatchMesh(groupCountX, groupCountY, groupCountZ);
     mCommandBuffer->MarkBlockUsedByDraw();
 }
@@ -1182,7 +1186,8 @@ void DX12RenderEncoder::DrawMeshTasksIndirect(RCBufferPtr buffer, uint32_t offse
         return;
     }
     mCommandBuffer->ResourceBarrier(buffer, ResourceAccessType::IndirectCommandRead);
-    FlushDescriptorTables();
+    if (!FlushDescriptorTables())
+        return;
     mCommandList->ExecuteIndirect(signature, drawCount, args->GetResource(), offset, nullptr, 0);
     mCommandBuffer->MarkBlockUsedByDraw();
 }

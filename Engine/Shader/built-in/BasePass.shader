@@ -4,17 +4,17 @@
 #include "GNXEngineVariables.hlsl"
 #include "GBufferCommon.hlsl"
 
-// 材质贴图
-Texture2D gDiffuseMap;
+// Keep samplers together so DXIL's binding table stays compact for many materials.
 SamplerState gDiffuseMapSam;
-Texture2D gNormalMap;
 SamplerState gNormalMapSam;
-Texture2D gMetalRoughMap;
 SamplerState gMetalRoughMapSam;
-Texture2D gAmbientMap;
 SamplerState gAmbientMapSam;
-Texture2D gEmissiveMap;
 SamplerState gEmissiveMapSam;
+Texture2D gDiffuseMap;
+Texture2D gNormalMap;
+Texture2D gMetalRoughMap;
+Texture2D gAmbientMap;
+Texture2D gEmissiveMap;
 
 // 顶点着色器输入
 struct VertexInput
