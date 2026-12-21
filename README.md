@@ -263,4 +263,4 @@ SSR 使用视空间固定步长追踪和二分细化。优化后，追踪器利�
 | ![Atmosphere](doc/demo/atmosphere.jpg) 大气散射 | ![Terrain](doc/demo/terrain.jpg) 地形 |
 | ![VirtualTexture](doc/demo/virtualtexture.jpg) 虚拟纹理 | ![SSAO](doc/demo/ssao.jpg) SSAO |
 | ![SSR](doc/demo/ssr.jpg) SSR | ![MeshShader](doc/demo/meshshader.jpg) Mesh Shader |
-| ![Meshlet](doc/demo/meshlet.jpg) Meshlet | ![Nanite](doc/demo/nanite.jpg) Nanite |
+| ![Meshlet Demo 的 200 个实例，按 20 列 × 10 行排列](doc/demo/meshlet.jpg) Meshlet（200 个实例） | ![Nanite](doc/demo/nanite.jpg) Nanite |
