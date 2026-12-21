@@ -12,6 +12,7 @@
 #include <cctype>
 #include <fstream>
 #include <iostream>
+#include <unordered_set>
 #include <unordered_map>
 
 namespace fs = std::filesystem;
@@ -106,6 +107,102 @@ json Vector(const aiVector3D& v)
     return {v.x, v.y, v.z};
 }
 
+template <class Key, class Value, class Interpolate>
+Value SampleKeys(const Key* keys, unsigned count, double tick, const Value& fallback,
+                 Interpolate interpolate)
+{
+    if (count == 0)
+        return fallback;
+    const auto* right = std::upper_bound(keys, keys + count, tick,
+        [](double time, const Key& key) { return time < key.mTime; });
+    if (right == keys)
+        return keys[0].mValue;
+    if (right == keys + count)
+        return (right - 1)->mValue;
+    const auto& left = *(right - 1);
+    const auto alpha = static_cast<ai_real>((tick - left.mTime) / (right->mTime - left.mTime));
+    return interpolate(left.mValue, right->mValue, alpha);
+}
+
+aiMatrix4x4 SampleCameraNode(const aiNode& node, const aiNodeAnim& motion, double tick)
+{
+    aiVector3D scale, position;
+    aiQuaternion rotation;
+    node.mTransformation.Decompose(scale, rotation, position);
+    const auto lerp = [](const aiVector3D& a, const aiVector3D& b, ai_real t) { return a + (b - a) * t; };
+    position = SampleKeys(motion.mPositionKeys, motion.mNumPositionKeys, tick, position, lerp);
+    scale = SampleKeys(motion.mScalingKeys, motion.mNumScalingKeys, tick, scale, lerp);
+    rotation = SampleKeys(motion.mRotationKeys, motion.mNumRotationKeys, tick, rotation,
+        [](const aiQuaternion& a, const aiQuaternion& b, ai_real t)
+        {
+            aiQuaternion result;
+            aiQuaternion::Interpolate(result, a, b, t);
+            return result.Normalize();
+        });
+    const auto basis = rotation.GetMatrix();
+    return aiMatrix4x4(basis.a1 * scale.x, basis.a2 * scale.y, basis.a3 * scale.z, position.x,
+                       basis.b1 * scale.x, basis.b2 * scale.y, basis.b3 * scale.z, position.y,
+                       basis.c1 * scale.x, basis.c2 * scale.y, basis.c3 * scale.z, position.z,
+                       0, 0, 0, 1);
+}
+
+json BakeCameraMotion(const aiScene& scene, const aiCamera& camera)
+{
+    std::vector<const aiNode*> chain;
+    std::unordered_set<std::string> nodeNames;
+    for (auto* node = scene.mRootNode->FindNode(camera.mName); node; node = node->mParent)
+    {
+        chain.push_back(node);
+        nodeNames.emplace(node->mName.C_Str());
+    }
+    std::reverse(chain.begin(), chain.end());
+
+    for (unsigned i = 0; i < scene.mNumAnimations; ++i)
+    {
+        const auto& animation = *scene.mAnimations[i];
+        std::unordered_map<std::string, const aiNodeAnim*> channels;
+        double lastTick = 0;
+        for (unsigned j = 0; j < animation.mNumChannels; ++j)
+        {
+            const auto& channel = *animation.mChannels[j];
+            if (!nodeNames.contains(channel.mNodeName.C_Str()))
+                continue;
+            channels.emplace(channel.mNodeName.C_Str(), &channel);
+            if (channel.mNumPositionKeys)
+                lastTick = std::max(lastTick, channel.mPositionKeys[channel.mNumPositionKeys - 1].mTime);
+            if (channel.mNumRotationKeys)
+                lastTick = std::max(lastTick, channel.mRotationKeys[channel.mNumRotationKeys - 1].mTime);
+            if (channel.mNumScalingKeys)
+                lastTick = std::max(lastTick, channel.mScalingKeys[channel.mNumScalingKeys - 1].mTime);
+        }
+        if (lastTick <= 0 || animation.mTicksPerSecond <= 0)
+            continue;
+
+        const double duration = lastTick / animation.mTicksPerSecond;
+        const size_t intervals = static_cast<size_t>(std::ceil(duration * 60.0));
+        json frames = json::array();
+        for (size_t frame = 0; frame <= intervals; ++frame)
+        {
+            const double tick = lastTick * frame / intervals;
+            aiMatrix4x4 world;
+            for (const auto* node : chain)
+            {
+                const auto motion = channels.find(node->mName.C_Str());
+                world *= motion == channels.end() ? node->mTransformation
+                    : SampleCameraNode(*node, *motion->second, tick);
+            }
+            const aiMatrix3x3 basis(world);
+            frames.push_back({{"eye", Vector(world * camera.mPosition)},
+                              {"direction", Vector((basis * camera.mLookAt).Normalize())},
+                              {"up", Vector((basis * camera.mUp).Normalize())}});
+        }
+        std::cout << camera.mName.C_Str() << " / " << animation.mName.C_Str()
+                  << " camera track: " << duration << " seconds, " << frames.size() << " baked samples\n";
+        return {{"name", animation.mName.C_Str()}, {"duration", duration}, {"frames", std::move(frames)}};
+    }
+    return nullptr;
+}
+
 json BakeNode(const aiNode& node, const aiMatrix4x4& parent,
               std::unordered_map<std::string, aiMatrix4x4>& transforms)
 {
@@ -191,6 +288,9 @@ bool BakeBistroScene(const fs::path& fbx, const fs::path& destination)
         cameras.push_back({{"name", camera.mName.C_Str()}, {"eye", Vector(world * camera.mPosition)},
                            {"direction", Vector(basis * camera.mLookAt)}, {"up", Vector(basis * camera.mUp)},
                            {"aspect", camera.mAspect}, {"horizontalFov", camera.mHorizontalFOV}});
+        auto motion = BakeCameraMotion(*source, camera);
+        if (!motion.is_null())
+            cameras.back()["motion"] = std::move(motion);
     }
 
     auto& lights = scene["lights"] = json::array();

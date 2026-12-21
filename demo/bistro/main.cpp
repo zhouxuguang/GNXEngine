@@ -38,6 +38,15 @@ struct View
     Vector3f target;
 };
 
+struct CameraFrame
+{
+    Vector3f eye;
+    Vector3f direction;
+    Vector3f up;
+};
+
+constexpr double kCameraPlaybackSpeed = 0.2;
+
 Vector3f ReadVector(const json& value)
 {
     const auto xyz = value.get<std::array<float, 3>>();
@@ -104,9 +113,9 @@ RCTexture2DPtr CreateSolidTexture(uint32_t rgba)
 class BistroDemo : public GNXEngine::AppFrameWork
 {
 public:
-    BistroDemo(fs::path model, fs::path assets, std::optional<View> view)
+    BistroDemo(fs::path model, fs::path assets, std::optional<View> view, bool playCamera)
         : AppFrameWork(GNXEngine::WindowProps("GNXEngine_Bistro", 1280, 720)),
-          mModel(std::move(model)), mAssets(std::move(assets)), mView(view)
+          mModel(std::move(model)), mAssets(std::move(assets)), mView(view), mPlayCamera(playCamera)
     {
     }
 
@@ -139,11 +148,29 @@ public:
         View view{Vector3f(0, 2, 8), Vector3f(0, 1.5f, 0)};
         Vector3f up(0, 1, 0);
         const auto& cameras = source.at("cameras");
+        if (mPlayCamera && !mView && !cameras.empty())
+        {
+            const auto& cameraAsset = cameras.front();
+            if (cameraAsset.contains("motion"))
+            {
+                const auto& motion = cameraAsset.at("motion");
+                mCameraDuration = motion.at("duration");
+                for (const auto& frame : motion.at("frames"))
+                    mCameraFrames.push_back({ReadVector(frame.at("eye")), ReadVector(frame.at("direction")),
+                                             ReadVector(frame.at("up"))});
+                if (mCameraDuration <= 0 || mCameraFrames.size() < 2)
+                    throw std::runtime_error("Invalid baked camera motion");
+                scene->DestroyCameraController();
+                LOG_INFO("Bistro camera animation %s: %.3f source seconds, %.3f playback seconds",
+                         motion.at("name").get<std::string>().c_str(), mCameraDuration,
+                         mCameraDuration / kCameraPlaybackSpeed);
+            }
+        }
         if (mView)
         {
             view = *mView;
         }
-        else if (source.at("name") == "BistroExterior")
+        else if (mCameraFrames.empty() && source.at("name") == "BistroExterior")
         {
             view = View{Vector3f(-10.9f, 2.9f, 5.2f), Vector3f(-7.0f, 3.2f, 0.1f)};
         }
@@ -162,9 +189,16 @@ public:
                 mFovY = std::clamp(verticalFov * (180.0f / 3.14159265f), 38.0f, 75.0f);
             }
         }
-        camera->LookAt(view.eye, view.target, up);
-        LOG_INFO("Bistro view: eye %f %f %f target %f %f %f, FOV %f",
-                 view.eye.x, view.eye.y, view.eye.z, view.target.x, view.target.y, view.target.z, mFovY);
+        if (mCameraFrames.empty())
+        {
+            camera->LookAt(view.eye, view.target, up);
+            LOG_INFO("Bistro view: eye %f %f %f target %f %f %f, FOV %f",
+                     view.eye.x, view.eye.y, view.eye.z, view.target.x, view.target.y, view.target.z, mFovY);
+        }
+        else
+        {
+            ApplyCameraMotion(*camera, 0);
+        }
         CreateLights(*scene, source.at("lights"));
 
         const auto materials = LoadMaterials(source.at("materials"));
@@ -198,6 +232,13 @@ public:
         const double delta = mLastFrame ? static_cast<double>(now - mLastFrame) * 1e-9 : 0.0;
         mLastFrame = now;
         auto* scene = SceneManager::GetInstance();
+        if (!mCameraFrames.empty() && mCameraTime < mCameraDuration)
+        {
+            mCameraTime = std::min(mCameraTime + delta * kCameraPlaybackSpeed, mCameraDuration);
+            ApplyCameraMotion(*scene->GetCamera("MainCamera"), mCameraTime);
+            if (mCameraTime == mCameraDuration)
+                LOG_INFO("Bistro camera animation finished");
+        }
         scene->Update(static_cast<float>(delta));
         scene->Render(nullptr);
     }
@@ -205,6 +246,24 @@ public:
     bool Ready() const { return mReady; }
 
 private:
+    void ApplyCameraMotion(Camera& camera, double time) const
+    {
+        const double frame = std::clamp(time / mCameraDuration, 0.0, 1.0) * (mCameraFrames.size() - 1);
+        const auto left = static_cast<size_t>(frame);
+        const auto right = std::min(left + 1, mCameraFrames.size() - 1);
+        const float weight = static_cast<float>(frame - left);
+        const auto interpolate = [weight](const Vector3f& a, const Vector3f& b)
+        {
+            return a + (b - a) * weight;
+        };
+        const auto& a = mCameraFrames[left];
+        const auto& b = mCameraFrames[right];
+        const auto eye = interpolate(a.eye, b.eye);
+        const auto direction = interpolate(a.direction, b.direction).Normalize();
+        const auto up = interpolate(a.up, b.up).Normalize();
+        camera.LookAt(eye, eye + direction, up);
+    }
+
     void CreateLights(SceneManager& scene, const json& lights)
     {
         bool hasSun = false;
@@ -278,6 +337,11 @@ private:
     fs::path mModel;
     fs::path mAssets;
     std::optional<View> mView;
+    bool mPlayCamera;
+    std::vector<CameraFrame> mCameraFrames;
+    double mCameraDuration = 0.0;
+    double mCameraTime = 0.0;
+    std::unordered_map<std::string, RCTexture2DPtr> mTextures;
     uint64_t mLastFrame = 0;
     float mFovY = 55.0f;
     bool mReady = false;
@@ -298,20 +362,23 @@ int main(int argc, char** argv)
                     return 1;
             return 0;
         }
-        if (argc != 1 && argc != 2 && argc != 8)
+        const bool playCamera = argc < 2 || std::string_view(argv[1]) != "--static";
+        const int sceneArg = playCamera ? 1 : 2;
+        const int arguments = argc - sceneArg;
+        if (arguments != 0 && arguments != 1 && arguments != 7)
         {
             std::cerr << "Usage: bistro --bake <Bistro directory> | "
-                         "bistro [scene name or scene.json [eyeX eyeY eyeZ targetX targetY targetZ]]\n";
+                         "bistro [--static] [scene name or scene.json [eyeX eyeY eyeZ targetX targetY targetZ]]\n";
             return 1;
         }
         std::optional<View> view;
-        if (argc == 8)
+        if (arguments == 7)
         {
-            const auto* args = argv + 2;
+            const auto* args = argv + sceneArg + 1;
             view = View{Vector3f(std::stof(args[0]), std::stof(args[1]), std::stof(args[2])),
                         Vector3f(std::stof(args[3]), std::stof(args[4]), std::stof(args[5]))};
         }
-        fs::path model = argc > 1 ? fs::path(argv[1]) : fs::path("BistroExterior");
+        fs::path model = arguments > 0 ? fs::path(argv[sceneArg]) : fs::path("BistroExterior");
         if (fs::is_directory(model))
             model = "BistroExterior";
         if (model.extension() != ".json")
@@ -321,7 +388,7 @@ int main(int argc, char** argv)
             std::cerr << "Baked Bistro scene not found: " << model << ". Run bistro --bake <Bistro directory>.\n";
             return 1;
         }
-        BistroDemo demo(std::move(model), assets, view);
+        BistroDemo demo(std::move(model), assets, view, playCamera);
         demo.RunLoop();
         return demo.Ready() ? 0 : 1;
     }
