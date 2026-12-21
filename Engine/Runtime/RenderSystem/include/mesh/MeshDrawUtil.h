@@ -54,7 +54,8 @@ public:
      * @param renderInfo 渲染信息
      * @param depthPSO 深度渲染的PSO（只有位置输入）
      */
-    static void DrawMeshDepthOnly(const Mesh& mesh, const RenderInfo& renderInfo, GraphicsPipelinePtr depthPSO);
+    static void DrawMeshDepthOnly(const Mesh& mesh, const RenderInfo& renderInfo, GraphicsPipelinePtr depthPSO,
+                                  GraphicsPipelinePtr maskedDepthPSO = nullptr);
 
     static void DrawMeshBasePass(const Mesh& mesh, const RenderInfo& renderInfo, GraphicsPipelinePtr basePassPSO);
     

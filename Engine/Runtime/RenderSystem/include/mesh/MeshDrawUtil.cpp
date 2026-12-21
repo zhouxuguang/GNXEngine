@@ -173,7 +173,8 @@ void MeshDrawUtil::DrawSkinnedMesh(const SkinnedMesh& mesh, const RenderInfo& re
 // 深度渲染优化 - 只绑定位置属性，不拷贝数据
 //=============================================================================
 
-void MeshDrawUtil::DrawMeshDepthOnly(const Mesh& mesh, const RenderInfo& renderInfo, GraphicsPipelinePtr depthPSO)
+void MeshDrawUtil::DrawMeshDepthOnly(const Mesh& mesh, const RenderInfo& renderInfo, GraphicsPipelinePtr depthPSO,
+                                    GraphicsPipelinePtr maskedDepthPSO)
 {
     RenderEncoderPtr renderEncoder = renderInfo.renderEncoder;
     assert(renderEncoder);
@@ -191,8 +192,23 @@ void MeshDrawUtil::DrawMeshDepthOnly(const Mesh& mesh, const RenderInfo& renderI
     
     for (int n = 0; n < mesh.GetSubMeshCount(); n++)
     {
-        // 使用深度渲染的PSO
-        renderEncoder->SetGraphicsPipeline(depthPSO);
+        const TextureSlot* mask = nullptr;
+        const size_t materialIndex = renderInfo.materials.size() == 1 ? 0 : n;
+        if (maskedDepthPSO && mesh.HasChannel(kShaderChannelTexCoord0) &&
+            materialIndex < renderInfo.materials.size())
+        {
+            const auto& material = renderInfo.materials[materialIndex];
+            float alphaMask = 0.0f;
+            if (material && material->GetValue("alphaMask", alphaMask) && alphaMask > 0.0f)
+                mask = material->GetTextureSlot("diffuseTexture");
+        }
+        renderEncoder->SetGraphicsPipeline(mask ? maskedDepthPSO : depthPSO);
+        if (mask)
+        {
+            renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelTexCoord0].offset, 1);
+            renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", mask->texture,
+                                                        GetOrCreateSampler(mask->samplerDesc));
+        }
         
         // 只设置必要的uniform
         renderEncoder->SetVertexUniformBuffer("cbPerCamera", renderInfo.cameraUBO);

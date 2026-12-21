@@ -100,6 +100,25 @@ FrameGraphResource DepthRenderer::Render(
     const DepthRenderParams& params,
     const std::string& textureName)
 {
+    if (!mMaskedDepthPipeline)
+    {
+        const bool hasMask = std::any_of(params.meshes.staticMeshes.begin(), params.meshes.staticMeshes.end(),
+            [](const auto& mesh)
+            {
+                return std::any_of(mesh.materials.begin(), mesh.materials.end(), [](const auto& material)
+                {
+                    float enabled = 0.0f;
+                    return material && material->GetValue("alphaMask", enabled) && enabled > 0.0f;
+                });
+            });
+        if (hasMask)
+        {
+            auto shader = CreateGraphicsShaderInfo("DepthGenerateMasked");
+            shader.graphicsPipelineDesc.depthStencilDescriptor.depthCompareFunction = DepthConfig::GetDefaultDepthCompareFunc();
+            mMaskedDepthPipeline = mDevice->CreateGraphicsPipeline(shader.graphicsPipelineDesc);
+            mMaskedDepthPipeline->AttachGraphicsShader(shader.graphicsShader);
+        }
+    }
     if (!params.meshes.deferredGeometry.empty() && !mDeferredGeometryDepthPipeline)
     {
         GraphicsShaderInfo shader = CreateGraphicsShaderInfo("DeferredGeometryDepth");
@@ -168,8 +187,9 @@ FrameGraphResource DepthRenderer::Render(
                     renderInfo.renderEncoder = renderEncoder;
                     renderInfo.cameraUBO = data.uniforms.cameraUBO;
                     renderInfo.objectUBO = meshItem.objectUBO;
+                    renderInfo.materials = meshItem.materials;
 
-                    MeshDrawUtil::DrawMeshDepthOnly(*meshItem.mesh, renderInfo, mDepthOnlyPipeline);
+                    MeshDrawUtil::DrawMeshDepthOnly(*meshItem.mesh, renderInfo, mDepthOnlyPipeline, mMaskedDepthPipeline);
                 }
             }
 

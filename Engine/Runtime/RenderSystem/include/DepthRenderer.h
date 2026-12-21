@@ -278,6 +278,7 @@ private:
     
     // 深度渲染 PSO
     GraphicsPipelinePtr mDepthOnlyPipeline = nullptr;
+    GraphicsPipelinePtr mMaskedDepthPipeline = nullptr;
     GraphicsPipelinePtr mSkinnedDepthOnlyPipeline = nullptr;
     GraphicsPipelinePtr mTerrainDepthPipeline = nullptr;  // terrain-specific depth PSO
     GraphicsPipelinePtr mDeferredGeometryDepthPipeline = nullptr;
