@@ -16,6 +16,7 @@
 #include "Component.h"
 #include <type_traits>
 #include <algorithm>
+#include <optional>
 #include <string>
 
 NS_RENDERSYSTEM_BEGIN
@@ -174,6 +175,9 @@ public:
     // 获取世界变换（带缓存）
     mathutil::Matrix4x4f GetWorldTransform() const;
 
+    // Preserve an imported affine transform without decomposing it into TRS.
+    void SetLocalTransformMatrix(const mathutil::Matrix4x4f& matrix);
+
     // 获取缓存的模型 UBO（如果不存在则创建）
     UniformBufferPtr GetOrCreateModelUBO(RenderDevicePtr renderDevice);
 
@@ -188,6 +192,7 @@ private:
 
     bool mIsVisible = true;           //节点可见性
     bool mIsActive = true;            //节点是否激活
+    std::optional<mathutil::Matrix4x4f> mLocalTransformMatrix;
     mutable bool mWorldTransformDirty = true;  //世界变换是否需要重新计算
     mutable mathutil::Matrix4x4f mCachedWorldMatrix;  //缓存的世界变换矩阵
 

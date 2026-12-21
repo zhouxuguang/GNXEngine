@@ -141,6 +141,7 @@ void SceneNode::AddSceneNode(SceneNode *pNode,
     pNode->mParentNode = this;
 
     // 检查是否已有 TransformComponent，避免重复添加
+    pNode->mLocalTransformMatrix.reset();
     TransformComponent* transform = pNode->QueryComponentT<TransformComponent>();
     if (transform)
     {
@@ -332,40 +333,25 @@ void SceneNode::MarkWorldTransformDirty()
 
 mathutil::Matrix4x4f SceneNode::GetWorldTransform() const
 {
-    TransformComponent* transformCom = QueryComponentT<TransformComponent>();
-    if (transformCom)
+    if (mWorldTransformDirty)
     {
-        if (mWorldTransformDirty)
-        {
-            if (mParentNode)
-            {
-                mCachedWorldMatrix = mParentNode->GetWorldTransform() * transformCom->transform.TransformToMat4();
-            }
-            else
-            {
-                mCachedWorldMatrix = transformCom->transform.TransformToMat4();
-            }
-            mWorldTransformDirty = false;
-            mModelUBODirty = true;  // 世界变换改变，标记 UBO 需要更新
-        }
-    }
-    else
-    {
-        if (mWorldTransformDirty)
-        {
-            if (mParentNode)
-            {
-                mCachedWorldMatrix = mParentNode->GetWorldTransform();
-            }
-            else
-            {
-                mCachedWorldMatrix = mathutil::Matrix4x4f();
-            }
-            mWorldTransformDirty = false;
-            mModelUBODirty = true;  // 世界变换改变，标记 UBO 需要更新
-        }
+        mathutil::Matrix4x4f local;
+        if (mLocalTransformMatrix)
+            local = *mLocalTransformMatrix;
+        else if (const auto* component = QueryComponentT<TransformComponent>())
+            local = component->transform.TransformToMat4();
+
+        mCachedWorldMatrix = mParentNode ? mParentNode->GetWorldTransform() * local : local;
+        mWorldTransformDirty = false;
+        mModelUBODirty = true;
     }
     return mCachedWorldMatrix;
+}
+
+void SceneNode::SetLocalTransformMatrix(const mathutil::Matrix4x4f& matrix)
+{
+    mLocalTransformMatrix = matrix;
+    MarkWorldTransformDirty();
 }
 
 UniformBufferPtr SceneNode::GetOrCreateModelUBO(RenderDevicePtr renderDevice)
