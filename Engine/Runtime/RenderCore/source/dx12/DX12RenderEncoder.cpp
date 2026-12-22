@@ -531,8 +531,18 @@ void DX12RenderEncoder::SetGraphicsPipeline(GraphicsPipelinePtr graphicsPipeline
         return;
     }
 
+    // 重复绑定同一管线且 fillMode/depthBias 未被覆盖时，直接跳过：
+    // 此时 PSO 变体与根签名均未变化，无需再次 SetPipelineState。
+    const FillMode pipelineFillMode = pipeline->GetDesc().fillMode;
+    if (pipeline.get() == mGraphicsPipeline && mBoundPSO != nullptr &&
+        mCurrentFillMode == pipelineFillMode &&
+        mDepthBiasUnits == 0.0f && mDepthBiasSlope == 0.0f)
+    {
+        return;
+    }
+
     mGraphicsPipeline = pipeline.get();
-    mCurrentFillMode = pipeline->GetDesc().fillMode;
+    mCurrentFillMode = pipelineFillMode;
     mDepthBiasUnits = 0.0f;
     mDepthBiasSlope = 0.0f;
 
@@ -556,12 +566,13 @@ void DX12RenderEncoder::BindPipelineIfNeeded()
     }
 
     ID3D12PipelineState* pso = mGraphicsPipeline->GetPipelineState(mTargets.psoFormat, CurrentVariantKey());
-    if (pso == nullptr)
+    if (pso == nullptr || pso == mBoundPSO)
     {
         return;
     }
 
     mCommandList->SetPipelineState(pso);
+    mBoundPSO = pso;
 }
 
 void DX12RenderEncoder::SetFillMode(FillMode fillMode)

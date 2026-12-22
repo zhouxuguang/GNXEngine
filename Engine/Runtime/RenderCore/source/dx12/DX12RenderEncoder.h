@@ -218,6 +218,7 @@ private:
     DX12Context* mContext = nullptr;
 
     DX12GraphicsPipeline* mGraphicsPipeline = nullptr;
+    ID3D12PipelineState* mBoundPSO = nullptr;
     FillMode mCurrentFillMode = FillModeSolid;
     float mDepthBiasUnits = 0.0f;
     float mDepthBiasSlope = 0.0f;
