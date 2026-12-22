@@ -33,9 +33,15 @@ Texture2D gDepth;
 SamplerState gDepthSam;
 
 // 模糊参数
-// 使用引擎内置的 _ScreenParams: x = width, y = height
 #define BLUR_RADIUS 2
 #define USE_BILATERAL_BLUR 1
+
+float2 SSAOTexelSize()
+{
+    uint width, height;
+    texSSAO.GetDimensions(width, height);
+    return 1.0f / float2(width, height);
+}
 
 // Box模糊（简单平均）
 float BoxBlur(float2 uv, int radius)
@@ -43,7 +49,7 @@ float BoxBlur(float2 uv, int radius)
     float result = 0.0f;
     float count = 0.0f;
     
-    float2 texelSize = 1.0f / _ScreenParams.xy;
+    float2 texelSize = SSAOTexelSize();
     
     for (int x = -radius; x <= radius; ++x)
     {
@@ -67,7 +73,7 @@ float GaussianBlur(float2 uv, int radius)
     float result = 0.0f;
     float totalWeight = 0.0f;
     
-    float2 texelSize = 1.0f / _ScreenParams.xy;
+    float2 texelSize = SSAOTexelSize();
     
     for (int x = -radius; x <= radius; ++x)
     {
@@ -93,7 +99,7 @@ float BilateralBlur(float2 uv, int radius)
     float result = 0.0f;
     float totalWeight = 0.0f;
     
-    float2 texelSize = 1.0f / _ScreenParams.xy;
+    float2 texelSize = SSAOTexelSize();
     
     // 中心深度
     float centerDepth = gDepth.Sample(gDepthSam, uv).r;

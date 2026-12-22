@@ -291,10 +291,15 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     ssaoOutput.ssaoResult = -1;
     if (mEnableOptionalPasses && mSSAOPass && depthResource != -1 && gbufferData.gBufferA != -1)
     {
+        static const bool fullResolutionSSAO = [] {
+            const char* value = std::getenv("GNX_SSAO_REFERENCE");
+            return value && value[0] == '1' && value[1] == '\0';
+        }();
+        const int ssaoKernelSize = fullResolutionSSAO ? 64 : 24;
         if (!mSSAOPass->IsInitialized())
         {
             SSAOConfig ssaoConfig;
-            ssaoConfig.kernelSize = 64;
+            ssaoConfig.kernelSize = ssaoKernelSize;
             ssaoConfig.noiseSize = 4;
             ssaoConfig.radius = 0.5f;
             ssaoConfig.bias = 0.025f;
@@ -304,14 +309,14 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
         }
 
         SSAOParams ssaoParams;
-        ssaoParams.width = mWidth;
-        ssaoParams.height = mHeight;
+        ssaoParams.width = fullResolutionSSAO ? mWidth : (mWidth + 1) / 2;
+        ssaoParams.height = fullResolutionSSAO ? mHeight : (mHeight + 1) / 2;
         ssaoParams.gBufferA = gbufferData.gBufferA;
         ssaoParams.depthTexture = depthResource;
         ssaoParams.cameraUBO = cameraUBO;
         ssaoParams.radius = 0.5f;
         ssaoParams.bias = 0.025f;
-        ssaoParams.kernelSize = 64;
+        ssaoParams.kernelSize = ssaoKernelSize;
         ssaoParams.enableBlur = true;
         ssaoParams.blurRadius = 2;
 

@@ -12,7 +12,7 @@ elseif(APPLE)
     list(APPEND BISTRO_SHADER_FORMATS msl_macos)
 endif()
 
-foreach(shader IN ITEMS BasePass DeferredLighting DepthGenerateMasked FXAA ImGui)
+foreach(shader IN ITEMS BasePass DeferredLighting DepthGenerateMasked FXAA ImGui SSAOBlur)
     set(shader_dependencies)
     if(shader STREQUAL "DeferredLighting")
         list(APPEND shader_dependencies
