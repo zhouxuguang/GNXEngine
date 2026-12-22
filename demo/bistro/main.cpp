@@ -5,6 +5,7 @@
 #include "Runtime/BaseLib/include/FileUtil.h"
 
 #include "Runtime/GNXEngine/include/AppFrameWork.h"
+#include "Runtime/GNXEngine/include/Events/KeyEvent.h"
 #include "Runtime/RenderSystem/include/ImageTextureUtil.h"
 #include "Runtime/RenderSystem/include/RenderEngine.h"
 #include "Runtime/RenderSystem/include/SceneManager.h"
@@ -244,6 +245,26 @@ public:
     }
 
     bool Ready() const { return mReady; }
+
+    void OnEvent(GNXEngine::Event& event) override
+    {
+        GNXEngine::EventDispatcher dispatcher(event);
+        dispatcher.Dispatch<GNXEngine::KeyPressedEvent>([](GNXEngine::KeyPressedEvent& key)
+        {
+            if (key.GetKeyCode() != GNXEngine::F2)
+                return false;
+            if (!key.IsRepeat())
+            {
+                auto* scene = SceneManager::GetInstance();
+                const bool enabled = !scene->IsFXAAEnabled();
+                scene->SetFXAAEnabled(enabled);
+                LOG_INFO("Bistro FXAA: %s", enabled ? "on" : "off");
+            }
+            return true;
+        });
+        if (!event.handled)
+            AppFrameWork::OnEvent(event);
+    }
 
 private:
     void ApplyCameraMotion(Camera& camera, double time) const

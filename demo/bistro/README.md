@@ -24,4 +24,6 @@ Run without arguments to open the exterior. A baked scene name such as `BistroIn
 
 Foliage uses alpha masking. Glass and the wine variant use the engine's raster materials and do not reproduce Falcor's refraction or volume absorption.
 
+FXAA is enabled by default. Press `F2` to toggle it during camera playback or in a manual view.
+
 Amazon Lumberyard Bistro © 2017 Amazon Lumberyard, distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [NVIDIA ORCA asset and visual reference](https://developer.nvidia.com/orca/amazon-lumberyard-bistro).
