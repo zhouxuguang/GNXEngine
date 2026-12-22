@@ -185,7 +185,8 @@ private:
     TextureSamplerPtr mShadowSampler = nullptr;
 
     // Shader 中声明的纹理/采样器在 Metal 上必须始终绑定。
-    // 功能关闭或资源缺失时，用黑色占位纹理填充对应槽位。
+    // 功能关闭或资源缺失时，绑定对应的占位纹理。
+    RCTexture2DPtr mFallbackSSAOTexture = nullptr;
     RCTexture2DPtr mFallbackTexture2D = nullptr;
     RCTextureCubePtr mFallbackTextureCube = nullptr;
     

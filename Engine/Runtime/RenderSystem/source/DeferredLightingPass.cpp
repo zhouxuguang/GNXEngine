@@ -6,6 +6,7 @@
 //
 
 #include "DeferredLightingPass.h"
+#include "ImageTextureUtil.h"
 #include "ShaderAssetLoader.h"
 #include "RenderParameter.h"
 #include "Runtime/RenderCore/include/RenderDevice.h"
@@ -206,6 +207,8 @@ void DeferredLightingPass::CreateFallbackTextures()
     const uint8_t blackPixel[4] = {0, 0, 0, 255};
     const Rect2D region(0, 0, 1, 1);
 
+    mFallbackSSAOTexture = ImageTextureUtil::CreateAOTexture();
+
     mFallbackTexture2D = renderDevice->CreateTexture2D(
         kTexFormatRGBA8, TextureUsage::TextureUsageShaderRead, 1, 1, 1);
     if (mFallbackTexture2D)
@@ -374,11 +377,14 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
             FrameGraphTexture& depthTexture = resources.Get<FrameGraphTexture>(data.depthTexture);
             FrameGraphTexture& outputTexture = resources.Get<FrameGraphTexture>(data.output.lightingResult);
             
-            // SSAO纹理（如果可用）
-            FrameGraphTexture* ssaoTexture = nullptr;
+            RCTexturePtr ssaoTexture = mFallbackSSAOTexture;
             if (data.hasSSAO)
             {
-                ssaoTexture = &resources.Get<FrameGraphTexture>(data.ssaoTexture);
+                const auto& ssao = resources.Get<FrameGraphTexture>(data.ssaoTexture);
+                if (ssao.texture)
+                {
+                    ssaoTexture = ssao.texture;
+                }
             }
             
             float debugColor[4] = {1.0f, 1.0f, 0.0f, 1.0f};
@@ -443,11 +449,8 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
             // gDepthTexture: Position（从深度重建，这里绑定深度纹理）
             renderEncoder->SetFragmentTextureAndSampler("gDepth", depthTexture.texture, mGBufferSampler);
             
-            // 绑定SSAO纹理（如果可用）
-            if (ssaoTexture)
-            {
-                renderEncoder->SetFragmentTextureAndSampler("gSSAO", ssaoTexture->texture, mGBufferSampler);
-            }
+            // SSAO 关闭时采样 1.0，保持原有环境光。
+            renderEncoder->SetFragmentTextureAndSampler("gSSAO", ssaoTexture, mGBufferSampler);
 
             // Shader 始终声明 gShadowMap。即使 flags=0 不执行采样，Metal 仍要求
             // 对应的 texture/sampler 槽位有效，因此关闭阴影时绑定占位纹理。

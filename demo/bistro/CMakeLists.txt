@@ -12,7 +12,14 @@ elseif(APPLE)
     list(APPEND BISTRO_SHADER_FORMATS msl_macos)
 endif()
 
-foreach(shader IN ITEMS BasePass DepthGenerateMasked FXAA ImGui)
+foreach(shader IN ITEMS BasePass DeferredLighting DepthGenerateMasked FXAA ImGui)
+    set(shader_dependencies)
+    if(shader STREQUAL "DeferredLighting")
+        list(APPEND shader_dependencies
+            "${BISTRO_SHADER_DIR}/Lighting.hlsl"
+            "${BISTRO_SHADER_DIR}/StandardBRDF.hlsl"
+            "${BISTRO_SHADER_DIR}/FullscreenTriangle.hlsl")
+    endif()
     foreach(format IN LISTS BISTRO_SHADER_FORMATS)
         set(output "${BISTRO_ROOT}/data_asset/Shader/${shader}.${format}.gnxasset")
         add_custom_command(OUTPUT "${output}"
@@ -23,6 +30,7 @@ foreach(shader IN ITEMS BasePass DepthGenerateMasked FXAA ImGui)
                 "${BISTRO_SHADER_DIR}/GNXEngineCommon.hlsl"
                 "${BISTRO_SHADER_DIR}/GBufferCommon.hlsl"
                 "${BISTRO_SHADER_DIR}/ToneMapping.hlsl"
+                ${shader_dependencies}
             VERBATIM)
         list(APPEND BISTRO_SHADER_OUTPUTS "${output}")
     endforeach()

@@ -281,7 +281,7 @@ float3 ComputeLighting(GBufferData gBufferData, float3 lightDir, float3 lightCol
 //   dielectric_ibl = mix(diffuse, specular, F_dielectric_ibl)
 //   metal_ibl      = F_metal(baseColor) * specular
 //   color = mix(dielectric_ibl, metal_ibl, metallic)
-float3 ComputeIBL(GBufferData gBufferData)
+float3 ComputeIBL(GBufferData gBufferData, float screenSpaceAO)
 {
     float3 N = normalize(gBufferData.normal);
     float3 V = normalize(_WorldSpaceCameraPos - gBufferData.position);
@@ -321,7 +321,7 @@ float3 ComputeIBL(GBufferData gBufferData)
     float3 Fmetal = kSMetal * brdf.x + brdf.y;             // FssEss(金属)
 
     // 漫反射 IBL（只对电介质贡献；金属无漫反射）
-    float3 diffuseIBL = irradiance * gBufferData.albedo;
+    float3 diffuseIBL = irradiance * gBufferData.albedo * screenSpaceAO;
     // 镜面 IBL
     float3 specularIBL = prefiltered;
 
@@ -408,7 +408,8 @@ float4 PS(VertexOut pin) : SV_Target0
     Lo *= shadowFactor;
     
     // IBL 环境光（漫反射辐照度 + 预过滤镜面反射）
-    float3 ambient = ComputeIBL(gBufferData);
+    float screenSpaceAO = saturate(gSSAO.Sample(gSSAOSam, pin.texCoord).r);
+    float3 ambient = ComputeIBL(gBufferData, screenSpaceAO);
     
     // 最终颜色 = 直接光 + IBL环境光 + 自发光（来自RT0）
     float3 finalColor = Lo + ambient + emissive;
