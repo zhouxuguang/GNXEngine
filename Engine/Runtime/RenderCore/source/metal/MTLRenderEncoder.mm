@@ -44,6 +44,16 @@ void MTLRenderEncoder::EndEncode()
  */
 void MTLRenderEncoder::SetGraphicsPipeline(GraphicsPipelinePtr graphicsPipeline)
 {
+    if (graphicsPipeline && graphicsPipeline.get() == mMtlGraphicsPipeline.get())
+    {
+        if (mFillModeOverridden)
+        {
+            SetFillMode(mMtlGraphicsPipeline->GetDesc().fillMode);
+            mFillModeOverridden = false;
+        }
+        return;
+    }
+
     MTLGraphicsPipelinePtr mtlGraphicsPipeline = std::dynamic_pointer_cast<MTLGraphicsPipeline>(graphicsPipeline);
     if (nullptr == mtlGraphicsPipeline)
     {
@@ -74,8 +84,8 @@ void MTLRenderEncoder::SetGraphicsPipeline(GraphicsPipelinePtr graphicsPipeline)
     
     // 设置填充模式（从 pipeline descriptor 中读取）
     FillMode fillMode = mtlGraphicsPipeline->GetDesc().fillMode;
-    MTLTriangleFillMode mtlFillMode = (fillMode == FillModeWireframe) ? MTLTriangleFillModeLines : MTLTriangleFillModeFill;
-    [mRenderEncoder setTriangleFillMode:mtlFillMode];
+    SetFillMode(fillMode);
+    mFillModeOverridden = false;
     
     // 设置剔除模式（从 pipeline descriptor 中读取）
     CullMode cullMode = mtlGraphicsPipeline->GetDesc().cullMode;
@@ -101,6 +111,7 @@ void MTLRenderEncoder::SetFillMode(FillMode fillMode)
 {
     MTLTriangleFillMode mtlFillMode = (fillMode == FillModeWireframe) ? MTLTriangleFillModeLines : MTLTriangleFillModeFill;
     [mRenderEncoder setTriangleFillMode:mtlFillMode];
+    mFillModeOverridden = true;
 }
 
 /**

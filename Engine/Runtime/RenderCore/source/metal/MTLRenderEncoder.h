@@ -179,6 +179,7 @@ private:
     
     FrameBufferFormat mFrameBufferFormat;
     MTLGraphicsPipelinePtr mMtlGraphicsPipeline = nil;
+    bool mFillModeOverridden = false;
 
     // Metal Fence 回调：EndEncode 时由 CommandBuffer 设置，用于冲刷 fence 更新
     mutable std::function<void(id<MTLRenderCommandEncoder>)> mFenceCallback = nullptr;
