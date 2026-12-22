@@ -6,6 +6,7 @@
 //
 
 #include "DepthRenderer.h"
+#include "SceneCullingPass.h"
 #include "SceneNode.h"
 #include <cmath>
 #include <algorithm>
@@ -134,6 +135,7 @@ FrameGraphResource DepthRenderer::Render(
         DepthMeshData meshes;
         DepthUniformData uniforms;
         mathutil::Frustumf frustum;
+        const SceneCullingPass* cullPass = nullptr;
     };
 
     // 添加深度渲染 Pass
@@ -155,6 +157,7 @@ FrameGraphResource DepthRenderer::Render(
             data.meshes = std::move(params.meshes);
             data.uniforms = std::move(params.uniforms);
             data.frustum = params.frustum;
+            data.cullPass = params.cullPass;
         },
         [this, commandBuffer, width = params.width, height = params.height](
             const DepthPassData& data, FrameGraphPassResources& resources, void* context)
@@ -177,7 +180,26 @@ FrameGraphResource DepthRenderer::Render(
             RenderEncoderPtr renderEncoder = commandBuffer->CreateRenderEncoder(renderPass);
 
             // 渲染静态网格，每个mesh使用自己的objectUBO
-            if (!data.meshes.staticMeshes.empty())
+            RCBufferPtr indirectBuffer = data.cullPass ? data.cullPass->GetIndirectBuffer() : nullptr;
+            if (indirectBuffer)
+            {
+                // GPU 剔除路径：逐 submesh 间接绘制（instanceCount 由 GPU 决定）
+                for (const auto& cmd : data.cullPass->GetDrawCommands())
+                {
+                    if (!cmd.mesh || !cmd.objectUBO)
+                        continue;
+
+                    RenderInfo renderInfo;
+                    renderInfo.renderEncoder = renderEncoder;
+                    renderInfo.cameraUBO = data.uniforms.cameraUBO;
+                    renderInfo.objectUBO = cmd.objectUBO;
+
+                    MeshDrawUtil::DrawMeshDepthOnlyIndirect(*cmd.mesh, cmd.subMeshIndex, renderInfo,
+                        cmd.material, mDepthOnlyPipeline, mMaskedDepthPipeline,
+                        indirectBuffer, cmd.indirectByteOffset);
+                }
+            }
+            else if (!data.meshes.staticMeshes.empty())
             {
                 for (const auto& meshItem : data.meshes.staticMeshes)
                 {

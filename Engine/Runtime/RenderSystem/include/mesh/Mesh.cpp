@@ -7,6 +7,8 @@
 
 #include "Mesh.h"
 #include "Runtime/BaseLib/include/LogService.h"
+#include <algorithm>
+#include <limits>
 
 NS_RENDERSYSTEM_BEGIN
 
@@ -106,6 +108,8 @@ void Mesh::SetUpBuffer()
     SamplerDesc samplerDescriptor;
     samplerDescriptor.filterMip = MIN_LINEAR_MIPMAP_LINEAR;
     mTextureSampler = GetRenderDevice()->CreateSamplerWithDescriptor(samplerDescriptor);
+
+    ComputeSubMeshBounds();
 }
 
 void Mesh::UpdateIndices(const uint32_t* data, size_t count)
@@ -123,6 +127,82 @@ void Mesh::UpdateIndices(const uint32_t* data, size_t count)
     mIndexBuffer = GetRenderDevice()->CreateIndexBuffer(
         mIndices.data(),
         (uint32_t)mIndices.size() * sizeof(uint32_t));
+
+    ComputeSubMeshBounds();
+}
+
+void Mesh::ComputeSubMeshBounds()
+{
+    mSubMeshBoundsMin.clear();
+    mSubMeshBoundsMax.clear();
+    mSubMeshBoundsMin.reserve(mSubMeshInfos.size());
+    mSubMeshBoundsMax.reserve(mSubMeshInfos.size());
+
+    const float kInf = std::numeric_limits<float>::max();
+
+    if (!HasChannel(kShaderChannelPosition))
+    {
+        // 无位置数据：无法计算包围盒，使用极大包围盒保证永不被剔除。
+        for (size_t i = 0; i < mSubMeshInfos.size(); ++i)
+        {
+            mSubMeshBoundsMin.emplace_back(-kInf, -kInf, -kInf);
+            mSubMeshBoundsMax.emplace_back(kInf, kInf, kInf);
+        }
+        return;
+    }
+
+    const StrideIterator<Vector3f> positions = GetPositionBegin();
+    const uint32_t vertexCount = GetVertexCount();
+    const uint32_t indexCount = (uint32_t)mIndices.size();
+
+    for (const SubMeshInfo& sub : mSubMeshInfos)
+    {
+        Vector3f mn(kInf, kInf, kInf);
+        Vector3f mx(-kInf, -kInf, -kInf);
+
+        if (indexCount > 0 && sub.indexCount > 0)
+        {
+            const uint32_t start = std::min<uint32_t>(sub.firstIndex, indexCount);
+            const uint32_t end = std::min<uint32_t>(sub.firstIndex + sub.indexCount, indexCount);
+            for (uint32_t i = start; i < end; ++i)
+            {
+                const int32_t vid = (int32_t)mIndices[i] + sub.baseVertex;
+                if (vid < 0 || vid >= (int32_t)vertexCount)
+                    continue;
+                const Vector3f& p = positions[(size_t)vid];
+                mn.x = std::min(mn.x, p.x);
+                mn.y = std::min(mn.y, p.y);
+                mn.z = std::min(mn.z, p.z);
+                mx.x = std::max(mx.x, p.x);
+                mx.y = std::max(mx.y, p.y);
+                mx.z = std::max(mx.z, p.z);
+            }
+        }
+
+        // 无效/空 submesh：使用极大包围盒，保证不会被剔除（避免误剔除）。
+        if (mn.x > mx.x)
+        {
+            mn = Vector3f(-kInf, -kInf, -kInf);
+            mx = Vector3f(kInf, kInf, kInf);
+        }
+
+        mSubMeshBoundsMin.push_back(mn);
+        mSubMeshBoundsMax.push_back(mx);
+    }
+}
+
+bool Mesh::GetSubMeshBounds(int index, mathutil::Vector3f& outMin, mathutil::Vector3f& outMax) const
+{
+    if (index < 0 || index >= (int)mSubMeshBoundsMin.size() || index >= (int)mSubMeshBoundsMax.size())
+    {
+        const float kInf = std::numeric_limits<float>::max();
+        outMin = Vector3f(-kInf, -kInf, -kInf);
+        outMax = Vector3f(kInf, kInf, kInf);
+        return false;
+    }
+    outMin = mSubMeshBoundsMin[index];
+    outMax = mSubMeshBoundsMax[index];
+    return true;
 }
 
 NS_RENDERSYSTEM_END

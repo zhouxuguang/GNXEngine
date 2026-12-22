@@ -53,6 +53,13 @@ DeferredSceneRenderer::DeferredSceneRenderer()
     
     mFeedbackRender = std::make_unique<FeedbackRenderer>(GetRenderDevice());
     mFeedbackRender->Initialize();
+
+    mSceneCullingPass = std::make_shared<SceneCullingPass>();
+    mSceneCullingPass->Initialize();
+
+    // 环境变量开关：GNX_GPU_CULL=0 关闭 GPU 剔除（回退原路径，便于 A/B 对比）
+    const char* gpuCull = std::getenv("GNX_GPU_CULL");
+    mEnableGPUCulling = !gpuCull || gpuCull[0] != '0';
 }
 
 DeferredSceneRenderer::~DeferredSceneRenderer()
@@ -186,6 +193,12 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     {
         mathutil::Matrix4x4f vp = camera->GetProjectionMatrix() * camera->GetViewMatrix();
         frustum.InitFrustum(vp, true);  // ndcZeroToOne = true
+
+        // 静态网格 GPU 视锥体剔除：在 PreDepth 之前执行，结果供 PreDepth 与 BasePass 复用
+        if (mEnableGPUCulling && mSceneCullingPass && mSceneCullingPass->IsInitialized())
+        {
+            mSceneCullingPass->UpdateAndCull(commandBuffer, meshItems, vp);
+        }
     }
 
     // 收集蒙皮网格的骨骼矩阵UBO
@@ -526,6 +539,7 @@ FrameGraphResource DeferredSceneRenderer::RenderPreDepthPass(
     params.uniforms.cameraUBO = cameraUBO;
     params.uniforms.skinnedMatrixUBO = skinnedMatrixUBO;
     params.frustum = frustum;
+    params.cullPass = mEnableGPUCulling ? mSceneCullingPass.get() : nullptr;
 
     // 使用FrameGraph渲染深度图
     depthResource = mDepthRender->Render("DepthPass", frameGraph, commandBuffer, std::move(params));
@@ -561,6 +575,7 @@ GBufferData DeferredSceneRenderer::RenderBasePass(
     params.uniforms.skinnedMatrixUBO = skinnedMatrixUBO;
     params.preDepthTexture = preDepthTexture;  // 传递 PreDepth 深度图
     params.frustum = frustum;
+    params.cullPass = mEnableGPUCulling ? mSceneCullingPass.get() : nullptr;
 
     // 传入虚拟纹理资源（供 VirtualTexturePBR 材质使用）
     SceneManager* sm = SceneManager::GetInstance();
@@ -1032,6 +1047,7 @@ void DeferredSceneRenderer::CollectMeshesRecursive(
             item.objectUBO = node->GetOrCreateModelUBO(renderDevice);
             item.materials = meshRenderer->GetMaterials();
             item.castShadow = meshRenderer->GetCastShadow();
+            item.worldMatrix = node->GetWorldTransform();
             meshItems.push_back(std::move(item));
         }
     }

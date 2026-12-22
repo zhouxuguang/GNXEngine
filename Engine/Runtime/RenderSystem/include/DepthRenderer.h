@@ -35,6 +35,7 @@ NS_RENDERSYSTEM_BEGIN
 
 // 前置声明
 class FrameGraph;
+class SceneCullingPass;
 
 //=============================================================================
 // 深度渲染参数结构
@@ -50,6 +51,7 @@ struct DepthMeshItem
     UniformBufferPtr objectUBO; // 该网格的model矩阵UBO
     std::vector<MaterialPtr> materials;  // 每个submesh对应的材质
     bool castShadow = true;     // 是否投射阴影（阴影 pass 只绘制 castShadow=true 的网格）
+    mathutil::Matrix4x4f worldMatrix = mathutil::Matrix4x4f(); // 节点世界变换（GPU 剔除计算世界 AABB 用）
 };
 
 /**
@@ -138,6 +140,9 @@ struct DepthRenderParams
 
     /** 视锥体 (用于地形逐patch剔除) */
     mathutil::Frustumf frustum;
+
+    /** GPU 剔除 pass（非空时静态网格走 indirect 绘制，instanceCount 由 GPU 决定） */
+    const SceneCullingPass* cullPass = nullptr;
     
     /**
      * 便捷构造函数（仅静态网格）

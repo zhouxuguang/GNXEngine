@@ -464,4 +464,123 @@ void MeshDrawUtil::DrawMeshBasePass(const Mesh& mesh, const RenderInfo& renderIn
 	}
 }
 
+//=============================================================================
+// GPU 剔除后的间接绘制（单 submesh）
+//=============================================================================
+
+void MeshDrawUtil::DrawMeshDepthOnlyIndirect(const Mesh& mesh, int subMeshIndex, const RenderInfo& renderInfo,
+                                             MaterialPtr material, GraphicsPipelinePtr depthPSO,
+                                             GraphicsPipelinePtr maskedDepthPSO,
+                                             RCBufferPtr indirectBuffer, uint32_t indirectByteOffset)
+{
+    RenderEncoderPtr renderEncoder = renderInfo.renderEncoder;
+    assert(renderEncoder);
+    assert(depthPSO);
+    if (!indirectBuffer)
+        return;
+
+    if (subMeshIndex < 0 || subMeshIndex >= mesh.GetSubMeshCount())
+        return;
+    if (!mesh.HasChannel(kShaderChannelPosition))
+        return;
+
+    const ChannelInfo* channels = mesh.GetVertexData().GetChannels();
+    RCBufferPtr vertexBuffer = mesh.GetVertexBuffer();
+    RCBufferPtr indexBuffer = mesh.GetIndexBuffer();
+
+    // alphaMask 判定（与 DrawMeshDepthOnly 保持一致）
+    const TextureSlot* mask = nullptr;
+    if (maskedDepthPSO && mesh.HasChannel(kShaderChannelTexCoord0) && material)
+    {
+        float alphaMask = 0.0f;
+        if (material->GetValue("alphaMask", alphaMask) && alphaMask > 0.0f)
+            mask = material->GetTextureSlot("diffuseTexture");
+    }
+
+    renderEncoder->SetGraphicsPipeline(mask ? maskedDepthPSO : depthPSO);
+    if (mask)
+    {
+        renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelTexCoord0].offset, 1);
+        renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", mask->texture,
+                                                    GetOrCreateSampler(mask->samplerDesc));
+    }
+
+    renderEncoder->SetVertexUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
+    renderEncoder->SetVertexUniformBuffer("cbPerObject", renderInfo.objectUBO);
+    renderEncoder->SetFragmentUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
+
+    renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelPosition].offset, 0);
+
+    const SubMeshInfo& subInfo = mesh.GetSubMeshInfo(subMeshIndex);
+    renderEncoder->DrawIndexedPrimitivesIndirect(subInfo.topology, indexBuffer, 0,
+        indirectBuffer, indirectByteOffset, 1, sizeof(DrawIndexedIndirectCommand), IndexType_UInt);
+}
+
+void MeshDrawUtil::DrawMeshBasePassIndirect(const Mesh& mesh, int subMeshIndex, const RenderInfo& renderInfo,
+                                            MaterialPtr material, GraphicsPipelinePtr basePassPSO,
+                                            RCBufferPtr indirectBuffer, uint32_t indirectByteOffset)
+{
+    RenderEncoderPtr renderEncoder = renderInfo.renderEncoder;
+    assert(renderEncoder);
+    assert(basePassPSO);
+    if (!indirectBuffer)
+        return;
+
+    if (subMeshIndex < 0 || subMeshIndex >= mesh.GetSubMeshCount())
+        return;
+    if (!mesh.HasChannel(kShaderChannelPosition))
+        return;
+
+    const ChannelInfo* channels = mesh.GetVertexData().GetChannels();
+    RCBufferPtr vertexBuffer = mesh.GetVertexBuffer();
+    RCBufferPtr indexBuffer = mesh.GetIndexBuffer();
+
+    renderEncoder->SetGraphicsPipeline(basePassPSO);
+
+    renderEncoder->SetVertexUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
+    renderEncoder->SetVertexUniformBuffer("cbPerObject", renderInfo.objectUBO);
+    renderEncoder->SetFragmentUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
+
+    renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelPosition].offset, 0);
+    renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelNormal].offset, 1);
+    renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelTangent].offset, 2);
+    renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelTexCoord0].offset, 3);
+
+    if (material)
+    {
+        TextureSamplerPtr textureSampler = mesh.GetSampler();
+
+        if (material->GetMaterialType() == Material::MaterialType::VirtualTexturePBR &&
+            renderInfo.pageTableTexture && renderInfo.atlasTexture)
+        {
+            TextureSamplerPtr ptSampler = renderInfo.pageTableSampler ? renderInfo.pageTableSampler : textureSampler;
+            renderEncoder->SetFragmentTextureAndSampler("pageTable", renderInfo.pageTableTexture, ptSampler);
+            renderEncoder->SetFragmentTextureAndSampler("atlas", renderInfo.atlasTexture, textureSampler);
+
+            if (renderInfo.vtInfoUBO)
+            {
+                renderEncoder->SetFragmentUniformBuffer("cbVTInfo", renderInfo.vtInfoUBO);
+            }
+
+            renderEncoder->SetFragmentTextureAndSampler("gNormalMap", material->GetTexture("normalTexture"), textureSampler);
+            renderEncoder->SetFragmentTextureAndSampler("gMetalRoughMap", material->GetTexture("roughnessTexture"), textureSampler);
+            renderEncoder->SetFragmentTextureAndSampler("gEmissiveMap", material->GetTexture("emissiveTexture"), textureSampler);
+            renderEncoder->SetFragmentTextureAndSampler("gAmbientMap", material->GetTexture("ambientTexture"), textureSampler);
+        }
+        else
+        {
+            auto textureSlot = material->GetTextureSlot("diffuseTexture");
+            renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", textureSlot->texture, GetOrCreateSampler(textureSlot->samplerDesc));
+            renderEncoder->SetFragmentTextureAndSampler("gNormalMap", material->GetTexture("normalTexture"), textureSampler);
+            renderEncoder->SetFragmentTextureAndSampler("gMetalRoughMap", material->GetTexture("roughnessTexture"), textureSampler);
+            renderEncoder->SetFragmentTextureAndSampler("gEmissiveMap", material->GetTexture("emissiveTexture"), textureSampler);
+            renderEncoder->SetFragmentTextureAndSampler("gAmbientMap", material->GetTexture("ambientTexture"), textureSampler);
+        }
+    }
+
+    const SubMeshInfo& subInfo = mesh.GetSubMeshInfo(subMeshIndex);
+    renderEncoder->DrawIndexedPrimitivesIndirect(subInfo.topology, indexBuffer, 0,
+        indirectBuffer, indirectByteOffset, 1, sizeof(DrawIndexedIndirectCommand), IndexType_UInt);
+}
+
 NS_RENDERSYSTEM_END

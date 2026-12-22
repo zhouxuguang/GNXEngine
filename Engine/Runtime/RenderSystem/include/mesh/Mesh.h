@@ -150,12 +150,29 @@ public:
     {
         return mTextureSampler;
     }
-    
+
+    /**
+     * 获取指定 submesh 的局部空间 AABB（用于 GPU 视锥体剔除）。
+     * 若未计算或 submesh 无有效几何，返回 false 且 outMin/outMax 置为
+     * 一个极大的包围盒（保证不会被剔除，避免误剔除）。
+     */
+    bool GetSubMeshBounds(int index, mathutil::Vector3f& outMin, mathutil::Vector3f& outMax) const;
+
 private:
+    /**
+     * 从索引与顶点位置计算每个 submesh 的局部空间 AABB。
+     * 在 SetUpBuffer() / UpdateIndices() 后调用。
+     */
+    void ComputeSubMeshBounds();
+
     VertexData mVertexData;
     std::vector<uint32_t> mIndices;   //绘制的索引
     
     std::vector<SubMeshInfo> mSubMeshInfos; 
+
+    // 每个 submesh 的局部空间 AABB（用于 GPU 视锥体剔除）
+    std::vector<mathutil::Vector3f> mSubMeshBoundsMin;
+    std::vector<mathutil::Vector3f> mSubMeshBoundsMax;
     
     RCBufferPtr mVertexBuffer = nullptr;
     RCBufferPtr mIndexBuffer = nullptr;

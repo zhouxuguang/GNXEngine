@@ -23,6 +23,7 @@
 #include "terrain/TerrainComponent.h"
 #include "VirtualTexture/FeedbackRenderer.h"
 #include "Atmosphere/AtmosphereComponent.h"
+#include "SceneCullingPass.h"
 #include <vector>
 
 NS_RENDERSYSTEM_BEGIN
@@ -218,6 +219,8 @@ private:
 private:
     GBufferRendererPtr mGBufferRenderer;
     DepthRendererUniPtr mDepthRender = nullptr;
+    SceneCullingPassPtr mSceneCullingPass = nullptr;   // 静态网格 GPU 视锥体剔除
+    bool mEnableGPUCulling = true;                     // 环境变量 GNX_GPU_CULL=0 可关闭（回退原路径）
     DeferredLightingPassPtr mDeferredLightingPass = nullptr;
     HiZPassPtr mHiZPass = nullptr;
     SSAOPassPtr mSSAOPass = nullptr;

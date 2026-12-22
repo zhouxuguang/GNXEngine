@@ -23,6 +23,7 @@ NS_RENDERSYSTEM_BEGIN
 class Material;
 class SceneRenderer;
 class FrameGraph;
+class SceneCullingPass;
 
 struct GBufferData
 {
@@ -62,6 +63,9 @@ struct GBufferRenderParams
 
     /** 视锥体 (用于地形逐patch剔除) */
     mathutil::Frustumf frustum;
+
+    /** GPU 剔除 pass（非空时静态网格走 indirect 绘制，instanceCount 由 GPU 决定） */
+    const SceneCullingPass* cullPass = nullptr;
 
     // 虚拟纹理资源（VirtualTexturePBR 材质时需要绑定）
     RCTexturePtr pageTableTexture = nullptr;

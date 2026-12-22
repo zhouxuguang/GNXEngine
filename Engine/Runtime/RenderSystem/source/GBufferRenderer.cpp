@@ -9,6 +9,7 @@
 #include "Material.h"
 #include "SceneRenderer.h"
 #include "SceneNode.h"
+#include "SceneCullingPass.h"
 #include "FrameGraph/FrameGraph.h"
 #include "FrameGraph/FrameGraphTexture.h"
 #include "ShaderAssetLoader.h"
@@ -100,6 +101,7 @@ GBufferData GBufferRenderer::AddToFrameGraph(
         RCTexturePtr atlasTexture;
         UniformBufferPtr vtInfoUBO;
         TextureSamplerPtr pageTableSampler;
+        const SceneCullingPass* cullPass = nullptr;
     };
 
     auto& passData = frameGraph.AddPass<GBufferPassData>(
@@ -163,6 +165,7 @@ GBufferData GBufferRenderer::AddToFrameGraph(
             data.atlasTexture = params.atlasTexture;
             data.vtInfoUBO = params.vtInfoUBO;
             data.pageTableSampler = params.pageTableSampler;
+            data.cullPass = params.cullPass;
             
         },
         [this, commandBuffer](const GBufferPassData& data, FrameGraphPassResources& resources, void* context)
@@ -236,7 +239,33 @@ GBufferData GBufferRenderer::AddToFrameGraph(
             RenderEncoderPtr renderEncoder = commandBuffer->CreateRenderEncoder(renderPass);
 
             // 渲染静态网格
-            if (!data.meshes.staticMeshes.empty() && mGBufferPipeline)
+            RCBufferPtr indirectBuffer = data.cullPass ? data.cullPass->GetIndirectBuffer() : nullptr;
+            if (indirectBuffer)
+            {
+                // GPU 剔除路径：逐 submesh 间接绘制（instanceCount 由 GPU 决定）
+                for (const auto& cmd : data.cullPass->GetDrawCommands())
+                {
+                    if (!cmd.mesh || !cmd.objectUBO)
+                        continue;
+
+                    GraphicsPipelinePtr pso = cmd.useVT ? mGBufferVTPipeline : mGBufferPipeline;
+                    if (!pso)
+                        continue;
+
+                    RenderInfo renderInfo;
+                    renderInfo.renderEncoder = renderEncoder;
+                    renderInfo.cameraUBO = data.uniforms.cameraUBO;
+                    renderInfo.objectUBO = cmd.objectUBO;
+                    renderInfo.pageTableTexture = data.pageTableTexture;
+                    renderInfo.atlasTexture = data.atlasTexture;
+                    renderInfo.vtInfoUBO = data.vtInfoUBO;
+                    renderInfo.pageTableSampler = data.pageTableSampler;
+
+                    MeshDrawUtil::DrawMeshBasePassIndirect(*cmd.mesh, cmd.subMeshIndex, renderInfo,
+                        cmd.material, pso, indirectBuffer, cmd.indirectByteOffset);
+                }
+            }
+            else if (!data.meshes.staticMeshes.empty() && mGBufferPipeline)
             {
                 for (const auto& meshItem : data.meshes.staticMeshes)
                 {

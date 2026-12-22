@@ -59,6 +59,24 @@ public:
                                   GraphicsPipelinePtr maskedDepthPSO = nullptr);
 
     static void DrawMeshBasePass(const Mesh& mesh, const RenderInfo& renderInfo, GraphicsPipelinePtr basePassPSO);
+
+    /**
+     * 深度渲染（单个 submesh，GPU 剔除后的间接绘制）。
+     * indirectBuffer 中的命令已由 GPU 写入 instanceCount（0=剔除，1=可见）。
+     * @param material 该 submesh 的材质（仅用于 alphaMask 判定，可为 null）
+     */
+    static void DrawMeshDepthOnlyIndirect(const Mesh& mesh, int subMeshIndex, const RenderInfo& renderInfo,
+                                          MaterialPtr material, GraphicsPipelinePtr depthPSO,
+                                          GraphicsPipelinePtr maskedDepthPSO,
+                                          RCBufferPtr indirectBuffer, uint32_t indirectByteOffset);
+
+    /**
+     * G-Buffer BasePass（单个 submesh，GPU 剔除后的间接绘制）。
+     * @param material 该 submesh 的材质（绑定贴图用，可为 null）
+     */
+    static void DrawMeshBasePassIndirect(const Mesh& mesh, int subMeshIndex, const RenderInfo& renderInfo,
+                                         MaterialPtr material, GraphicsPipelinePtr basePassPSO,
+                                         RCBufferPtr indirectBuffer, uint32_t indirectByteOffset);
     
     /**
      * 蒙皮网格完整渲染
