@@ -105,7 +105,7 @@ public:
         const std::string& passName,
         FrameGraph& frameGraph,
         CommandBufferPtr commandBuffer,
-        const GBufferRenderParams& params);
+        GBufferRenderParams params);
     
     // 获取FrameGraph资源ID（用于调试或FrameGraph集成）
     struct FrameGraphResourceIds

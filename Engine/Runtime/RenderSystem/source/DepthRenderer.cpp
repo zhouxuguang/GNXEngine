@@ -97,7 +97,7 @@ FrameGraphResource DepthRenderer::Render(
     const std::string& passName,
     FrameGraph& frameGraph,
     CommandBufferPtr commandBuffer,
-    const DepthRenderParams& params,
+    DepthRenderParams params,
     const std::string& textureName)
 {
     if (!mMaskedDepthPipeline)
@@ -139,7 +139,7 @@ FrameGraphResource DepthRenderer::Render(
     // 添加深度渲染 Pass
     auto& passData = frameGraph.AddPass<DepthPassData>(
         passName,
-        [=](FrameGraph::Builder& builder, DepthPassData& data)
+        [&](FrameGraph::Builder& builder, DepthPassData& data)
         {
             // 创建深度纹理
             FrameGraphTexture::Desc depthDesc;
@@ -151,19 +151,20 @@ FrameGraphResource DepthRenderer::Render(
             data.depthTexture = builder.Create<FrameGraphTexture>(depthDesc.name, depthDesc);
             builder.Write(data.depthTexture, (uint32_t)RenderCore::ResourceAccessType::DepthStencilAttachment);
 
-            // 保存引用
+            // 将本帧的绘制数据转移到 pass，执行时只读取 pass 自有数据。
             data.meshes = std::move(params.meshes);
             data.uniforms = std::move(params.uniforms);
             data.frustum = params.frustum;
         },
-        [=](const DepthPassData& data, FrameGraphPassResources& resources, void* context)
+        [this, commandBuffer, width = params.width, height = params.height](
+            const DepthPassData& data, FrameGraphPassResources& resources, void* context)
         {
             ZoneScopedN("DepthPrePass");
             RenderSystem::FrameGraphTexture &depthTexture = resources.Get<RenderSystem::FrameGraphTexture>(data.depthTexture);
             
             RenderPass renderPass;
             
-            renderPass.renderRegion = Rect2D(0, 0, (int)params.width, (int)params.height);
+            renderPass.renderRegion = Rect2D(0, 0, (int)width, (int)height);
             
             renderPass.depthAttachment = std::make_shared<RenderPassDepthAttachment>();
             renderPass.depthAttachment->texture = depthTexture.texture;

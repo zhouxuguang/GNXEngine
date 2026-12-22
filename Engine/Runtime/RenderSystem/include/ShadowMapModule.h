@@ -100,7 +100,7 @@ public:
         const std::string& passName,
         FrameGraph& frameGraph,
         CommandBufferPtr commandBuffer,
-        const ShadowMapRenderParams& params);
+        ShadowMapRenderParams params);
 
 private:
     RenderDevice* mDevice;

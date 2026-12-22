@@ -68,7 +68,7 @@ GBufferData GBufferRenderer::AddToFrameGraph(
     const std::string& passName,
     FrameGraph& frameGraph,
     CommandBufferPtr commandBuffer,
-    const GBufferRenderParams& params)
+    GBufferRenderParams params)
 {
     if (!params.meshes.deferredGeometry.empty() && !mDeferredGeometryPipeline)
     {
@@ -104,7 +104,7 @@ GBufferData GBufferRenderer::AddToFrameGraph(
 
     auto& passData = frameGraph.AddPass<GBufferPassData>(
         passName,
-        [=](FrameGraph::Builder& builder, GBufferPassData& data)
+        [&](FrameGraph::Builder& builder, GBufferPassData& data)
         {
             // 创建 SceneColor 纹理 (HDR)
             FrameGraphTexture::Desc sceneColorDesc;
@@ -165,7 +165,7 @@ GBufferData GBufferRenderer::AddToFrameGraph(
             data.pageTableSampler = params.pageTableSampler;
             
         },
-        [=](const GBufferPassData& data, FrameGraphPassResources& resources, void* context)
+        [this, commandBuffer](const GBufferPassData& data, FrameGraphPassResources& resources, void* context)
         {
             ZoneScopedN("GBufferPass");
             // 获取纹理资源

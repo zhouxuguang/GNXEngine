@@ -13,6 +13,7 @@
 #include "../Component.h"
 #include "Mesh.h"
 #include "../skinnedMesh/SkinnedMesh.h"
+#include <span>
 
 NS_RENDERSYSTEM_BEGIN
 
@@ -23,7 +24,7 @@ struct RenderInfo
     UniformBufferPtr objectUBO;   //物体信息
     UniformBufferPtr lightUBO;    //灯光信息
     RenderEncoderPtr renderEncoder;           //当前的渲染pass
-    std::vector<MaterialPtr> materials;                 //当前的材质
+    std::span<const MaterialPtr> materials;            //材质由调用方持有，绘制时借用
     UniformBufferPtr skinnedMatrixUBO;   //GPU蒙皮矩阵
 
     // 虚拟纹理（VT 材质时绑定）

@@ -528,7 +528,7 @@ FrameGraphResource DeferredSceneRenderer::RenderPreDepthPass(
     params.frustum = frustum;
 
     // 使用FrameGraph渲染深度图
-    depthResource = mDepthRender->Render("DepthPass", frameGraph, commandBuffer, params);
+    depthResource = mDepthRender->Render("DepthPass", frameGraph, commandBuffer, std::move(params));
 
     return depthResource;
 }
@@ -583,7 +583,7 @@ GBufferData DeferredSceneRenderer::RenderBasePass(
     }
 
     // 调用 GBufferRenderer::AddToFrameGraph
-    return mGBufferRenderer->AddToFrameGraph("BasePass", frameGraph, commandBuffer, params);
+    return mGBufferRenderer->AddToFrameGraph("BasePass", frameGraph, commandBuffer, std::move(params));
 }
 
 HiZOutput DeferredSceneRenderer::BuildHiZPass(
@@ -953,7 +953,7 @@ ShadowMapModuleOutput DeferredSceneRenderer::RenderShadowMapPass(
     }
 
     // 渲染阴影深度
-    output = mShadowMapModule->Render("ShadowMapPass", frameGraph, commandBuffer, params);
+    output = mShadowMapModule->Render("ShadowMapPass", frameGraph, commandBuffer, std::move(params));
 
     return output;
 }
@@ -1032,7 +1032,7 @@ void DeferredSceneRenderer::CollectMeshesRecursive(
             item.objectUBO = node->GetOrCreateModelUBO(renderDevice);
             item.materials = meshRenderer->GetMaterials();
             item.castShadow = meshRenderer->GetCastShadow();
-            meshItems.push_back(item);
+            meshItems.push_back(std::move(item));
         }
     }
 
@@ -1048,7 +1048,7 @@ void DeferredSceneRenderer::CollectMeshesRecursive(
             item.objectUBO = node->GetOrCreateModelUBO(renderDevice);
             item.materials = skinnedMeshRenderer->GetMaterials();
             item.castShadow = skinnedMeshRenderer->GetCastShadow();
-            skinnedMeshItems.push_back(item);
+            skinnedMeshItems.push_back(std::move(item));
         }
     }
 

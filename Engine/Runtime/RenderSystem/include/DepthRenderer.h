@@ -251,7 +251,7 @@ public:
         const std::string& passName,
         FrameGraph& frameGraph,
         CommandBufferPtr commandBuffer,
-        const DepthRenderParams& params,
+        DepthRenderParams params,
         const std::string& textureName = "DepthTexture");
 
     /**

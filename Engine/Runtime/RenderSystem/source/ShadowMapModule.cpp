@@ -47,7 +47,7 @@ ShadowMapModuleOutput ShadowMapModule::Render(
     const std::string& passName,
     FrameGraph& frameGraph,
     CommandBufferPtr commandBuffer,
-    const ShadowMapRenderParams& params)
+    ShadowMapRenderParams params)
 {
     ShadowMapModuleOutput output;
     output.valid = false;
@@ -171,13 +171,13 @@ ShadowMapModuleOutput ShadowMapModule::Render(
     DepthRenderParams depthParams;
     depthParams.width = params.width;
     depthParams.height = params.height;
-    depthParams.meshes.staticMeshes = params.staticMeshes;
-    depthParams.meshes.skinnedMeshes = params.skinnedMeshes;
+    depthParams.meshes.staticMeshes = std::move(params.staticMeshes);
+    depthParams.meshes.skinnedMeshes = std::move(params.skinnedMeshes);
     depthParams.uniforms.cameraUBO = mShadowCameraUBO;
     depthParams.uniforms.skinnedMatrixUBO = params.skinnedMatrixUBO;
 
     output.shadowMap = mDepthRenderer->Render(
-        passName, frameGraph, commandBuffer, depthParams, "ShadowMapTexture");
+        passName, frameGraph, commandBuffer, std::move(depthParams), "ShadowMapTexture");
 
     return output;
 }
