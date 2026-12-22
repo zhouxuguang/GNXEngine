@@ -1,5 +1,5 @@
 add_executable(bistro main.cpp BistroTextures.cpp BistroScene.cpp)
-target_link_libraries(bistro PRIVATE GNXEngine AssetManager assimp nlohmann_json)
+target_link_libraries(bistro PRIVATE GNXEngine AssetManager assimp nlohmann_json imgui_headers)
 set_property(TARGET bistro PROPERTY FOLDER "demo/bistro")
 
 get_filename_component(BISTRO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
@@ -12,7 +12,7 @@ elseif(APPLE)
     list(APPEND BISTRO_SHADER_FORMATS msl_macos)
 endif()
 
-foreach(shader IN ITEMS BasePass DepthGenerateMasked FXAA)
+foreach(shader IN ITEMS BasePass DepthGenerateMasked FXAA ImGui)
     foreach(format IN LISTS BISTRO_SHADER_FORMATS)
         set(output "${BISTRO_ROOT}/data_asset/Shader/${shader}.${format}.gnxasset")
         add_custom_command(OUTPUT "${output}"

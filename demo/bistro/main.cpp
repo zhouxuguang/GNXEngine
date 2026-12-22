@@ -24,6 +24,7 @@
 #include <iostream>
 #include <optional>
 #include <unordered_map>
+#include <imgui.h>
 
 namespace fs = std::filesystem;
 using namespace RenderSystem;
@@ -47,6 +48,17 @@ struct CameraFrame
 };
 
 constexpr double kCameraPlaybackSpeed = 0.2;
+
+const char* GetBackendName(RenderDeviceType type)
+{
+    switch (type)
+    {
+        case METAL:  return "Metal";
+        case VULKAN: return "Vulkan";
+        case DX12:   return "DirectX 12";
+    }
+    return "Unknown";
+}
 
 Vector3f ReadVector(const json& value)
 {
@@ -214,6 +226,7 @@ public:
         AddNodes(*scene->GetRootNode(), source.at("root"), meshes, nodeCount, triangleCount);
         LOG_INFO("Bistro loaded %zu FBX nodes, %zu engine mesh assets and %zu placed triangles",
                  nodeCount, meshes.size(), triangleCount);
+        SetImGuiEnabled(true);
         LOG_INFO("Bistro scene ready: %s", mModel.string().c_str());
         mReady = true;
     }
@@ -241,6 +254,25 @@ public:
                 LOG_INFO("Bistro camera animation finished");
         }
         scene->Update(static_cast<float>(delta));
+        if (GetImGui())
+        {
+            ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_Always);
+            ImGui::SetNextWindowBgAlpha(0.80f);
+            constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration |
+                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                ImGuiWindowFlags_NoInputs;
+            if (ImGui::Begin("Bistro performance", nullptr, flags))
+            {
+                const float fps = ImGui::GetIO().Framerate;
+                ImGui::Text("RHI  %s", GetBackendName(GetRenderDevice()->GetRenderDeviceType()));
+                if (fps > 0.0f)
+                    ImGui::Text("%.1f FPS  |  %.2f ms", fps, 1000.0f / fps);
+                else
+                    ImGui::TextUnformatted("FPS --  |  -- ms");
+            }
+            ImGui::End();
+            ImGui::Render();
+        }
         scene->Render(nullptr);
     }
 
