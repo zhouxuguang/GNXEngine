@@ -413,7 +413,9 @@ private:
             ImageTextureUtil::CreateMetalRoughTexture(), CreateSolidTexture(0x000000ff)};
         const std::array<const char*, 4> slots = {
             "diffuseTexture", "normalTexture", "roughnessTexture", "emissiveTexture"};
-        const SamplerDesc sampler(MAG_LINEAR, MIN_LINEAR, REPEAT, REPEAT);
+        SamplerDesc sampler(MAG_LINEAR, MIN_LINEAR, REPEAT, REPEAT);
+        // SamplerDesc 默认 maxLod=0 会把采样钳制在 mip 0，这里放开到完整 mip 链。
+        sampler.maxLod = 16;
         std::vector<MaterialPtr> materials;
         for (const auto& imported : source)
         {

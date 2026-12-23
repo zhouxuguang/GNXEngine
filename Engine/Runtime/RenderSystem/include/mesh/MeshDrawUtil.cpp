@@ -422,6 +422,14 @@ void MeshDrawUtil::DrawMeshBasePass(const Mesh& mesh, const RenderInfo& renderIn
 			if (material)
 			{
 				TextureSamplerPtr textureSampler = mesh.GetSampler();
+				const auto bindMaterialSlot = [&](const char* shaderName, const char* slotName)
+				{
+					if (const TextureSlot* slot = material->GetTextureSlot(slotName))
+						renderEncoder->SetFragmentTextureAndSampler(shaderName, slot->texture,
+							GetOrCreateSampler(slot->samplerDesc));
+					else
+						renderEncoder->SetFragmentTextureAndSampler(shaderName, material->GetTexture(slotName), textureSampler);
+				};
 
 				if (material->GetMaterialType() == Material::MaterialType::VirtualTexturePBR &&
 					renderInfo.pageTableTexture && renderInfo.atlasTexture)
@@ -438,21 +446,21 @@ void MeshDrawUtil::DrawMeshBasePass(const Mesh& mesh, const RenderInfo& renderIn
 					}
 
 					// 其余纹理保持常规绑定
-					renderEncoder->SetFragmentTextureAndSampler("gNormalMap", material->GetTexture("normalTexture"), textureSampler);
-					renderEncoder->SetFragmentTextureAndSampler("gMetalRoughMap", material->GetTexture("roughnessTexture"), textureSampler);
-					renderEncoder->SetFragmentTextureAndSampler("gEmissiveMap", material->GetTexture("emissiveTexture"), textureSampler);
-					renderEncoder->SetFragmentTextureAndSampler("gAmbientMap", material->GetTexture("ambientTexture"), textureSampler);
+					bindMaterialSlot("gNormalMap", "normalTexture");
+					bindMaterialSlot("gMetalRoughMap", "roughnessTexture");
+					bindMaterialSlot("gEmissiveMap", "emissiveTexture");
+					bindMaterialSlot("gAmbientMap", "ambientTexture");
 				}
 				else
 				{
-					// 常规材质：照常绑定所有纹理
+					// 常规材质：所有通道都使用材质 TextureSlot 的采样器配置（含 mip LOD 范围与 wrap）
 					auto textureSlot = material->GetTextureSlot("diffuseTexture");
 
 					renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", textureSlot->texture, GetOrCreateSampler(textureSlot->samplerDesc));
-					renderEncoder->SetFragmentTextureAndSampler("gNormalMap", material->GetTexture("normalTexture"), textureSampler);
-					renderEncoder->SetFragmentTextureAndSampler("gMetalRoughMap", material->GetTexture("roughnessTexture"), textureSampler);
-					renderEncoder->SetFragmentTextureAndSampler("gEmissiveMap", material->GetTexture("emissiveTexture"), textureSampler);
-					renderEncoder->SetFragmentTextureAndSampler("gAmbientMap", material->GetTexture("ambientTexture"), textureSampler);
+					bindMaterialSlot("gNormalMap", "normalTexture");
+					bindMaterialSlot("gMetalRoughMap", "roughnessTexture");
+					bindMaterialSlot("gEmissiveMap", "emissiveTexture");
+					bindMaterialSlot("gAmbientMap", "ambientTexture");
 				}
 			}
 		}
@@ -549,6 +557,14 @@ void MeshDrawUtil::DrawMeshBasePassIndirect(const Mesh& mesh, int subMeshIndex, 
     if (material)
     {
         TextureSamplerPtr textureSampler = mesh.GetSampler();
+        const auto bindMaterialSlot = [&](const char* shaderName, const char* slotName)
+        {
+            if (const TextureSlot* slot = material->GetTextureSlot(slotName))
+                renderEncoder->SetFragmentTextureAndSampler(shaderName, slot->texture,
+                    GetOrCreateSampler(slot->samplerDesc));
+            else
+                renderEncoder->SetFragmentTextureAndSampler(shaderName, material->GetTexture(slotName), textureSampler);
+        };
 
         if (material->GetMaterialType() == Material::MaterialType::VirtualTexturePBR &&
             renderInfo.pageTableTexture && renderInfo.atlasTexture)
@@ -562,19 +578,19 @@ void MeshDrawUtil::DrawMeshBasePassIndirect(const Mesh& mesh, int subMeshIndex, 
                 renderEncoder->SetFragmentUniformBuffer("cbVTInfo", renderInfo.vtInfoUBO);
             }
 
-            renderEncoder->SetFragmentTextureAndSampler("gNormalMap", material->GetTexture("normalTexture"), textureSampler);
-            renderEncoder->SetFragmentTextureAndSampler("gMetalRoughMap", material->GetTexture("roughnessTexture"), textureSampler);
-            renderEncoder->SetFragmentTextureAndSampler("gEmissiveMap", material->GetTexture("emissiveTexture"), textureSampler);
-            renderEncoder->SetFragmentTextureAndSampler("gAmbientMap", material->GetTexture("ambientTexture"), textureSampler);
+            bindMaterialSlot("gNormalMap", "normalTexture");
+            bindMaterialSlot("gMetalRoughMap", "roughnessTexture");
+            bindMaterialSlot("gEmissiveMap", "emissiveTexture");
+            bindMaterialSlot("gAmbientMap", "ambientTexture");
         }
         else
         {
             auto textureSlot = material->GetTextureSlot("diffuseTexture");
             renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", textureSlot->texture, GetOrCreateSampler(textureSlot->samplerDesc));
-            renderEncoder->SetFragmentTextureAndSampler("gNormalMap", material->GetTexture("normalTexture"), textureSampler);
-            renderEncoder->SetFragmentTextureAndSampler("gMetalRoughMap", material->GetTexture("roughnessTexture"), textureSampler);
-            renderEncoder->SetFragmentTextureAndSampler("gEmissiveMap", material->GetTexture("emissiveTexture"), textureSampler);
-            renderEncoder->SetFragmentTextureAndSampler("gAmbientMap", material->GetTexture("ambientTexture"), textureSampler);
+            bindMaterialSlot("gNormalMap", "normalTexture");
+            bindMaterialSlot("gMetalRoughMap", "roughnessTexture");
+            bindMaterialSlot("gEmissiveMap", "emissiveTexture");
+            bindMaterialSlot("gAmbientMap", "ambientTexture");
         }
     }
 
