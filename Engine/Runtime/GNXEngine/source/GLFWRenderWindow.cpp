@@ -60,18 +60,11 @@ GLFWRenderWindow::GLFWRenderWindow(const WindowProps& props)
 
     // 在这里选择底层的渲染器类型，创建它
 #if GNX_OS_WINDOWS | GNX_OS_LINUX
-#if GNX_OS_WINDOWS
-    auto backend = RenderCore::RenderDeviceType::DX12;
-    if (const char* requested = std::getenv("GNX_RENDER_BACKEND"))
-    {
-        const std::string value(requested);
-        if (value == "vulkan")
-            backend = RenderCore::RenderDeviceType::VULKAN;
-        else if (value == "dx12")
-            backend = RenderCore::RenderDeviceType::DX12;
-    }
-#else
     auto backend = RenderCore::RenderDeviceType::VULKAN;
+#if GNX_OS_WINDOWS
+    if (const char* requested = std::getenv("GNX_RENDER_BACKEND"))
+        if (std::string(requested) == "dx12")
+            backend = RenderCore::RenderDeviceType::DX12;
 #endif
     mRenderDevice = CreateRenderDevice(backend, nativeWnd);
 #elif GNX_OS_MACOS
@@ -123,11 +116,7 @@ GLFWRenderWindow::GLFWRenderWindow(const WindowProps& props, void* externalWindo
         RenderCore::NativeWindow nw;
         nw.viewHandle = externalWindowHandle;
 #if GNX_OS_WINDOWS
-        auto backend = RenderCore::RenderDeviceType::DX12;
-        if (const char* requested = std::getenv("GNX_RENDER_BACKEND"))
-            if (std::string(requested) == "vulkan")
-                backend = RenderCore::RenderDeviceType::VULKAN;
-        mRenderDevice = CreateRenderDevice(backend, nw);
+        mRenderDevice = CreateRenderDevice(RenderCore::RenderDeviceType::VULKAN, nw);
 #elif GNX_OS_MACOS
         mRenderDevice = CreateRenderDevice(RenderCore::RenderDeviceType::METAL, nw);
 #elif GNX_OS_LINUX
