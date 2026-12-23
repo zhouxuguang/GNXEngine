@@ -32,10 +32,34 @@ public:
         Unlit,              // 无光照材质
         VirtualTexturePBR   // 虚拟纹理 PBR材质（带 page table + atlas 采样）
     };
+
+    // 不透明度模式：Opaque 不透明；Mask 是 alpha mask（沿用 alphaMask 属性）；Blend 半透明（WBOIT）
+    enum class AlphaMode
+    {
+        Opaque = 0,
+        Mask = 1,
+        Blend = 2
+    };
     
     Material();
     
     ~Material();
+
+    AlphaMode GetAlphaMode() const { return mAlphaMode; }
+    void SetAlphaMode(AlphaMode mode) { mAlphaMode = mode; }
+    bool IsTransparent() const { return mAlphaMode == AlphaMode::Blend; }
+
+    float GetOpacity() const { return mOpacity; }
+    void SetOpacity(float opacity) { mOpacity = opacity; }
+
+    const mathutil::Vector4f& GetBaseColorFactor() const { return mBaseColorFactor; }
+    void SetBaseColorFactor(const mathutil::Vector4f& color) { mBaseColorFactor = color; }
+
+    float GetMetallicFactor() const { return mMetallicFactor; }
+    void SetMetallicFactor(float metallic) { mMetallicFactor = metallic; }
+
+    float GetRoughnessFactor() const { return mRoughnessFactor; }
+    void SetRoughnessFactor(float roughness) { mRoughnessFactor = roughness; }
     
     bool HasProperty(const std::string& name);
     
@@ -120,6 +144,13 @@ private:
     MaterialType mMaterialType = MaterialType::PBR;
     ShaderAssetPtr mGBufferShaderAsset = nullptr;
     GraphicsPipelinePtr mGBufferPSO = nullptr;
+
+    // 半透明相关（前向 WBOIT 路径使用）
+    AlphaMode mAlphaMode = AlphaMode::Opaque;
+    float mOpacity = 1.0f;
+    mathutil::Vector4f mBaseColorFactor = mathutil::Vector4f(1.0f, 1.0f, 1.0f, 1.0f);
+    float mMetallicFactor = -1.0f;   // <0 表示使用 metallic 贴图
+    float mRoughnessFactor = -1.0f;  // <0 表示使用 roughness 贴图
 };
 
 typedef std::shared_ptr<Material> MaterialPtr;
