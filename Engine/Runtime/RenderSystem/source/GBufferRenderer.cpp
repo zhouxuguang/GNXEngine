@@ -153,9 +153,10 @@ GBufferData GBufferRenderer::AddToFrameGraph(
             data.gbuffer.gBufferD = builder.Create<FrameGraphTexture>(gBufferDDesc.name, gBufferDDesc);
             builder.Write(data.gbuffer.gBufferD, (uint32_t)RenderCore::ResourceAccessType::ColorAttachment);
 
-            // 使用 PreDepth Pass 的深度图，读取并作为只读深度附件
-            // 管线总是先执行 PreDepth Pass
-            data.gbuffer.depthTexture = builder.Read(params.preDepthTexture, (uint32_t)RenderCore::ResourceAccessType::DepthStencilReadOnly);
+            // 使用 PreDepth Pass 的深度图；两阶段遮挡剔除的 Phase2 延迟物体在 BasePass 中
+            // 以 GreaterEqual + depth write 直接补画（不透明 PSO），因此这里需要深度写权限。
+            data.gbuffer.depthTexture = builder.Write(params.preDepthTexture,
+                (uint32_t)RenderCore::ResourceAccessType::DepthStencilAttachment);
 
             // 保存渲染参数
             data.meshes = std::move(params.meshes);
@@ -226,13 +227,11 @@ GBufferData GBufferRenderer::AddToFrameGraph(
             gBufferDAttachment->storeOp = ATTACHMENT_STORE_OP_STORE;
             renderPass.colorAttachments.push_back(gBufferDAttachment);
 
-            // 深度附件
-            // 使用 PreDepth Pass 的深度图：读取已有深度，不再写入
+            // 深度附件：保留 PreDepth 深度内容；不透明 PSO 允许写入 Phase2 新可见物体深度
             auto depthAttachment = std::make_shared<RenderPassDepthAttachment>();
             depthAttachment->texture = depthTexture.texture;
             depthAttachment->loadOp = ATTACHMENT_LOAD_OP_LOAD;
             depthAttachment->storeOp = ATTACHMENT_STORE_OP_STORE;
-            depthAttachment->readOnly = true;  // 只读深度，用于深度测试
             renderPass.depthAttachment = depthAttachment;
 
             // 创建 RenderEncoder
@@ -248,7 +247,10 @@ GBufferData GBufferRenderer::AddToFrameGraph(
                     if (!cmd.mesh || !cmd.objectUBO)
                         continue;
 
-                    GraphicsPipelinePtr pso = cmd.useVT ? mGBufferVTPipeline : mGBufferPipeline;
+                    const bool masked = IsMaskedMaterial(cmd.material);
+                    GraphicsPipelinePtr pso = cmd.useVT
+                        ? (masked ? mMaskedGBufferVTPipeline : mGBufferVTPipeline)
+                        : (masked ? mMaskedGBufferPipeline : mGBufferPipeline);
                     if (!pso)
                         continue;
 
@@ -274,15 +276,17 @@ GBufferData GBufferRenderer::AddToFrameGraph(
 
                     // 按材质类型选择 PSO
                     bool hasVT = false;
+                    bool masked = false;
                     for (auto& mat : meshItem.materials)
                     {
                         if (mat && mat->GetMaterialType() == Material::MaterialType::VirtualTexturePBR)
-                        {
                             hasVT = true;
-                            break;
-                        }
+                        if (IsMaskedMaterial(mat))
+                            masked = true;
                     }
-                    GraphicsPipelinePtr pso = hasVT ? mGBufferVTPipeline : mGBufferPipeline;
+                    GraphicsPipelinePtr pso = hasVT
+                        ? (masked ? mMaskedGBufferVTPipeline : mGBufferVTPipeline)
+                        : (masked ? mMaskedGBufferPipeline : mGBufferPipeline);
                     if (!pso)
                         continue;
 
@@ -372,27 +376,53 @@ GBufferData GBufferRenderer::AddToFrameGraph(
     return passData.gbuffer;
 }
 
+bool GBufferRenderer::IsMaskedMaterial(const std::shared_ptr<Material>& material)
+{
+    if (!material)
+        return false;
+    float alphaMask = 0.0f;
+    return material->GetValue("alphaMask", alphaMask) && alphaMask > 0.0f;
+}
+
 void GBufferRenderer::CreateGBufferPipeline()
 {
-	GraphicsShaderInfo shaderInfoDepth = CreateGraphicsShaderInfo("BasePass");
-    shaderInfoDepth.graphicsPipelineDesc.depthStencilDescriptor.depthWriteEnabled = false;
-    
-    // 这里必须带上有相等的操作符，因为在preZ阶段已经写入深度，现阶段只是比较深度而已，理论上深度是一样的才通过绘制
-	shaderInfoDepth.graphicsPipelineDesc.depthStencilDescriptor.depthCompareFunction = CompareFunctionEqual;
-    
+    // 不透明静态网格：PreDepth 已写入早期可见物体深度，这里用 GreaterEqual 只让
+    // 与深度缓冲一致的片元（早期可见）或更近的片元（Phase2 延迟补画的遮挡剔除物体）通过，
+    // 并写回深度参与后续遮挡（用于延迟物体的深度补写与相互遮挡）。
+    const CompareFunction occludeCompare = DepthConfig::UseReverseZ
+        ? CompareFunctionGreaterThanOrEqual
+        : CompareFunctionLessThanOrEqual;
+
+    GraphicsShaderInfo shaderInfoDepth = CreateGraphicsShaderInfo("BasePass");
+    shaderInfoDepth.graphicsPipelineDesc.depthStencilDescriptor.depthWriteEnabled = true;
+    shaderInfoDepth.graphicsPipelineDesc.depthStencilDescriptor.depthCompareFunction = occludeCompare;
     // GBuffer 有5个颜色附件：SceneColor + GBufferA + GBufferB + GBufferC + GBufferD
     shaderInfoDepth.graphicsPipelineDesc.renderTargetCount = 5;
-    
     mGBufferPipeline = RenderCore::GetRenderDevice()->CreateGraphicsPipeline(shaderInfoDepth.graphicsPipelineDesc);
     mGBufferPipeline->AttachGraphicsShader(shaderInfoDepth.graphicsShader);
 
+    // alphaMask 材质依赖 PreDepth 的 alpha 裁剪深度，用 Equal 测试拒绝镂空像素且不写深度
+    GraphicsShaderInfo maskedInfo = CreateGraphicsShaderInfo("BasePass");
+    maskedInfo.graphicsPipelineDesc.depthStencilDescriptor.depthWriteEnabled = false;
+    maskedInfo.graphicsPipelineDesc.depthStencilDescriptor.depthCompareFunction = CompareFunctionEqual;
+    maskedInfo.graphicsPipelineDesc.renderTargetCount = 5;
+    mMaskedGBufferPipeline = RenderCore::GetRenderDevice()->CreateGraphicsPipeline(maskedInfo.graphicsPipelineDesc);
+    mMaskedGBufferPipeline->AttachGraphicsShader(maskedInfo.graphicsShader);
+
     // 虚拟纹理 GBuffer PSO（VirtualTexturePBR 材质使用）
     GraphicsShaderInfo shaderInfoVT = CreateGraphicsShaderInfo("vt/GBufferVTPBR");
-    shaderInfoVT.graphicsPipelineDesc.depthStencilDescriptor.depthWriteEnabled = false;
-    shaderInfoVT.graphicsPipelineDesc.depthStencilDescriptor.depthCompareFunction = CompareFunctionEqual;
+    shaderInfoVT.graphicsPipelineDesc.depthStencilDescriptor.depthWriteEnabled = true;
+    shaderInfoVT.graphicsPipelineDesc.depthStencilDescriptor.depthCompareFunction = occludeCompare;
     shaderInfoVT.graphicsPipelineDesc.renderTargetCount = 5;
     mGBufferVTPipeline = RenderCore::GetRenderDevice()->CreateGraphicsPipeline(shaderInfoVT.graphicsPipelineDesc);
     mGBufferVTPipeline->AttachGraphicsShader(shaderInfoVT.graphicsShader);
+
+    GraphicsShaderInfo maskedVT = CreateGraphicsShaderInfo("vt/GBufferVTPBR");
+    maskedVT.graphicsPipelineDesc.depthStencilDescriptor.depthWriteEnabled = false;
+    maskedVT.graphicsPipelineDesc.depthStencilDescriptor.depthCompareFunction = CompareFunctionEqual;
+    maskedVT.graphicsPipelineDesc.renderTargetCount = 5;
+    mMaskedGBufferVTPipeline = RenderCore::GetRenderDevice()->CreateGraphicsPipeline(maskedVT.graphicsPipelineDesc);
+    mMaskedGBufferVTPipeline->AttachGraphicsShader(maskedVT.graphicsShader);
 
     // Terrain-specific G-buffer PSO (VS reads SSBO + heightmap)
     GraphicsShaderInfo shaderInfoTerrain = CreateGraphicsShaderInfo("Terrain");

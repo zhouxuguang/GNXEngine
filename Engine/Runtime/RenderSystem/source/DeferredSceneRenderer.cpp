@@ -60,6 +60,9 @@ DeferredSceneRenderer::DeferredSceneRenderer()
     // 环境变量开关：GNX_GPU_CULL=0 关闭 GPU 剔除（回退原路径，便于 A/B 对比）
     const char* gpuCull = std::getenv("GNX_GPU_CULL");
     mEnableGPUCulling = !gpuCull || gpuCull[0] != '0';
+    // 环境变量开关：GNX_OCCLUSION_CULL=0 关闭两阶段 Hi-Z 遮挡剔除（保留视锥剔除）
+    const char* occlusionCull = std::getenv("GNX_OCCLUSION_CULL");
+    mEnableOcclusionCulling = !occlusionCull || occlusionCull[0] != '0';
 }
 
 DeferredSceneRenderer::~DeferredSceneRenderer()
@@ -194,10 +197,10 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
         mathutil::Matrix4x4f vp = camera->GetProjectionMatrix() * camera->GetViewMatrix();
         frustum.InitFrustum(vp, true);  // ndcZeroToOne = true
 
-        // 静态网格 GPU 视锥体剔除：在 PreDepth 之前执行，结果供 PreDepth 与 BasePass 复用
+        // 静态网格 GPU 视锥体/遮挡剔除（Phase 1）：在 PreDepth 之前执行
         if (mEnableGPUCulling && mSceneCullingPass && mSceneCullingPass->IsInitialized())
         {
-            mSceneCullingPass->UpdateAndCull(commandBuffer, meshItems, vp);
+            mSceneCullingPass->UpdateAndCull(commandBuffer, meshItems, vp, mWidth, mHeight);
         }
     }
 
@@ -295,9 +298,21 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
         mLastHiZOutput = hiZOutput;
     }
 
+    // 两阶段 Hi-Z 遮挡剔除（Phase 2）：用 Phase 1 深度生成当前帧 Hi-Z 并复测被遮挡物体，
+    // 合并后的可见列表供 PreDepth/BasePass 使用；Phase 2 新可见的不透明物体由 BasePass
+    // 的 GreaterEqual + depth write PSO 直接补画并写回深度（省去独立的二次 PreDepth Pass）。
+    if (mEnableGPUCulling && mEnableOcclusionCulling && mSceneCullingPass &&
+        mSceneCullingPass->IsOcclusionReady() && mSceneCullingPass->GetIndirectBuffer() &&
+        depthResource != -1)
+    {
+        depthResource = RenderOcclusionHZBCullPass(frameGraph, commandBuffer, depthResource);
+    }
+
     // BasePass (G-Buffer)
     GBufferData gbufferData = RenderBasePass(
         frameGraph, commandBuffer, meshItems, skinnedMeshItems, cameraUBO, depthResource, deferredGeometry, terrainItems, frustum);
+    if (gbufferData.depthTexture != -1)
+        depthResource = gbufferData.depthTexture;
 
     // SSAO Pass（在G-Buffer之后、DeferredLighting之前）
     SSAOOutput ssaoOutput;
@@ -622,6 +637,45 @@ HiZOutput DeferredSceneRenderer::BuildHiZPass(
 
     // 添加Hi-Z Pass到FrameGraph
     return mHiZPass->AddToFrameGraph("HiZPass", frameGraph, commandBuffer, params);
+}
+
+FrameGraphResource DeferredSceneRenderer::RenderOcclusionHZBCullPass(
+    FrameGraph& frameGraph,
+    CommandBufferPtr commandBuffer,
+    FrameGraphResource depthResource)
+{
+    struct OcclusionHZBCullPassData
+    {
+        FrameGraphResource depthInput;
+    };
+
+    auto& passData = frameGraph.AddPass<OcclusionHZBCullPassData>(
+        "OcclusionHZBCull",
+        [=](FrameGraph::Builder& builder, OcclusionHZBCullPassData& data)
+        {
+            data.depthInput = builder.Read(depthResource,
+                (uint32_t)RenderCore::ResourceAccessType::ShaderRead);
+            builder.SetSideEffect();
+        },
+        [this, commandBuffer](const OcclusionHZBCullPassData& data,
+                              FrameGraphPassResources& resources, void*)
+        {
+            ZoneScopedN("OcclusionHZBCull");
+            RenderCore::RCTexturePtr depthTexture =
+                resources.Get<FrameGraphTexture>(data.depthInput).texture;
+            if (!depthTexture || !mSceneCullingPass)
+                return;
+
+            float debugColor[4] = {0.9f, 0.5f, 0.1f, 1.0f};
+            SCOPED_DEBUGMARKER_EVENT(commandBuffer, resources.GetPassName().c_str(), debugColor);
+
+            // Phase 2: 用当前帧 Phase 1 深度生成 Hi-Z，再用它复测 Phase 1 被遮挡的物体
+            mSceneCullingPass->BuildCurrentHZB(commandBuffer, depthTexture);
+            mSceneCullingPass->CullLate(commandBuffer);
+        }
+    );
+
+    return depthResource;
 }
 
 void DeferredSceneRenderer::ApplyPostProcess(const RenderEncoderPtr& renderEncoder, RCTexturePtr sceneColor)

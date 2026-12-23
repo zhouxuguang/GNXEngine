@@ -58,7 +58,7 @@ struct GBufferRenderParams
     GBufferUniformData uniforms;
 
     // PreDepth Pass 生成的深度图
-    // BasePass 使用该深度图进行深度测试（关闭深度写入）
+    // BasePass 用它做深度测试；不透明 PSO 写回深度（两阶段遮挡剔除的 Phase 2 延迟补画物体）
     FrameGraphResource preDepthTexture;
 
     /** 视锥体 (用于地形逐patch剔除) */
@@ -138,6 +138,9 @@ private:
     // 创建G-Buffer渲染管线
     void CreateGBufferPipeline();
 
+    /** 材质是否为 alphaMask（依赖 PreDepth Equal 测试，BasePass 需用 masked PSO） */
+    static bool IsMaskedMaterial(const std::shared_ptr<Material>& material);
+
     uint32_t mWidth = 0;
     uint32_t mHeight = 0;
     GBufferConfig mConfig;
@@ -145,8 +148,10 @@ private:
     // 当前材质
     std::shared_ptr<Material> mCurrentMaterial = nullptr;
     // 渲染管线
-    GraphicsPipelinePtr mGBufferPipeline = nullptr;
-    GraphicsPipelinePtr mGBufferVTPipeline = nullptr;  // VirtualTexturePBR 专用
+    GraphicsPipelinePtr mGBufferPipeline = nullptr;        // 不透明静态网格：GreaterEqual + 允许写深度（Phase2 延迟补画物体）
+    GraphicsPipelinePtr mGBufferVTPipeline = nullptr;      // VirtualTexturePBR 专用（同上）
+    GraphicsPipelinePtr mMaskedGBufferPipeline = nullptr;  // alphaMask 静态网格：Equal + 不写深度
+    GraphicsPipelinePtr mMaskedGBufferVTPipeline = nullptr; // alphaMask 的 VirtualTexturePBR 变体
     GraphicsPipelinePtr mTerrainGBufferPipeline = nullptr;  // terrain-specific G-buffer PSO
     GraphicsPipelinePtr mDeferredGeometryPipeline = nullptr;
     GraphicsPipelinePtr mDeferredGeometryUnlitPipeline = nullptr;

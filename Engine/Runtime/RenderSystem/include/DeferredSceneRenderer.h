@@ -119,6 +119,15 @@ private:
         FrameGraphResource depthTexture);
 
     /**
+     * 两阶段 Hi-Z 遮挡剔除 Pass：用 Phase 1 深度生成当前帧 Hi-Z，
+     * 并执行 Phase 2 遮挡复测（更新间接命令缓冲）
+     */
+    FrameGraphResource RenderOcclusionHZBCullPass(
+        FrameGraph& frameGraph,
+        CommandBufferPtr commandBuffer,
+        FrameGraphResource depthResource);
+
+    /**
      * 执行延迟光照Pass
      */
     FrameGraphResource RenderDeferredLightingPass(
@@ -219,8 +228,9 @@ private:
 private:
     GBufferRendererPtr mGBufferRenderer;
     DepthRendererUniPtr mDepthRender = nullptr;
-    SceneCullingPassPtr mSceneCullingPass = nullptr;   // 静态网格 GPU 视锥体剔除
+    SceneCullingPassPtr mSceneCullingPass = nullptr;   // 静态网格 GPU 视锥体/遮挡剔除
     bool mEnableGPUCulling = true;                     // 环境变量 GNX_GPU_CULL=0 可关闭（回退原路径）
+    bool mEnableOcclusionCulling = true;               // 环境变量 GNX_OCCLUSION_CULL=0 关闭两阶段遮挡剔除
     DeferredLightingPassPtr mDeferredLightingPass = nullptr;
     HiZPassPtr mHiZPass = nullptr;
     SSAOPassPtr mSSAOPass = nullptr;
