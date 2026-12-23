@@ -98,10 +98,15 @@ public:
     
     void setSpotPower(float spotPower);
     
+    const Vector3f& getDirection() const;
+    
+    void setDirection(const Vector3f& direction);
+    
     LightType getLightType() const;
     
 private:
     float mSpotPower;
+    Vector3f mDirection;
 };
 
 //平行光

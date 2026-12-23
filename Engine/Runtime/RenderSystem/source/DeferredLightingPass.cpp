@@ -115,8 +115,8 @@ void DeferredLightingPass::CreateLightingPipeline()
 
 void DeferredLightingPass::CreateLightUniformBuffers()
 {
-    // 创建光源数据UBO - 使用引擎统一的cbLighting结构
-    mLightDataUBO = RenderCore::GetRenderDevice()->CreateUniformBufferWithSize(sizeof(cbLighting));
+    // 创建光源数据UBO - 使用多光源 cbLightingMulti 结构（支持方向光/点光/聚光）
+    mLightDataUBO = RenderCore::GetRenderDevice()->CreateUniformBufferWithSize(sizeof(cbLightingMulti));
 }
 
 //=============================================================================
@@ -130,58 +130,57 @@ void DeferredLightingPass::UpdateLightData(const DeferredLightingParams& params)
         return;
     }
     
-    // 使用引擎统一的cbLighting结构传递主光源数据
-    cbLighting lightData;
+    // 使用多光源 cbLightingMulti 结构，把所有方向光/点光/聚光一次性写入 UBO，
+    // 由 shader 端遍历累加，避免只使用第一个光源导致其余灯光丢失。
+    cbLightingMulti lightData;
     memset(&lightData, 0, sizeof(lightData));
     
-    // 优先使用第一个方向光
-    if (!params.directionalLights.empty() && params.directionalLights[0])
+    size_t count = 0;
+    const auto pushEntry = [&](cbLightEntry& entry, const Light& light,
+                               mathutil::simd_float4 positionType, float spotPower)
     {
-        DirectionLight* light = params.directionalLights[0];
-        Vector3f dir = light->getDirection();
-        // 方向光：w=0表示方向
-        lightData.WorldSpaceLightPos = mathutil::make_simd_float4(dir.x, dir.y, dir.z, 0.0f);
-        
-        Vector3f color = light->getColor();
-        Vector3f strength = light->getStrength();
-        lightData.LightColor = mathutil::make_simd_float4(color.x, color.y, color.z, 1.0f);
-        lightData.Strength = mathutil::make_simd_float4(strength.x, strength.y, strength.z, 0.0f);
-        lightData.FalloffStart = light->getFalloffStart();
-        lightData.FalloffEnd = light->getFalloffEnd();
-        lightData.SpotPower = 0.0f;
-    }
-    // 如果没有方向光，使用第一个点光源
-    else if (!params.pointLights.empty() && params.pointLights[0])
+        const Vector3f color = light.getColor();
+        const Vector3f strength = light.getStrength();
+        entry.positionType = positionType;
+        entry.color = mathutil::make_simd_float4(color.x, color.y, color.z, spotPower);
+        entry.params = mathutil::make_simd_float4(
+            strength.x, light.getFalloffStart(), light.getFalloffEnd(), 0.0f);
+    };
+
+    // 方向光：xyz 存“表面→光源”方向，w=0
+    for (DirectionLight* light : params.directionalLights)
     {
-        PointLight* light = params.pointLights[0];
-        Vector3f pos = light->getPosition();
-        // 点光源：w=1表示位置
-        lightData.WorldSpaceLightPos = mathutil::make_simd_float4(pos.x, pos.y, pos.z, 1.0f);
-        
-        Vector3f color = light->getColor();
-        Vector3f strength = light->getStrength();
-        lightData.LightColor = mathutil::make_simd_float4(color.x, color.y, color.z, 1.0f);
-        lightData.Strength = mathutil::make_simd_float4(strength.x, strength.y, strength.z, 0.0f);
-        lightData.FalloffStart = light->getFalloffStart();
-        lightData.FalloffEnd = light->getFalloffEnd();
-        lightData.SpotPower = 0.0f;
+        if (!light || count >= GNX_MAX_LIGHTS)
+            break;
+        const Vector3f dir = light->getDirection();
+        cbLightEntry& entry = lightData.lights[count++];
+        pushEntry(entry, *light, mathutil::make_simd_float4(dir.x, dir.y, dir.z, 0.0f), 0.0f);
     }
-    // 如果没有点光源，使用第一个聚光灯
-    else if (!params.spotLights.empty() && params.spotLights[0])
+
+    // 点光源：xyz 存世界坐标，w=1
+    for (PointLight* light : params.pointLights)
     {
-        SpotLight* light = params.spotLights[0];
-        Vector3f pos = light->getPosition();
-        lightData.WorldSpaceLightPos = mathutil::make_simd_float4(pos.x, pos.y, pos.z, 1.0f);
-        
-        Vector3f color = light->getColor();
-        Vector3f strength = light->getStrength();
-        lightData.LightColor = mathutil::make_simd_float4(color.x, color.y, color.z, 1.0f);
-        lightData.Strength = mathutil::make_simd_float4(strength.x, strength.y, strength.z, 0.0f);
-        lightData.FalloffStart = light->getFalloffStart();
-        lightData.FalloffEnd = light->getFalloffEnd();
-        lightData.SpotPower = light->getSpotPower();
+        if (!light || count >= GNX_MAX_LIGHTS)
+            break;
+        const Vector3f pos = light->getPosition();
+        cbLightEntry& entry = lightData.lights[count++];
+        pushEntry(entry, *light, mathutil::make_simd_float4(pos.x, pos.y, pos.z, 1.0f), 0.0f);
     }
-    
+
+    // 聚光灯：xyz 存世界坐标，direction 存前向方向，w=2
+    for (SpotLight* light : params.spotLights)
+    {
+        if (!light || count >= GNX_MAX_LIGHTS)
+            break;
+        const Vector3f pos = light->getPosition();
+        const Vector3f dir = light->getDirection();
+        cbLightEntry& entry = lightData.lights[count++];
+        pushEntry(entry, *light, mathutil::make_simd_float4(pos.x, pos.y, pos.z, 2.0f), light->getSpotPower());
+        entry.direction = mathutil::make_simd_float4(dir.x, dir.y, dir.z, 0.0f);
+    }
+
+    lightData.lightCount = mathutil::make_simd_float4(static_cast<float>(count), 0.0f, 0.0f, 0.0f);
+
     // 更新到UBO
     mLightDataUBO->SetData(&lightData, 0, sizeof(lightData));
 }
@@ -424,10 +423,10 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
                 renderEncoder->SetFragmentUniformBuffer("cbPerCamera", data.cameraUBO);
             }
             
-            // 绑定光源UBO - 使用名称绑定匹配cbLighting
+            // 绑定光源UBO - 使用名称绑定匹配 cbLightingMulti（多光源数组）
             if (data.lightUBO)
             {
-                renderEncoder->SetFragmentUniformBuffer("cbLighting", data.lightUBO);
+                renderEncoder->SetFragmentUniformBuffer("cbLightingMulti", data.lightUBO);
             }
 
             // 绑定阴影UBO - 使用名称绑定匹配cbShadow

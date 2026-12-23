@@ -63,6 +63,26 @@ struct cbLighting
     float SpotPower;    // spot light only
 };
 
+// 延迟光照多光源支持的最大光源数量（与 DeferredLighting.shader 中 GNX_MAX_LIGHTS 保持一致）
+#define GNX_MAX_LIGHTS 16
+
+// 单个光源在延迟光照多光源 UBO 中的紧凑布局（与 DeferredLighting.shader 的 cbLightingMulti 对齐）
+struct cbLightEntry
+{
+    // xyz: 方向光为“表面→光源”方向，点/聚光为世界坐标；w: 类型 0=方向光 1=点光 2=聚光
+    mathutil::simd_float4 positionType;
+    mathutil::simd_float4 direction;  // xyz: 聚光前向方向（其余类型为 0）
+    mathutil::simd_float4 color;      // rgb: 归一化颜色；w: 聚光指数 spotPower
+    mathutil::simd_float4 params;     // x: 强度, y: falloffStart, z: falloffEnd, w: 未使用
+};
+
+// 延迟光照多光源 UBO（与 DeferredLighting.shader 的 cbLightingMulti 对齐）
+struct cbLightingMulti
+{
+    mathutil::simd_float4 lightCount;  // x: 有效光源数
+    cbLightEntry lights[GNX_MAX_LIGHTS];
+};
+
 // 阴影相关 UBO（与 DeferredLighting.shader 中的 cbuffer cbShadow 一一对应）
 // 用于延迟光照阶段对 ShadowMap 做 PCSS 采样
 struct cbShadow

@@ -123,6 +123,16 @@ void SpotLight::setSpotPower(float spotPower)
     mSpotPower = spotPower;
 }
 
+const Vector3f& SpotLight::getDirection() const
+{
+    return mDirection;
+}
+
+void SpotLight::setDirection(const Vector3f& direction)
+{
+    mDirection = direction;
+}
+
 Light::LightType SpotLight::getLightType() const
 {
     return LightType::SpotLight;
