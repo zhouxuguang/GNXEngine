@@ -160,11 +160,6 @@ private:
         const std::vector<DepthMeshItem>& meshItems,
         const std::vector<DepthSkinnedMeshItem>& skinnedMeshItems);
 
-    /**
-     * 执行前向渲染Pass（用于半透明物体）
-     */
-    void RenderForwardPass();
-
     // 最终后处理：按 FXAA 开关选择 FXAAPass 或默认色调映射，输出到 encoder 当前目标
     void ApplyPostProcess(const RenderEncoderPtr& renderEncoder, RCTexturePtr sceneColor);
 

@@ -534,17 +534,6 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     frameGraph.Compile();
     // 执行FrameGraph，RHI层会自动处理资源状态转换
     frameGraph.Execute(&executeContext, mTransientResources);
-
-    return;
-
-    // 阶段1: G-Buffer Pass
-
-    // 阶段2: 延迟光照Pass
-
-    // 阶段3: 渲染天空盒
-
-    // 阶段4: 前向渲染Pass（半透明物体）
-    RenderForwardPass();
 }
 
 void DeferredSceneRenderer::UpdateCameraView(SceneManager *sceneManager)
@@ -1106,15 +1095,6 @@ void DeferredSceneRenderer::CollectLights(
             spotLights.push_back(static_cast<SpotLight*>(light));
             break;
         }
-    }
-}
-
-void DeferredSceneRenderer::RenderForwardPass()
-{
-    auto* sceneManager = SceneManager::GetInstance();
-    if (!sceneManager)
-    {
-        return;
     }
 }
 
