@@ -814,6 +814,18 @@ void VKRenderEncoder::SetGraphicsPipeline(GraphicsPipelinePtr graphicsPipeline)
     
     VKGraphicsPipeline *vkGraphicsPipieline = (VKGraphicsPipeline *)graphicsPipeline.get();
     assert(vkGraphicsPipieline);
+
+    // 重复绑定同一管线：管线对象、动态状态都未变化，直接跳过 vkCmdBindPipeline
+    // 与随后的动态状态/描述符绑定；仅当填充模式被覆盖过时恢复管线默认值。
+    if (vkGraphicsPipieline == mGraphicsPipieline)
+    {
+        const FillMode defaultFillMode = vkGraphicsPipieline->GetDesc().fillMode;
+        if (mCurrentFillMode == defaultFillMode)
+            return;
+        SetFillMode(defaultFillMode);
+        return;
+    }
+
     mGraphicsPipieline = vkGraphicsPipieline;
     mGraphicsPipieline->SetCurrentFrameIndex(mCurrentFrameIndex);
     // 重置填充模式为 pipeline 的默认值（驱动不支持动态 polygonMode 时用 PSO 变体）
