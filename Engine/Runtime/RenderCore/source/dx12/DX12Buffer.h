@@ -151,9 +151,19 @@ public:
     const void* GetShadowData() const { return mShadowData.data(); }
     uint32_t GetAlignedSize() const { return mAlignedSize; }
 
+    /// 绑定前调用：确保 frameIndex 对应帧槽位数据为最新，返回该槽位的 GPU 地址。
+    /// 多帧在飞时避免 CPU 改写正在被 GPU 读取的常量缓冲（表现为移动相机闪烁）。
+    D3D12_GPU_VIRTUAL_ADDRESS PrepareForFrame(uint32_t frameIndex);
+
 private:
+    void UploadSlot(uint32_t slot);
+
     std::vector<uint8_t> mShadowData;
     uint32_t mAlignedSize = 0;
+    uint32_t mSlotCount = 0;
+    uint32_t mSlotStride = 0;
+    uint64_t mDataVersion = 1;
+    std::vector<uint64_t> mSlotVersions;
 };
 
 using DX12UniformBufferPtr = std::shared_ptr<DX12UniformBuffer>;

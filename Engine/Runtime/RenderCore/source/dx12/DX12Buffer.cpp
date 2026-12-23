@@ -420,11 +420,49 @@ DX12UniformBuffer::DX12UniformBuffer(const DX12ContextPtr& context, uint32_t siz
 {
     // CBV 的大小必须是 256 字节对齐；同时为部分更新留出对齐余量。
     mAlignedSize = (uint32_t)DX12Util::AlignUp(size, GNX_DX12_CONSTANT_BUFFER_ALIGNMENT);
+    if (mAlignedSize == 0)
+    {
+        mAlignedSize = GNX_DX12_CONSTANT_BUFFER_ALIGNMENT;
+    }
 
-    RCBufferDesc desc(mAlignedSize, RCBufferUsage::UniformBuffer, StorageModeShared);
+    // 与 Vulkan 一致按帧槽位分环：多帧在飞时 CPU 写入帧 N 的槽位，
+    // 不会覆盖 GPU 仍在执行的帧 N-1 的常量缓冲。
+    mSlotCount = GNX_DX12_FRAME_COUNT;
+    mSlotStride = mAlignedSize;
+    mSlotVersions.assign(mSlotCount, 0);
+
+    RCBufferDesc desc(mSlotStride * mSlotCount, RCBufferUsage::UniformBuffer, StorageModeShared);
     CreateBufferInternal(context, desc, nullptr);
 
     mShadowData.resize(mAlignedSize, 0);
+}
+
+void DX12UniformBuffer::UploadSlot(uint32_t slot)
+{
+    if (slot >= mSlotVersions.size())
+    {
+        return;
+    }
+
+    void* dst = GetCpuPointer();
+    if (dst == nullptr)
+    {
+        LOG_ERROR("[DX12] UniformBuffer::UploadSlot: CPU pointer is null (slot=%u)", slot);
+        return;
+    }
+
+    memcpy(static_cast<uint8_t*>(dst) + (size_t)slot * mSlotStride, mShadowData.data(), mAlignedSize);
+    mSlotVersions[slot] = mDataVersion;
+}
+
+D3D12_GPU_VIRTUAL_ADDRESS DX12UniformBuffer::PrepareForFrame(uint32_t frameIndex)
+{
+    const uint32_t slot = mSlotCount > 0 ? (frameIndex % mSlotCount) : 0;
+    if (slot < mSlotVersions.size() && mSlotVersions[slot] != mDataVersion)
+    {
+        UploadSlot(slot);
+    }
+    return mGPUAddress + static_cast<D3D12_GPU_VIRTUAL_ADDRESS>(slot) * mSlotStride;
 }
 
 void DX12UniformBuffer::SetData(const void* data, uint32_t offset, uint32_t dataSize)
@@ -441,19 +479,9 @@ void DX12UniformBuffer::SetData(const void* data, uint32_t offset, uint32_t data
         return;
     }
 
-    // 影子副本（与 Vulkan 后端语义一致，便于排查）
+    // 只更新 CPU 影子副本，真正写入帧槽位推迟到绑定时（PrepareForFrame）
     memcpy(mShadowData.data() + offset, data, dataSize);
-
-    void* dst = GetCpuPointer();
-    if (dst != nullptr)
-    {
-        memcpy((uint8_t*)dst + offset, data, dataSize);
-    }
-
-    if (dst == nullptr)
-    {
-        LOG_ERROR("[DX12] UniformBuffer::SetData: CPU pointer is null (size=%u)", dataSize);
-    }
+    ++mDataVersion;
 }
 
 NAMESPACE_RENDERCORE_END

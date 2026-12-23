@@ -671,7 +671,8 @@ void DX12RenderEncoder::WriteCBV(uint32_t registerIndex, UniformBufferPtr buffer
     const D3D12_CPU_DESCRIPTOR_HANDLE handle =
         mCommandBuffer->GetCpuHandle(DX12DescriptorClass::CBV, registerIndex, stageGroup);
     const D3D12_CONSTANT_BUFFER_VIEW_DESC cbvDesc =
-        DX12CBVDesc(uniformBuffer->GetGPUAddress(), uniformBuffer->GetAlignedSize());
+        DX12CBVDesc(uniformBuffer->PrepareForFrame(mCommandBuffer->GetFrameIndex()),
+                    uniformBuffer->GetAlignedSize());
     mContext->device->CreateConstantBufferView(&cbvDesc, handle);
     mCommandBuffer->RetainUniformBuffer(buffer);
 }
