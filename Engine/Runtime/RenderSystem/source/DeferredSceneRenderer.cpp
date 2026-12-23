@@ -42,6 +42,7 @@ DeferredSceneRenderer::DeferredSceneRenderer()
     mGBufferRenderer = std::make_shared<GBufferRenderer>();
     mDepthRender = std::make_unique<DepthRenderer>(GetRenderDevice().get());
     mDeferredLightingPass = std::make_shared<DeferredLightingPass>();
+    mTransparentRenderer = std::make_shared<TransparentRenderer>();
     mHiZPass = std::make_shared<HiZPass>();
     mSSAOPass = std::make_shared<SSAOPass>();
     mSSRPass = std::make_shared<SSRPass>();
@@ -148,6 +149,7 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
 
     // ========== 统一收集场景数据（只收集一次）==========
     std::vector<DepthMeshItem> meshItems;
+    std::vector<DepthMeshItem> transparentItems;
     std::vector<DepthSkinnedMeshItem> skinnedMeshItems;
     std::vector<TerrainComponent*> terrainItems;
     std::vector<DeferredGeometryDraw> deferredGeometry;
@@ -155,7 +157,7 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     SceneNode* rootNode = sceneManager->GetRootNode();
     if (rootNode)
     {
-        CollectMeshesRecursive(rootNode, meshItems, skinnedMeshItems, terrainItems, deferredGeometry);
+        CollectMeshesRecursive(rootNode, meshItems, transparentItems, skinnedMeshItems, terrainItems, deferredGeometry);
     }
 
     // 收集使用 VT 材质的物体（用于 feedback pass）
@@ -431,6 +433,49 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
         MotionBlurOutput motionBlurOutput = mMotionBlurPass->AddToFrameGraph(
             "MotionBlurPass", frameGraph, commandBuffer, motionBlurParams);
         finalResult = motionBlurOutput.result;
+    }
+
+    // WBOIT 半透明 Pass（在不透明光照/天空盒/后处理之后，叠加半透明物体）
+    if (!transparentItems.empty())
+    {
+        std::vector<DirectionLight*> directionalLights;
+        std::vector<PointLight*> pointLights;
+        std::vector<SpotLight*> spotLights;
+        CollectLights(directionalLights, pointLights, spotLights);
+
+        TransparentRenderParams transparentParams;
+        transparentParams.width = mWidth;
+        transparentParams.height = mHeight;
+        transparentParams.meshes = std::move(transparentItems);
+        transparentParams.cameraUBO = cameraUBO;
+        transparentParams.directionalLights = std::move(directionalLights);
+        transparentParams.pointLights = std::move(pointLights);
+        transparentParams.spotLights = std::move(spotLights);
+        transparentParams.depthTexture = depthResource;
+        transparentParams.opaqueColor = finalResult;
+
+        if (mIBLIrradianceMap && mIBLPrefilteredMap && mIBLBRDFLUT)
+        {
+            transparentParams.enableIBL = true;
+            transparentParams.irradianceMap = mIBLIrradianceMap;
+            transparentParams.prefilteredMap = mIBLPrefilteredMap;
+            transparentParams.brdfLUT = mIBLBRDFLUT;
+        }
+        if (shadowOutput.valid && shadowOutput.shadowMap != -1 &&
+            !transparentParams.directionalLights.empty())
+        {
+            transparentParams.enableShadow = true;
+            transparentParams.shadowMap = shadowOutput.shadowMap;
+            transparentParams.shadowLightView = shadowOutput.lightView;
+            transparentParams.shadowLightProj = shadowOutput.lightProj;
+            transparentParams.shadowMapSize = shadowOutput.shadowMapSize;
+            transparentParams.shadowParams = mathutil::make_simd_float4(
+                shadowOutput.depthBias, shadowOutput.normalBias,
+                shadowOutput.lightSize, shadowOutput.filterRadius);
+        }
+
+        finalResult = mTransparentRenderer->AddToFrameGraph(
+            "TransparentPass", frameGraph, commandBuffer, transparentParams);
     }
 
     // VT Feedback Pass（在 MotionBlur/Skybox 之后、Present 之前）
@@ -1076,6 +1121,7 @@ void DeferredSceneRenderer::RenderForwardPass()
 void DeferredSceneRenderer::CollectMeshesRecursive(
     SceneNode* node,
     std::vector<DepthMeshItem>& meshItems,
+    std::vector<DepthMeshItem>& transparentItems,
     std::vector<DepthSkinnedMeshItem>& skinnedMeshItems,
     std::vector<TerrainComponent*>& terrainItems,
     std::vector<DeferredGeometryDraw>& deferredGeometry)
@@ -1102,7 +1148,20 @@ void DeferredSceneRenderer::CollectMeshesRecursive(
             item.materials = meshRenderer->GetMaterials();
             item.castShadow = meshRenderer->GetCastShadow();
             item.worldMatrix = node->GetWorldTransform();
-            meshItems.push_back(std::move(item));
+
+            bool transparent = false;
+            for (const auto& material : item.materials)
+            {
+                if (material && material->IsTransparent())
+                {
+                    transparent = true;
+                    break;
+                }
+            }
+            if (transparent)
+                transparentItems.push_back(std::move(item));
+            else
+                meshItems.push_back(std::move(item));
         }
     }
 
@@ -1133,7 +1192,7 @@ void DeferredSceneRenderer::CollectMeshesRecursive(
     const auto& children = node->GetAllNodes();
     for (SceneNode* child : children)
     {
-        CollectMeshesRecursive(child, meshItems, skinnedMeshItems, terrainItems, deferredGeometry);
+        CollectMeshesRecursive(child, meshItems, transparentItems, skinnedMeshItems, terrainItems, deferredGeometry);
     }
 }
 

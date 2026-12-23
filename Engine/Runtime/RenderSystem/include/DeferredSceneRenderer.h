@@ -24,6 +24,7 @@
 #include "VirtualTexture/FeedbackRenderer.h"
 #include "Atmosphere/AtmosphereComponent.h"
 #include "SceneCullingPass.h"
+#include "TransparentRenderer.h"
 #include <vector>
 
 NS_RENDERSYSTEM_BEGIN
@@ -189,6 +190,7 @@ private:
     void CollectMeshesRecursive(
         SceneNode* node,
         std::vector<DepthMeshItem>& meshItems,
+        std::vector<DepthMeshItem>& transparentItems,
         std::vector<DepthSkinnedMeshItem>& skinnedMeshItems,
         std::vector<TerrainComponent*>& terrainItems,
         std::vector<DeferredGeometryDraw>& deferredGeometry);
@@ -232,6 +234,7 @@ private:
     bool mEnableGPUCulling = true;                     // 环境变量 GNX_GPU_CULL=0 可关闭（回退原路径）
     bool mEnableOcclusionCulling = true;               // 环境变量 GNX_OCCLUSION_CULL=0 关闭两阶段遮挡剔除
     DeferredLightingPassPtr mDeferredLightingPass = nullptr;
+    TransparentRendererPtr mTransparentRenderer = nullptr;
     HiZPassPtr mHiZPass = nullptr;
     SSAOPassPtr mSSAOPass = nullptr;
     SSRPassPtr mSSRPass = nullptr;
