@@ -197,12 +197,17 @@ RCTexture2DPtr MTLRenderDevice::CreateTexture2D(TextureFormat format,
     if (HasRenderTargetFlag(textureUsage))
     {
         // 属性设置为shader可读写以及rendertarget
-        textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
         textureDes.usage |= MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        textureDes.storageMode = MTLStorageModePrivate;
-        if (@available(iOS 10.0, *))
+        if (HasMemorylessFlag(usage))
         {
-            //textureDes.storageMode = MTLStorageModeMemoryless;
+            // 片上瞬态渲染目标：无持久内存，只能作为 render pass attachment，
+            // 且 storeAction 必须为 DontCare（MTLCommandBuffer 会强制兜底）。
+            textureDes.storageMode = MTLStorageModeMemoryless;
+        }
+        else
+        {
+            textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
+            textureDes.storageMode = MTLStorageModePrivate;
         }
     }
     
@@ -252,12 +257,17 @@ RCTexture3DPtr MTLRenderDevice::CreateTexture3D(TextureFormat format,
     if (HasRenderTargetFlag(textureUsage))
     {
         // 属性设置为shader可读写以及rendertarget
-        textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
         textureDes.usage |= MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        textureDes.storageMode = MTLStorageModePrivate;
-        if (@available(iOS 10.0, *))
+        if (HasMemorylessFlag(usage))
         {
-            //textureDes.storageMode = MTLStorageModeMemoryless;
+            // 片上瞬态渲染目标：无持久内存，只能作为 render pass attachment，
+            // 且 storeAction 必须为 DontCare（MTLCommandBuffer 会强制兜底）。
+            textureDes.storageMode = MTLStorageModeMemoryless;
+        }
+        else
+        {
+            textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
+            textureDes.storageMode = MTLStorageModePrivate;
         }
     }
     
@@ -305,12 +315,17 @@ RCTextureCubePtr MTLRenderDevice::CreateTextureCube(TextureFormat format,
     if (HasRenderTargetFlag(textureUsage))
     {
         // 属性设置为shader可读写以及rendertarget
-        textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
         textureDes.usage |= MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        textureDes.storageMode = MTLStorageModePrivate;
-        if (@available(iOS 10.0, *))
+        if (HasMemorylessFlag(usage))
         {
-            //textureDes.storageMode = MTLStorageModeMemoryless;
+            // 片上瞬态渲染目标：无持久内存，只能作为 render pass attachment，
+            // 且 storeAction 必须为 DontCare（MTLCommandBuffer 会强制兜底）。
+            textureDes.storageMode = MTLStorageModeMemoryless;
+        }
+        else
+        {
+            textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
+            textureDes.storageMode = MTLStorageModePrivate;
         }
     }
     
@@ -362,12 +377,17 @@ RCTexture2DArrayPtr MTLRenderDevice::CreateTexture2DArray(TextureFormat format,
     if (HasRenderTargetFlag(textureUsage))
     {
         // 属性设置为shader可读写以及rendertarget
-        textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
         textureDes.usage |= MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        textureDes.storageMode = MTLStorageModePrivate;
-        if (@available(iOS 10.0, *))
+        if (HasMemorylessFlag(usage))
         {
-            //textureDes.storageMode = MTLStorageModeMemoryless;
+            // 片上瞬态渲染目标：无持久内存，只能作为 render pass attachment，
+            // 且 storeAction 必须为 DontCare（MTLCommandBuffer 会强制兜底）。
+            textureDes.storageMode = MTLStorageModeMemoryless;
+        }
+        else
+        {
+            textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
+            textureDes.storageMode = MTLStorageModePrivate;
         }
     }
     

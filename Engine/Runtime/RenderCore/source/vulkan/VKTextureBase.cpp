@@ -274,15 +274,20 @@ VKTextureBase::VKTextureBase(const VulkanContextPtr& context, const VkImageCreat
     const VkFormatFeatureFlags2 formatFeatures = formatProperties3.optimalTilingFeatures;
     VkImageCreateInfo imageCreateInfoCopy = imageCreateInfo;
 
-    if ((formatFeatures & VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT) != 0)
+    // 瞬态附件（Memoryless）不能附加 transfer/storage 用途（VUID-VkImageCreateInfo-usage-00963），
+    // 这些"能力探测式"追加只对普通纹理生效。
+    const bool isTransientAttachment =
+        (imageCreateInfo.usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) != 0;
+
+    if (!isTransientAttachment && (formatFeatures & VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT) != 0)
     {
         imageCreateInfoCopy.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     }
-    if ((formatFeatures & VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT) != 0)
+    if (!isTransientAttachment && (formatFeatures & VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT) != 0)
     {
         imageCreateInfoCopy.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     }
-    if ((formatFeatures & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT) != 0 &&
+    if (!isTransientAttachment && (formatFeatures & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT) != 0 &&
         !VulkanBufferUtil::IsSRGBFormat(imageCreateInfo.format))
     {
         imageCreateInfoCopy.usage |= VK_IMAGE_USAGE_STORAGE_BIT;

@@ -180,6 +180,11 @@ RenderEncoderPtr MTLCommandBuffer::CreateRenderEncoder(const RenderPass& renderP
             
             passDescriptor.colorAttachments[i].loadAction = GetLoadAction(iter->loadOp);
             passDescriptor.colorAttachments[i].storeAction = GetStoreAction(iter->storeOp);   //这里使用了memoryless的话，就不能store
+            // Memoryless 纹理没有持久内存，store 必须为 DontCare，否则 Metal 断言崩溃。
+            if (mtlRenderTexture->getMTLTexture().storageMode == MTLStorageModeMemoryless)
+            {
+                passDescriptor.colorAttachments[i].storeAction = MTLStoreActionDontCare;
+            }
             passDescriptor.colorAttachments[i].clearColor = MTLClearColorMake(iter->clearColor.red,
                                                                               iter->clearColor.green,
                                                                               iter->clearColor.blue,

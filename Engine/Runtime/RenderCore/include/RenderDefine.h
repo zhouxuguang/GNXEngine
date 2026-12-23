@@ -215,6 +215,12 @@ enum class TextureUsage : uint32_t
     TextureUsageShaderRead      = 0x0001,
     TextureUsageShaderWrite     = 0x0002,
     TextureUsageRenderTarget    = 0x0004,
+    // 片上瞬态渲染目标（无持久内存，仅能作为 render pass attachment）：
+    //   Metal  → MTLStorageModeMemoryless
+    //   Vulkan → VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT + LAZILY_ALLOCATED 内存
+    //   D3D12  → 无硬件等价物，按普通渲染目标创建，store 用 DONT_CARE 丢弃
+    // 约束：load/store 必须为 DONT_CARE（memoryless 无法 load；store 会触发 Metal 断言）。
+    TextureUsageMemoryless      = 0x0008,
 };
 
 // TextureUsage 位运算符重载

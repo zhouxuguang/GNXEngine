@@ -285,12 +285,21 @@ inline MTLPixelFormat ConvertTextureFormatToMetal(uint32_t textureFormat)
 
 inline MTLTextureUsage ConvertTextureUsageToMetal(TextureUsage textureUsage)
 {
-    return (MTLTextureUsage)textureUsage;
+    // Memoryless 不是 MTLTextureUsage 的有效位（它对应 MTLStorageModeMemoryless），
+    // 转成 MTL 前剔除，避免把非法位传给 Metal。
+    const uint32_t metalBits = static_cast<uint32_t>(textureUsage) &
+                               ~static_cast<uint32_t>(TextureUsage::TextureUsageMemoryless);
+    return (MTLTextureUsage)metalBits;
 }
 
 inline bool HasRenderTargetFlag(MTLTextureUsage textureUsage)
 {
     return (textureUsage & MTLTextureUsageRenderTarget) == MTLTextureUsageRenderTarget;
+}
+
+inline bool HasMemorylessFlag(TextureUsage textureUsage)
+{
+    return (textureUsage & TextureUsage::TextureUsageMemoryless) != TextureUsage::TextureUsageUnknown;
 }
 
 struct FrameBufferFormat

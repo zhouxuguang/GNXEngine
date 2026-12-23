@@ -319,7 +319,13 @@ VkResult VulkanBufferUtil::CreateImageGeneral(VmaAllocator vmaAllocator,
     VmaAllocationCreateInfo imageAllocCreateInfo = {};
     imageAllocCreateInfo.usage = VMA_MEMORY_USAGE_AUTO;
     imageAllocCreateInfo.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    
+
+    // 瞬态附件优先惰性分配（对应 Metal Memoryless，片上/零持久内存）
+    if (imageCreateInfo.usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)
+    {
+        imageAllocCreateInfo.preferredFlags |= VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
+    }
+
     // MoltenVK/macOS 上深度格式图像的 vkGetImageMemoryRequirements2 可能返回
     // memoryTypeBits=0，强制专用分配作为 workaround
     if (IsDepthStencilFormat(imageCreateInfo.format))
@@ -921,8 +927,13 @@ case kTexFormatRGBA32Float:
  */
 VkImageUsageFlags VulkanBufferUtil::ConvertTextureUsage(TextureUsage textureUsage, VkFormat format)
 {
-    VkImageUsageFlags flags = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    const bool isTransient =
+        (textureUsage & TextureUsage::TextureUsageMemoryless) != static_cast<TextureUsage>(0);
+
+    // 瞬态附件（Memoryless）只能作为 render pass attachment 使用，不能加
+    // transfer/sample/storage 用途（VUID-VkImageCreateInfo-usage-00963）。
+    VkImageUsageFlags flags = isTransient ? 0
+        : (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
 
     if ((textureUsage & TextureUsage::TextureUsageShaderRead) != static_cast<TextureUsage>(0))
     {
@@ -947,6 +958,12 @@ VkImageUsageFlags VulkanBufferUtil::ConvertTextureUsage(TextureUsage textureUsag
         {
             flags |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         }
+    }
+
+    if ((textureUsage & TextureUsage::TextureUsageMemoryless) != static_cast<TextureUsage>(0))
+    {
+        // 瞬态附件（对应 Metal Memoryless）：仅片上/惰性分配，load/store 必须 DONT_CARE
+        flags |= VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
     }
 
     return flags;
