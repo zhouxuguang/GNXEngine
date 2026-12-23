@@ -240,6 +240,7 @@ public:
     void Resize(uint32_t width, uint32_t height) override
     {
         AppFrameWork::Resize(width, height);
+        SetVSync(false);
         if (width && height)
             SceneManager::GetInstance()->GetCamera("MainCamera")->SetLens(mFovY, width, height, 0.1f, 500.0f);
     }
