@@ -297,13 +297,34 @@ bool BakeBistroScene(const fs::path& fbx, const fs::path& destination)
     for (unsigned i = 0; i < source->mNumLights; ++i)
     {
         const auto& light = *source->mLights[i];
-        if (light.mType != aiLightSource_DIRECTIONAL && light.mType != aiLightSource_POINT)
+        const char* type = nullptr;
+        switch (light.mType)
+        {
+            case aiLightSource_DIRECTIONAL: type = "directional"; break;
+            case aiLightSource_POINT:       type = "point";       break;
+            case aiLightSource_SPOT:        type = "spot";        break;
+            default: break;
+        }
+        if (!type)
+        {
+            std::cout << "Bistro skip unsupported light " << light.mName.C_Str() << '\n';
             continue;
-        const auto& world = transforms.at(light.mName.C_Str());
+        }
+
+        // 灯光通常有同名节点承载其世界变换；缺失时回退到单位变换，避免 .at() 抛异常中断烘焙。
+        aiMatrix4x4 world;
+        if (const auto found = transforms.find(light.mName.C_Str()); found != transforms.end())
+            world = found->second;
         const aiMatrix3x3 basis(world);
-        lights.push_back({{"type", light.mType == aiLightSource_DIRECTIONAL ? "directional" : "point"},
-                          {"position", Vector(world * light.mPosition)}, {"direction", Vector(basis * light.mDirection)},
-                          {"color", {light.mColorDiffuse.r, light.mColorDiffuse.g, light.mColorDiffuse.b}}});
+
+        json baked = {{"type", type},
+                      {"position", Vector(world * light.mPosition)},
+                      {"direction", Vector(basis * light.mDirection)},
+                      {"color", {light.mColorDiffuse.r, light.mColorDiffuse.g, light.mColorDiffuse.b}},
+                      {"attenuation", {light.mAttenuationConstant, light.mAttenuationLinear,
+                                       light.mAttenuationQuadratic}},
+                      {"cone", {light.mAngleInnerCone, light.mAngleOuterCone}}};
+        lights.push_back(std::move(baked));
     }
 
     // The manifest only refers to complete assets. Changed meshes get new paths,

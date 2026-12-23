@@ -49,6 +49,12 @@ struct CameraFrame
 
 constexpr double kCameraPlaybackSpeed = 0.2;
 
+// FBX 灯光强度为 Falcor 物理单位（太阳 ≈110，室内点光 ≈280）。
+// 引擎延迟光照输出经 ACES 直接色调映射、无独立曝光项，这里用统一曝光系数
+// 把物理强度映射到 ACES 舒适的亮度区间，并以当前太阳观感为锚点（2.6 / 110.1）。
+// 对所有灯光一视同仁，保证相对亮度与源数据一致。
+constexpr float kLightExposure = 2.6f / 110.1f;
+
 const char* GetBackendName(RenderDeviceType type)
 {
     switch (type)
@@ -319,30 +325,69 @@ private:
 
     void CreateLights(SceneManager& scene, const json& lights)
     {
-        bool hasSun = false;
+        // 从 FBX 二次衰减系数推导线性衰减终点：距离 falloffEnd 处物理衰减
+        // 1/(q*d^2) 降到约 1%（q 为二次衰减系数，Bistro 点光 q=2 → falloffEnd≈7）。
+        const auto deriveFalloffEnd = [](const json& light)
+        {
+            float quadratic = 2.0f;
+            if (light.contains("attenuation") && light.at("attenuation").is_array() &&
+                light.at("attenuation").size() > 2)
+                quadratic = light.at("attenuation")[2].get<float>();
+            constexpr float kMinAttenuation = 0.01f;
+            return quadratic > 0.0f ? std::sqrt(1.0f / (quadratic * kMinAttenuation)) : 20.0f;
+        };
+
+        // 从外锥角推导聚光指数：锥角边缘 spotDot=cos(outer) 处衰减到约 1%。
+        const auto deriveSpotPower = [](const json& light)
+        {
+            float outer = 1.0f;
+            if (light.contains("cone") && light.at("cone").is_array() && light.at("cone").size() > 1)
+                outer = light.at("cone")[1].get<float>();
+            const float cosOuter = std::max(std::cos(outer), 1e-3f);
+            return std::log(0.01f) / std::log(std::max(cosOuter, 1e-3f));
+        };
+
+        LOG_INFO("Bistro creating %zu lights", lights.size());
         for (size_t i = 0; i < lights.size(); ++i)
         {
             const auto& light = lights.at(i);
-            const auto radiance = ReadVector(light.at("color"));
-            const float intensity = std::max({radiance.x, radiance.y, radiance.z, 1.0f});
-            const Vector3f color = radiance / intensity;
-            if (light.at("type") == "directional" && !hasSun)
+            const std::string type = light.at("type").get<std::string>();
+            const Vector3f radiance = ReadVector(light.at("color"));
+            const float maxComponent = std::max({radiance.x, radiance.y, radiance.z, 1e-6f});
+            const Vector3f color = radiance / maxComponent;
+            const float strengthValue = maxComponent * kLightExposure;
+            const Vector3f strength(strengthValue, strengthValue, strengthValue);
+
+            if (type == "directional")
             {
-                auto* sun = static_cast<DirectionLight*>(scene.CreateLight("Sun", Light::DirectionLight));
+                auto* sun = static_cast<DirectionLight*>(
+                    scene.CreateLight("Sun " + std::to_string(i), Light::DirectionLight));
                 sun->setDirection(-ReadVector(light.at("direction")).Normalize());
                 sun->setColor(color);
-                sun->setStrength(Vector3f(2.6f, 2.6f, 2.6f));
-                hasSun = true;
+                sun->setStrength(strength);
             }
-            else if (light.at("type") == "point")
+            else if (type == "point")
             {
                 auto* point = static_cast<PointLight*>(
                     scene.CreateLight("Bistro light " + std::to_string(i), Light::PointLight));
                 point->setPosition(ReadVector(light.at("position")));
                 point->setColor(color);
-                point->setStrength(Vector3f(2.0f, 2.0f, 2.0f));
+                point->setStrength(strength);
                 point->setFalloffStart(0.0f);
-                point->setFalloffEnd(8.0f);
+                point->setFalloffEnd(deriveFalloffEnd(light));
+            }
+            else if (type == "spot")
+            {
+                auto* spot = static_cast<SpotLight*>(
+                    scene.CreateLight("Bistro light " + std::to_string(i), Light::SpotLight));
+                spot->setPosition(ReadVector(light.at("position")));
+                // SpotLight.mDirection 存前向（出射）方向；direction 字段即 FBX 的 travel 方向。
+                spot->setDirection(ReadVector(light.at("direction")).Normalize());
+                spot->setColor(color);
+                spot->setStrength(strength);
+                spot->setFalloffStart(0.0f);
+                spot->setFalloffEnd(deriveFalloffEnd(light));
+                spot->setSpotPower(deriveSpotPower(light));
             }
         }
     }
