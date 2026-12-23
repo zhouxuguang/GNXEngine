@@ -405,8 +405,11 @@ private:
     std::vector<MaterialPtr> LoadMaterials(const json& source)
     {
         const auto white = ImageTextureUtil::CreateAOTexture();
+        // 无贴图材质作为不透明或半透明介质的 fallback：alpha 必须为 1，
+        // 否则 WBOIT 会按 baseColor.a 把材质整体 discard。
+        const auto opaqueWhite = CreateSolidTexture(0xffffffffu);
         const std::array<RCTexture2DPtr, 4> fallback = {
-            white, ImageTextureUtil::CreateNormalTexture(),
+            opaqueWhite, ImageTextureUtil::CreateNormalTexture(),
             ImageTextureUtil::CreateMetalRoughTexture(), CreateSolidTexture(0x000000ff)};
         const std::array<const char*, 4> slots = {
             "diffuseTexture", "normalTexture", "roughnessTexture", "emissiveTexture"};
@@ -416,11 +419,26 @@ private:
         {
             auto material = std::make_shared<Material>();
             material->SetName(imported.at("name").get<std::string>());
+            const bool transparent = imported.value("alphaMode", std::string()) == "BLEND";
+            if (transparent)
+            {
+                material->SetAlphaMode(Material::AlphaMode::Blend);
+                material->SetOpacity(imported.value("opacity", 1.0f));
+                // FBX 使用 specular 工作流，半透明介质按电介质处理。
+                material->SetMetallicFactor(imported.value("metallic", 0.0f));
+                if (imported.contains("roughness"))
+                    material->SetRoughnessFactor(imported.at("roughness").get<float>());
+                if (imported.contains("baseColor"))
+                {
+                    const auto color = imported.at("baseColor").get<std::array<float, 3>>();
+                    material->SetBaseColorFactor(Vector4f(color[0], color[1], color[2], 1.0f));
+                }
+            }
             const auto textures = imported.at("textures").get<std::array<std::string, 4>>();
             for (size_t slot = 0; slot < slots.size(); ++slot)
             {
                 const auto texture = textures[slot].empty() ? nullptr : LoadTexture(textures[slot]);
-                if (slot == 0 && texture && texture->GetTextureFormat() == kTexFormatDXT5_SRGB)
+                if (!transparent && slot == 0 && texture && texture->GetTextureFormat() == kTexFormatDXT5_SRGB)
                     material->SetValue("alphaMask", 1.0f);
                 material->SetTexture(slots[slot], texture ? texture : fallback[slot], sampler);
             }

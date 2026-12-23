@@ -22,7 +22,7 @@ The same command converts the source textures to `.texture` and bakes the bundle
 
 Run without arguments to open the exterior. A baked scene name such as `BistroInterior_Wine` or a `.scene.json` path selects another scene. Use `--static` before the scene name for manual camera controls and the exterior café entrance view. Append `eyeX eyeY eyeZ targetX targetY targetZ` to select a custom manual view. Rebake scenes created before camera playback was added.
 
-Foliage uses alpha masking. Glass and the wine variant use the engine's raster materials and do not reproduce Falcor's refraction or volume absorption.
+Foliage uses alpha masking. Translucent materials (glass, water, ice and the wine variant) are rendered with Weighted Blended Order-Independent Transparency (McGuire & Bavoil 2013) and forward PBR shading. Bistro's wine volume absorption is approximated by base-color transmission tints; refraction is not simulated.
 
 FXAA is enabled by default. Press `F2` to toggle it during camera playback or in a manual view.
 The ImGui overlay shows the active RHI backend, FPS, and average frame time.

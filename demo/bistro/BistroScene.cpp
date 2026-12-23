@@ -252,7 +252,53 @@ json BakeMaterial(const aiMaterial& material, const fs::path& assets)
         }
         textures.push_back(bakedPath);
     }
-    return {{"name", material.GetName().C_Str()}, {"textures", std::move(textures)}};
+    json result = {{"name", material.GetName().C_Str()}, {"textures", std::move(textures)}};
+
+    // FBX 的 Opacity 是材料的覆盖率（1 为不透明），半透明材质进入 WBOIT 前向路径。
+    float opacity = 1.0f;
+    if (material.Get(AI_MATKEY_OPACITY, opacity) == AI_SUCCESS && opacity < 0.999f)
+    {
+        result["alphaMode"] = "BLEND";
+        result["opacity"] = std::clamp(opacity, 0.0f, 1.0f);
+    }
+    float metallic = 0.0f;
+    if (material.Get(AI_MATKEY_METALLIC_FACTOR, metallic) == AI_SUCCESS)
+        result["metallic"] = metallic;
+    float roughness = 0.0f;
+    if (material.Get(AI_MATKEY_ROUGHNESS_FACTOR, roughness) == AI_SUCCESS)
+        result["roughness"] = std::clamp(roughness, 0.0f, 1.0f);
+
+    // BistroInterior_Wine.pyscene 用体积吸收描述酒/饮料的颜色，FBX 中没有对应颜色信息。
+    // WBOIT 是部分覆盖近似，这里把吸收系数 exp(-sigma_a * 名义厚度) 折算成透射色，
+    // 同时采用 pyscene 对 roughness 的覆盖值。
+    struct TransmissionOverride
+    {
+        std::array<float, 3> absorption;
+        float thickness;
+        float roughness;
+    };
+    static const std::unordered_map<std::string, TransmissionOverride> transmissionOverrides = {
+        {"TransparentGlassWine", {{102.68063f, 168.015f, 246.80438f}, 0.008f, 0.0f}},
+        {"Beer", {{11.78552f, 25.45862f, 58.37241f}, 0.03f, 0.0f}},
+        {"Water", {{0.0f, 0.0f, 0.0f}, 0.0f, 0.0f}},
+        {"Ice", {{0.0f, 0.0f, 0.0f}, 0.0f, 0.1f}},
+        {"Red_Wine", {{117.13133f, 251.91133f, 294.33867f}, 0.01f, 0.0f}},
+        {"White_Wine", {{12.28758f, 16.51818f, 20.30273f}, 0.04f, 0.0f}},
+    };
+    if (opacity < 0.999f)
+    {
+        const auto found = transmissionOverrides.find(material.GetName().C_Str());
+        if (found != transmissionOverrides.end())
+        {
+            const auto& over = found->second;
+            result["roughness"] = over.roughness;
+            result["baseColor"] = {
+                std::exp(-over.absorption[0] * over.thickness),
+                std::exp(-over.absorption[1] * over.thickness),
+                std::exp(-over.absorption[2] * over.thickness)};
+        }
+    }
+    return result;
 }
 }
 
