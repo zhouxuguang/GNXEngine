@@ -128,8 +128,12 @@ RenderCore::RCTexturePtr TransientResources::acquireTexture(const FrameGraphText
 
     if (!texture)
     {
-        constexpr auto usage = RenderCore::TextureUsage::TextureUsageShaderRead |
-                               RenderCore::TextureUsage::TextureUsageRenderTarget;
+        // memoryless 纹理不能采样，只能作为 render pass attachment，因此不带 ShaderRead。
+        const auto usage = desc.memoryless
+            ? (RenderCore::TextureUsage::TextureUsageRenderTarget |
+               RenderCore::TextureUsage::TextureUsageMemoryless)
+            : (RenderCore::TextureUsage::TextureUsageShaderRead |
+               RenderCore::TextureUsage::TextureUsageRenderTarget);
         if (desc.depth == 1)
         {
             texture = mRenderDevice->CreateTexture2D(desc.format, usage, desc.extent.width,

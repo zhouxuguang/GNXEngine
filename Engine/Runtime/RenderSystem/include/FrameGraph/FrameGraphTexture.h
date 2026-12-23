@@ -17,6 +17,10 @@ public:
 		uint32_t numMipLevels = 1;
 		uint32_t layers = 1;
 		RenderCore::TextureFormat format = RenderCore::kTexFormatInvalid;
+		// 片上瞬态渲染目标（对应 Metal Memoryless / Vulkan Transient）。
+		// 仅适用于「单 pass 内写完即弃、不被任何 shader 采样」的中间 RT；
+		// 绑定到 RenderPass 时 load/store 会被后端强制为 DONT_CARE。
+		bool memoryless = false;
 
 		// 便捷的名称设置方法
 		void SetName(const char* str)
