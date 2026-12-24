@@ -214,8 +214,6 @@ void MeshDrawUtil::DrawMeshDepthOnly(const Mesh& mesh, const RenderInfo& renderI
         renderEncoder->SetVertexUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
         renderEncoder->SetVertexUniformBuffer("cbPerObject", renderInfo.objectUBO);
         
-        renderEncoder->SetFragmentUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
-        
         // 【关键优化】只绑定位置属性，跳过法线、纹理坐标等
         // GPU只读取位置数据，减少内存带宽和顶点着色器的工作量
         renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelPosition].offset, 0);
@@ -253,8 +251,6 @@ void MeshDrawUtil::DrawSkinnedMeshDepthOnly(const SkinnedMesh& mesh, const Rende
         
         renderEncoder->SetVertexUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
         renderEncoder->SetVertexUniformBuffer("cbPerObject", renderInfo.objectUBO);
-        
-        renderEncoder->SetFragmentUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
         
         // 蒙皮网格需要绑定骨骼动画数据
         if (hasBoneData && renderInfo.skinnedMatrixUBO)
@@ -303,8 +299,6 @@ void MeshDrawUtil::DrawMeshFeedback(const Mesh& mesh, const RenderInfo& renderIn
         renderEncoder->SetVertexUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
         renderEncoder->SetVertexUniformBuffer("cbPerObject", renderInfo.objectUBO);
 
-        renderEncoder->SetFragmentUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
-
         // VT feedback uniform
         if (renderInfo.feedbackUBO)
         {
@@ -344,8 +338,6 @@ void MeshDrawUtil::DrawSkinnedMeshFeedback(const SkinnedMesh& mesh, const Render
 
         renderEncoder->SetVertexUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
         renderEncoder->SetVertexUniformBuffer("cbPerObject", renderInfo.objectUBO);
-
-        renderEncoder->SetFragmentUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
 
         // VT feedback uniform
         if (renderInfo.feedbackUBO)
@@ -404,8 +396,6 @@ void MeshDrawUtil::DrawMeshBasePass(const Mesh& mesh, const RenderInfo& renderIn
 		// 设置必要的uniform
 		renderEncoder->SetVertexUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
 		renderEncoder->SetVertexUniformBuffer("cbPerObject", renderInfo.objectUBO);
-
-		renderEncoder->SetFragmentUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
 
 		// 绑定顶点属性
 		renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelPosition].offset, 0);
@@ -515,7 +505,6 @@ void MeshDrawUtil::DrawMeshDepthOnlyIndirect(const Mesh& mesh, int subMeshIndex,
 
     renderEncoder->SetVertexUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
     renderEncoder->SetVertexUniformBuffer("cbPerObject", renderInfo.objectUBO);
-    renderEncoder->SetFragmentUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
 
     renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelPosition].offset, 0);
 
@@ -547,7 +536,6 @@ void MeshDrawUtil::DrawMeshBasePassIndirect(const Mesh& mesh, int subMeshIndex, 
 
     renderEncoder->SetVertexUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
     renderEncoder->SetVertexUniformBuffer("cbPerObject", renderInfo.objectUBO);
-    renderEncoder->SetFragmentUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
 
     renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelPosition].offset, 0);
     renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelNormal].offset, 1);
