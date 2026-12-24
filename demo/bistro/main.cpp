@@ -47,7 +47,7 @@ struct CameraFrame
     Vector3f up;
 };
 
-constexpr double kCameraPlaybackSpeed = 0.2;
+constexpr double kCameraPlaybackSpeed = 1.0;
 
 // FBX 灯光强度为 Falcor 物理单位（太阳 ≈110，室内点光 ≈280）。
 // 引擎延迟光照输出经 ACES 直接色调映射、无独立曝光项，这里用统一曝光系数
@@ -132,16 +132,16 @@ RCTexture2DPtr CreateSolidTexture(uint32_t rgba)
 class BistroDemo : public GNXEngine::AppFrameWork
 {
 public:
-    BistroDemo(fs::path model, fs::path assets, std::optional<View> view, bool playCamera)
+    BistroDemo(std::vector<fs::path> scenes, fs::path assets, std::optional<View> view, bool playCamera)
         : AppFrameWork(GNXEngine::WindowProps("GNXEngine_Bistro", 1280, 720)),
-          mModel(std::move(model)), mAssets(std::move(assets)), mView(view), mPlayCamera(playCamera)
+          mScenes(std::move(scenes)), mAssets(std::move(assets)), mView(view), mPlayCamera(playCamera)
     {
     }
 
     void Initlize() override
     {
         auto* scene = SceneManager::GetInstance();
-        auto camera = scene->CreateCamera("MainCamera");
+        scene->CreateCamera("MainCamera");
         auto loadEnv = [&](const char* name)
         {
             return ImageTextureUtil::LoadTextureAssetCube((mAssets / name).string());
@@ -160,10 +160,34 @@ public:
         scene->SetIBLTextures(irradiance, prefilter, brdf);
         scene->SetFXAAEnabled(true);
 
-        std::ifstream input(mModel, std::ios::binary);
+        if (!LoadScene(mScenes[0]))
+        {
+            GNXEngine::GetRenderWindow()->RequestClose();
+            return;
+        }
+
+        SetImGuiEnabled(true);
+        mReady = true;
+    }
+
+    // 加载并切换到指定场景：清空当前场景，重新解析相机动画 / 灯光 / 网格 / 节点。
+    bool LoadScene(const fs::path& model)
+    {
+        auto* scene = SceneManager::GetInstance();
+        scene->ClearScene();
+
+        std::ifstream input(model, std::ios::binary);
         const json source = json::parse(input);
         if (source.at("version") != 1)
-            throw std::runtime_error("Unsupported Bistro scene version");
+        {
+            LOG_ERROR("Unsupported Bistro scene version: %s", model.string().c_str());
+            return false;
+        }
+
+        mCameraFrames.clear();
+        mCameraDuration = 0.0;
+        mCameraTime = 0.0;
+
         View view{Vector3f(0, 2, 8), Vector3f(0, 1.5f, 0)};
         Vector3f up(0, 1, 0);
         const auto& cameras = source.at("cameras");
@@ -178,7 +202,10 @@ public:
                     mCameraFrames.push_back({ReadVector(frame.at("eye")), ReadVector(frame.at("direction")),
                                              ReadVector(frame.at("up"))});
                 if (mCameraDuration <= 0 || mCameraFrames.size() < 2)
-                    throw std::runtime_error("Invalid baked camera motion");
+                {
+                    LOG_ERROR("Invalid baked camera motion: %s", model.string().c_str());
+                    return false;
+                }
                 scene->DestroyCameraController();
                 LOG_INFO("Bistro camera animation %s: %.3f source seconds, %.3f playback seconds",
                          motion.at("name").get<std::string>().c_str(), mCameraDuration,
@@ -208,6 +235,11 @@ public:
                 mFovY = std::clamp(verticalFov * (180.0f / 3.14159265f), 38.0f, 75.0f);
             }
         }
+
+        auto camera = scene->GetCamera("MainCamera");
+        if (!camera)
+            return false;
+
         if (mCameraFrames.empty())
         {
             camera->LookAt(view.eye, view.target, up);
@@ -218,13 +250,19 @@ public:
         {
             ApplyCameraMotion(*camera, 0);
         }
+
+        // 切换场景后按当前视口重新应用 FOV（不同场景的 horizontalFov 可能不同）。
+        const Vector2i viewSize = camera->GetViewSize();
+        if (viewSize.x > 0 && viewSize.y > 0)
+            camera->SetLens(mFovY, viewSize.x, viewSize.y, 0.1f, 500.0f);
+
         CreateLights(*scene, source.at("lights"));
 
         const auto materials = LoadMaterials(source.at("materials"));
         std::vector<SceneMesh> meshes;
         for (const auto& entry : source.at("meshes"))
         {
-            meshes.push_back({LoadMesh(mModel.parent_path() / entry.at("asset").get<std::string>()),
+            meshes.push_back({LoadMesh(model.parent_path() / entry.at("asset").get<std::string>()),
                               materials.at(entry.at("material").get<size_t>())});
         }
         size_t nodeCount = 0;
@@ -232,15 +270,14 @@ public:
         AddNodes(*scene->GetRootNode(), source.at("root"), meshes, nodeCount, triangleCount);
         LOG_INFO("Bistro loaded %zu FBX nodes, %zu engine mesh assets and %zu placed triangles",
                  nodeCount, meshes.size(), triangleCount);
-        SetImGuiEnabled(true);
-        LOG_INFO("Bistro scene ready: %s", mModel.string().c_str());
-        mReady = true;
+        LOG_INFO("Bistro scene ready: %s", model.string().c_str());
+        return true;
     }
 
     void Resize(uint32_t width, uint32_t height) override
     {
         AppFrameWork::Resize(width, height);
-        SetVSync(false);
+        SetVSync(true);
         if (width && height)
             SceneManager::GetInstance()->GetCamera("MainCamera")->SetLens(mFovY, width, height, 0.1f, 500.0f);
     }
@@ -258,7 +295,17 @@ public:
             mCameraTime = std::min(mCameraTime + delta * kCameraPlaybackSpeed, mCameraDuration);
             ApplyCameraMotion(*scene->GetCamera("MainCamera"), mCameraTime);
             if (mCameraTime == mCameraDuration)
+            {
                 LOG_INFO("Bistro camera animation finished");
+                // 当前场景浏览完，自动切换到队列中的下一个场景继续浏览。
+                if (mSceneIndex + 1 < mScenes.size())
+                {
+                    ++mSceneIndex;
+                    LOG_INFO("Bistro switching to scene %zu/%zu: %s", mSceneIndex + 1,
+                             mScenes.size(), mScenes[mSceneIndex].string().c_str());
+                    LoadScene(mScenes[mSceneIndex]);
+                }
+            }
         }
         scene->Update(static_cast<float>(delta));
         if (GetImGui())
@@ -453,7 +500,8 @@ private:
         return materials;
     }
 
-    fs::path mModel;
+    std::vector<fs::path> mScenes;   // 场景队列（按顺序依次浏览）
+    size_t mSceneIndex = 0;          // 当前场景索引
     fs::path mAssets;
     std::optional<View> mView;
     bool mPlayCamera;
@@ -497,17 +545,39 @@ int main(int argc, char** argv)
             view = View{Vector3f(std::stof(args[0]), std::stof(args[1]), std::stof(args[2])),
                         Vector3f(std::stof(args[3]), std::stof(args[4]), std::stof(args[5]))};
         }
-        fs::path model = arguments > 0 ? fs::path(argv[sceneArg]) : fs::path("BistroExterior");
-        if (fs::is_directory(model))
-            model = "BistroExterior";
-        if (model.extension() != ".json")
-            model = assets / "Scenes" / (model.stem().string() + ".scene.json");
-        if (!fs::is_regular_file(model))
+        // 将场景名/路径解析为烘焙后的 .scene.json 路径
+        const auto resolveScene = [&](const fs::path& name) -> fs::path
         {
-            std::cerr << "Baked Bistro scene not found: " << model << ". Run bistro --bake <Bistro directory>.\n";
-            return 1;
+            fs::path scene = name;
+            if (fs::is_directory(scene))
+                scene = "BistroExterior";
+            if (scene.extension() != ".json")
+                scene = assets / "Scenes" / (scene.stem().string() + ".scene.json");
+            return scene;
+        };
+
+        std::vector<fs::path> scenes;
+        if (arguments > 0)
+        {
+            // 命令行指定场景：只浏览该场景
+            scenes.push_back(resolveScene(fs::path(argv[sceneArg])));
         }
-        BistroDemo demo(std::move(model), assets, view, playCamera);
+        else
+        {
+            // 默认：室外浏览完自动切换到室内继续浏览
+            scenes.push_back(resolveScene("BistroExterior"));
+            scenes.push_back(resolveScene("BistroInterior"));
+        }
+        for (const auto& scene : scenes)
+        {
+            if (!fs::is_regular_file(scene))
+            {
+                std::cerr << "Baked Bistro scene not found: " << scene
+                          << ". Run bistro --bake <Bistro directory>.\n";
+                return 1;
+            }
+        }
+        BistroDemo demo(std::move(scenes), assets, view, playCamera);
         demo.RunLoop();
         return demo.Ready() ? 0 : 1;
     }
