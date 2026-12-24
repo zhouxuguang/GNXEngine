@@ -12,12 +12,103 @@
 #include "MTLTextureBase.h"
 #include "MTLRCBuffer.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
+#include <chrono>
+
 NAMESPACE_RENDERCORE_BEGIN
+
+namespace
+{
+// 绑定统计（诊断用，GNX_BIND_STATS=1 开启）
+struct BindingStats
+{
+    uint64_t gfxPipelineCalls = 0, gfxPipelineSkipped = 0;
+    uint64_t vertexBufferCalls = 0, vertexBufferSkipped = 0;
+    uint64_t vertexUniformCalls = 0, vertexUniformSkipped = 0;
+    uint64_t fragmentUniformCalls = 0, fragmentUniformSkipped = 0;
+    uint64_t storageBufferCalls = 0, storageBufferSkipped = 0;
+    uint64_t fragmentTextureCalls = 0, fragmentTextureSkipped = 0;
+    uint64_t fragmentSamplerCalls = 0, fragmentSamplerSkipped = 0;
+    uint64_t vertexTextureCalls = 0, vertexTextureSkipped = 0;
+    uint64_t vertexSamplerCalls = 0, vertexSamplerSkipped = 0;
+};
+
+BindingStats gBindStats;
+
+bool BindingStatsEnabled()
+{
+    static const bool enabled = [] {
+        const char* v = std::getenv("GNX_BIND_STATS");
+        return v && v[0] != '0';
+    }();
+    return enabled;
+}
+} // namespace
+
+#define BIND_STAT_CALLS(name) do { if (BindingStatsEnabled()) ++gBindStats.name##Calls; } while (0)
+#define BIND_STAT_SKIP(name)  do { if (BindingStatsEnabled()) ++gBindStats.name##Skipped; } while (0)
+
+void ReportBindingStats()
+{
+    if (!BindingStatsEnabled())
+        return;
+
+    // 帧率统计（每 60 帧调用一次）
+    static auto lastReportTime = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const double elapsedMs = std::chrono::duration<double, std::milli>(now - lastReportTime).count();
+    lastReportTime = now;
+    std::printf("[FrameStats] 60 frames in %.2f ms => avg %.2f ms/frame (%.1f FPS)\n",
+                elapsedMs, elapsedMs / 60.0, 60000.0 / elapsedMs);
+
+    const BindingStats& s = gBindStats;
+    std::printf(
+        "[BindStats] gfxPipeline=%llu/%llu skip=%llu | vtxBuffer=%llu/%llu skip=%llu | "
+        "vtxUBO=%llu/%llu skip=%llu | fragUBO=%llu/%llu skip=%llu | "
+        "storageBuf=%llu/%llu skip=%llu | fragTex=%llu/%llu skip=%llu | "
+        "fragSam=%llu/%llu skip=%llu | vtxTex=%llu/%llu skip=%llu | vtxSam=%llu/%llu skip=%llu\n",
+        (unsigned long long)s.gfxPipelineCalls, (unsigned long long)(s.gfxPipelineCalls - s.gfxPipelineSkipped), (unsigned long long)s.gfxPipelineSkipped,
+        (unsigned long long)s.vertexBufferCalls, (unsigned long long)(s.vertexBufferCalls - s.vertexBufferSkipped), (unsigned long long)s.vertexBufferSkipped,
+        (unsigned long long)s.vertexUniformCalls, (unsigned long long)(s.vertexUniformCalls - s.vertexUniformSkipped), (unsigned long long)s.vertexUniformSkipped,
+        (unsigned long long)s.fragmentUniformCalls, (unsigned long long)(s.fragmentUniformCalls - s.fragmentUniformSkipped), (unsigned long long)s.fragmentUniformSkipped,
+        (unsigned long long)s.storageBufferCalls, (unsigned long long)(s.storageBufferCalls - s.storageBufferSkipped), (unsigned long long)s.storageBufferSkipped,
+        (unsigned long long)s.fragmentTextureCalls, (unsigned long long)(s.fragmentTextureCalls - s.fragmentTextureSkipped), (unsigned long long)s.fragmentTextureSkipped,
+        (unsigned long long)s.fragmentSamplerCalls, (unsigned long long)(s.fragmentSamplerCalls - s.fragmentSamplerSkipped), (unsigned long long)s.fragmentSamplerSkipped,
+        (unsigned long long)s.vertexTextureCalls, (unsigned long long)(s.vertexTextureCalls - s.vertexTextureSkipped), (unsigned long long)s.vertexTextureSkipped,
+        (unsigned long long)s.vertexSamplerCalls, (unsigned long long)(s.vertexSamplerCalls - s.vertexSamplerSkipped), (unsigned long long)s.vertexSamplerSkipped);
+    std::fflush(stdout);
+    gBindStats = BindingStats();
+}
 
 MTLRenderEncoder::MTLRenderEncoder(id<MTLRenderCommandEncoder> renderEncoder, const FrameBufferFormat& frameBufferFormat)
 {
     mRenderEncoder = renderEncoder;
     mFrameBufferFormat = frameBufferFormat;
+
+    // 绑定去重缓存：初始为未绑定状态（nil）
+    ClearBindingCache();
+}
+
+void MTLRenderEncoder::ClearBindingCache()
+{
+    for (int i = 0; i < kMaxBufferBindings; ++i)
+    {
+        mVertexBuffers[i] = nil;
+        mVertexBufferOffsets[i] = 0;
+        mFragmentBuffers[i] = nil;
+    }
+    for (int i = 0; i < kMaxTextureBindings; ++i)
+    {
+        mVertexTextures[i] = nil;
+        mFragmentTextures[i] = nil;
+    }
+    for (int i = 0; i < kMaxSamplerBindings; ++i)
+    {
+        mVertexSamplers[i] = nil;
+        mFragmentSamplers[i] = nil;
+    }
 }
 
 MTLRenderEncoder::~MTLRenderEncoder()
@@ -44,8 +135,10 @@ void MTLRenderEncoder::EndEncode()
  */
 void MTLRenderEncoder::SetGraphicsPipeline(GraphicsPipelinePtr graphicsPipeline)
 {
+    BIND_STAT_CALLS(gfxPipeline);
     if (graphicsPipeline && graphicsPipeline.get() == mMtlGraphicsPipeline.get())
     {
+        BIND_STAT_SKIP(gfxPipeline);
         if (mFillModeOverridden)
         {
             SetFillMode(mMtlGraphicsPipeline->GetDesc().fillMode);
@@ -61,6 +154,11 @@ void MTLRenderEncoder::SetGraphicsPipeline(GraphicsPipelinePtr graphicsPipeline)
     }
     mtlGraphicsPipeline->Generate(mFrameBufferFormat);
     mMtlGraphicsPipeline = mtlGraphicsPipeline;
+    
+    // 注意：此处不清理资源绑定缓存。Metal 的 buffer/texture/sampler 绑定状态在
+    // setRenderPipelineState 切换后仍然保留，且缓存按「真实槽位 + 对象指针」去重，
+    // 只要每个逻辑参数在使用前都通过 SetXxx 显式绑定，跨管线复用缓存就是安全的。
+    // 清理缓存反而会让频繁切换材质（管线）的 BasePass 反复重绑 cbPerCamera / 顶点缓冲等。
     
     if (mtlGraphicsPipeline->IsMeshPipeline())
     {
@@ -123,6 +221,7 @@ void MTLRenderEncoder::SetFillMode(FillMode fillMode)
  */
 void MTLRenderEncoder::SetVertexBuffer(RCBufferPtr buffer, uint32_t offset, int index)
 {
+    BIND_STAT_CALLS(vertexBuffer);
     if (buffer == nullptr)
     {
         return;
@@ -132,11 +231,29 @@ void MTLRenderEncoder::SetVertexBuffer(RCBufferPtr buffer, uint32_t offset, int 
     {
         return;
     }
-    [mRenderEncoder setVertexBuffer:mtlBuffer->GetMTLBuffer() offset:offset atIndex:index];
+
+    id<MTLBuffer> mtl = mtlBuffer->GetMTLBuffer();
+    if (!mtl)
+    {
+        return;
+    }
+
+    if (index >= 0 && index < kMaxBufferBindings)
+    {
+        if (mVertexBuffers[index] == mtl && mVertexBufferOffsets[index] == offset)
+        {
+            BIND_STAT_SKIP(vertexBuffer);
+            return;
+        }
+        mVertexBuffers[index] = mtl;
+        mVertexBufferOffsets[index] = offset;
+    }
+    [mRenderEncoder setVertexBuffer:mtl offset:offset atIndex:index];
 }
 
 void MTLRenderEncoder::SetStorageBuffer(const std::string& resourceName, RCBufferPtr buffer, ShaderStage stage)
 {
+    BIND_STAT_CALLS(storageBuffer);
     if (!buffer || !mMtlGraphicsPipeline)
     {
         return;
@@ -160,7 +277,18 @@ void MTLRenderEncoder::SetStorageBuffer(const std::string& resourceName, RCBuffe
         realIndex = shader->GetVertexResourceBindIndex(resourceName);
         if (realIndex != InvalidBindingIndex)
         {
-            [mRenderEncoder setVertexBuffer:mtlBuffer->GetMTLBuffer() offset:0 atIndex:realIndex];
+            id<MTLBuffer> mtl = mtlBuffer->GetMTLBuffer();
+            if (realIndex < kMaxBufferBindings)
+            {
+                if (mVertexBuffers[realIndex] == mtl)
+                {
+                    BIND_STAT_SKIP(storageBuffer);
+                    return;
+                }
+                mVertexBuffers[realIndex] = mtl;
+                mVertexBufferOffsets[realIndex] = 0;
+            }
+            [mRenderEncoder setVertexBuffer:mtl offset:0 atIndex:realIndex];
         }
     }
     else if (stage == ShaderStage_Fragment)
@@ -168,7 +296,17 @@ void MTLRenderEncoder::SetStorageBuffer(const std::string& resourceName, RCBuffe
         realIndex = shader->GetFragmentResourceBindIndex(resourceName);
         if (realIndex != InvalidBindingIndex)
         {
-            [mRenderEncoder setFragmentBuffer:mtlBuffer->GetMTLBuffer() offset:0 atIndex:realIndex];
+            id<MTLBuffer> mtl = mtlBuffer->GetMTLBuffer();
+            if (realIndex < kMaxBufferBindings)
+            {
+                if (mFragmentBuffers[realIndex] == mtl)
+                {
+                    BIND_STAT_SKIP(storageBuffer);
+                    return;
+                }
+                mFragmentBuffers[realIndex] = mtl;
+            }
+            [mRenderEncoder setFragmentBuffer:mtl offset:0 atIndex:realIndex];
         }
     }
     else if (stage == ShaderStage_Mesh)
@@ -203,6 +341,7 @@ void MTLRenderEncoder::SetStorageBuffer(const std::string& resourceName, RCBuffe
  */
 void MTLRenderEncoder::SetVertexUniformBuffer(UniformBufferPtr buffer, int index)
 {
+    BIND_STAT_CALLS(vertexUniform);
     if (!buffer)
     {
         return;
@@ -218,10 +357,23 @@ void MTLRenderEncoder::SetVertexUniformBuffer(UniformBufferPtr buffer, int index
     MTLUniformBuffer *mtlBuffer = (MTLUniformBuffer *)buffer.get();
     if (mtlBuffer->isBuffer())
     {
-        [mRenderEncoder setVertexBuffer:mtlBuffer->getMTLBuffer() offset:0 atIndex:realIndex];
+        id<MTLBuffer> mtl = mtlBuffer->getMTLBuffer();
+        if (realIndex >= 0 && realIndex < kMaxBufferBindings)
+        {
+            if (mVertexBuffers[realIndex] == mtl)
+            {
+                BIND_STAT_SKIP(vertexUniform);
+                return;
+            }
+            mVertexBuffers[realIndex] = mtl;
+            mVertexBufferOffsets[realIndex] = 0;
+        }
+        [mRenderEncoder setVertexBuffer:mtl offset:0 atIndex:realIndex];
     }
     else
     {
+        if (realIndex >= 0 && realIndex < kMaxBufferBindings)
+            mVertexBuffers[realIndex] = nil;
         const std::vector<uint8_t>& bufferData = mtlBuffer->getBufferData();
         [mRenderEncoder setVertexBytes:bufferData.data() length:bufferData.size() atIndex:realIndex];
     }
@@ -235,6 +387,7 @@ void MTLRenderEncoder::SetVertexUniformBuffer(UniformBufferPtr buffer, int index
  */
 void MTLRenderEncoder::SetFragmentUniformBuffer(UniformBufferPtr buffer, int index)
 {
+    BIND_STAT_CALLS(fragmentUniform);
     if (!buffer)
     {
         return;
@@ -248,10 +401,22 @@ void MTLRenderEncoder::SetFragmentUniformBuffer(UniformBufferPtr buffer, int ind
     MTLUniformBuffer *mtlBuffer = (MTLUniformBuffer *)buffer.get();
     if (mtlBuffer->isBuffer())
     {
-        [mRenderEncoder setFragmentBuffer: mtlBuffer->getMTLBuffer() offset:0 atIndex:index];
+        id<MTLBuffer> mtl = mtlBuffer->getMTLBuffer();
+        if (index >= 0 && index < kMaxBufferBindings)
+        {
+            if (mFragmentBuffers[index] == mtl)
+            {
+                BIND_STAT_SKIP(fragmentUniform);
+                return;
+            }
+            mFragmentBuffers[index] = mtl;
+        }
+        [mRenderEncoder setFragmentBuffer: mtl offset:0 atIndex:index];
     }
     else
     {
+        if (index >= 0 && index < kMaxBufferBindings)
+            mFragmentBuffers[index] = nil;
         const std::vector<uint8_t>& bufferData = mtlBuffer->getBufferData();
         [mRenderEncoder setFragmentBytes:bufferData.data() length:bufferData.size() atIndex:index];
     }
@@ -347,6 +512,7 @@ void MTLRenderEncoder::SetTaskUniformBuffer(const std::string& resourceName, Uni
 
 void MTLRenderEncoder::SetFragmentStorageTexture(const std::string& resourceName, RCTexturePtr texture)
 {
+    BIND_STAT_CALLS(fragmentTexture);
     MTLGraphicsShaderPtr shader = mMtlGraphicsPipeline->GetShader();
     if (!shader)
     {
@@ -361,17 +527,29 @@ void MTLRenderEncoder::SetFragmentStorageTexture(const std::string& resourceName
     
     if (!texture)
     {
+        if (texIndex < kMaxTextureBindings)
+            mFragmentTextures[texIndex] = nil;
         [mRenderEncoder setFragmentTexture:nil atIndex:texIndex];
     }
     else
     {
         id<MTLTexture> mtlTexture = std::dynamic_pointer_cast<MTLTextureBase>(texture)->getMTLTexture();
+        if (texIndex < kMaxTextureBindings)
+        {
+            if (mFragmentTextures[texIndex] == mtlTexture)
+            {
+                BIND_STAT_SKIP(fragmentTexture);
+                return;
+            }
+            mFragmentTextures[texIndex] = mtlTexture;
+        }
         [mRenderEncoder setFragmentTexture:mtlTexture atIndex:texIndex];
     }
 }
 
 void MTLRenderEncoder::SetVertexUniformBuffer(const std::string& resourceName, UniformBufferPtr buffer)
 {
+    BIND_STAT_CALLS(vertexUniform);
     if (!buffer)
     {
         return;
@@ -397,10 +575,23 @@ void MTLRenderEncoder::SetVertexUniformBuffer(const std::string& resourceName, U
     MTLUniformBuffer *mtlBuffer = (MTLUniformBuffer *)buffer.get();
     if (mtlBuffer->isBuffer())
     {
-        [mRenderEncoder setVertexBuffer:mtlBuffer->getMTLBuffer() offset:0 atIndex:realIndex];
+        id<MTLBuffer> mtl = mtlBuffer->getMTLBuffer();
+        if (realIndex < kMaxBufferBindings)
+        {
+            if (mVertexBuffers[realIndex] == mtl)
+            {
+                BIND_STAT_SKIP(vertexUniform);
+                return;
+            }
+            mVertexBuffers[realIndex] = mtl;
+            mVertexBufferOffsets[realIndex] = 0;
+        }
+        [mRenderEncoder setVertexBuffer:mtl offset:0 atIndex:realIndex];
     }
     else
     {
+        if (realIndex < kMaxBufferBindings)
+            mVertexBuffers[realIndex] = nil;
         const std::vector<uint8_t>& bufferData = mtlBuffer->getBufferData();
         [mRenderEncoder setVertexBytes:bufferData.data() length:bufferData.size() atIndex:realIndex];
     }
@@ -408,6 +599,7 @@ void MTLRenderEncoder::SetVertexUniformBuffer(const std::string& resourceName, U
 
 void MTLRenderEncoder::SetFragmentUniformBuffer(const std::string& resourceName, UniformBufferPtr buffer)
 {
+    BIND_STAT_CALLS(fragmentUniform);
     if (!buffer)
     {
         return;
@@ -433,10 +625,22 @@ void MTLRenderEncoder::SetFragmentUniformBuffer(const std::string& resourceName,
     MTLUniformBuffer *mtlBuffer = (MTLUniformBuffer *)buffer.get();
     if (mtlBuffer->isBuffer())
     {
-        [mRenderEncoder setFragmentBuffer: mtlBuffer->getMTLBuffer() offset:0 atIndex:realIndex];
+        id<MTLBuffer> mtl = mtlBuffer->getMTLBuffer();
+        if (realIndex < kMaxBufferBindings)
+        {
+            if (mFragmentBuffers[realIndex] == mtl)
+            {
+                BIND_STAT_SKIP(fragmentUniform);
+                return;
+            }
+            mFragmentBuffers[realIndex] = mtl;
+        }
+        [mRenderEncoder setFragmentBuffer: mtl offset:0 atIndex:realIndex];
     }
     else
     {
+        if (realIndex < kMaxBufferBindings)
+            mFragmentBuffers[realIndex] = nil;
         const std::vector<uint8_t>& bufferData = mtlBuffer->getBufferData();
         [mRenderEncoder setFragmentBytes:bufferData.data() length:bufferData.size() atIndex:realIndex];
     }
@@ -811,6 +1015,8 @@ void MTLRenderEncoder::DrawMeshTasksIndirect(RCBufferPtr buffer, uint32_t offset
 
 void MTLRenderEncoder::SetFragmentTextureAndSampler(const std::string& resourceName, RCTexturePtr texture, TextureSamplerPtr sampler)
 {
+    BIND_STAT_CALLS(fragmentTexture);
+    BIND_STAT_CALLS(fragmentSampler);
     MTLGraphicsShaderPtr shader = mMtlGraphicsPipeline->GetShader();
     if (!shader)
     {
@@ -826,12 +1032,29 @@ void MTLRenderEncoder::SetFragmentTextureAndSampler(const std::string& resourceN
     
     if (!texture)
     {
+        if (texIndex < kMaxTextureBindings)
+            mFragmentTextures[texIndex] = nil;
         [mRenderEncoder setFragmentTexture:nil atIndex:texIndex];
     }
     else
     {
         id<MTLTexture> mtlTexture = std::dynamic_pointer_cast<MTLTextureBase>(texture)->getMTLTexture();
-        [mRenderEncoder setFragmentTexture:mtlTexture atIndex:texIndex];
+        if (texIndex < kMaxTextureBindings)
+        {
+            if (mFragmentTextures[texIndex] == mtlTexture)
+            {
+                BIND_STAT_SKIP(fragmentTexture);
+            }
+            else
+            {
+                mFragmentTextures[texIndex] = mtlTexture;
+                [mRenderEncoder setFragmentTexture:mtlTexture atIndex:texIndex];
+            }
+        }
+        else
+        {
+            [mRenderEncoder setFragmentTexture:mtlTexture atIndex:texIndex];
+        }
     }
     
     // Texture.Load()/texelFetch() 不使用 sampler，编译器会优化掉对应反射项。
@@ -840,18 +1063,37 @@ void MTLRenderEncoder::SetFragmentTextureAndSampler(const std::string& resourceN
     {
         if (!sampler)
         {
+            if (samIndex < kMaxSamplerBindings)
+                mFragmentSamplers[samIndex] = nil;
             [mRenderEncoder setFragmentSamplerState:nil atIndex:samIndex];
         }
         else
         {
             id<MTLSamplerState> mtlSampler = std::dynamic_pointer_cast<MTLTextureSampler>(sampler)->getMTLSampler();
-            [mRenderEncoder setFragmentSamplerState:mtlSampler atIndex:samIndex];
+            if (samIndex < kMaxSamplerBindings)
+            {
+                if (mFragmentSamplers[samIndex] == mtlSampler)
+                {
+                    BIND_STAT_SKIP(fragmentSampler);
+                }
+                else
+                {
+                    mFragmentSamplers[samIndex] = mtlSampler;
+                    [mRenderEncoder setFragmentSamplerState:mtlSampler atIndex:samIndex];
+                }
+            }
+            else
+            {
+                [mRenderEncoder setFragmentSamplerState:mtlSampler atIndex:samIndex];
+            }
         }
     }
 }
 
 void MTLRenderEncoder::SetVertexTextureAndSampler(const std::string& resourceName, RCTexturePtr texture, TextureSamplerPtr sampler)
 {
+    BIND_STAT_CALLS(vertexTexture);
+    BIND_STAT_CALLS(vertexSampler);
     MTLGraphicsShaderPtr shader = mMtlGraphicsPipeline->GetShader();
     if (!shader)
     {
@@ -871,22 +1113,56 @@ void MTLRenderEncoder::SetVertexTextureAndSampler(const std::string& resourceNam
 
     if (!texture)
     {
+        if (texIndex < kMaxTextureBindings)
+            mVertexTextures[texIndex] = nil;
         [mRenderEncoder setVertexTexture:nil atIndex:texIndex];
     }
     else
     {
         id<MTLTexture> mtlTexture = std::dynamic_pointer_cast<MTLTextureBase>(texture)->getMTLTexture();
-        [mRenderEncoder setVertexTexture:mtlTexture atIndex:texIndex];
+        if (texIndex < kMaxTextureBindings)
+        {
+            if (mVertexTextures[texIndex] == mtlTexture)
+            {
+                BIND_STAT_SKIP(vertexTexture);
+            }
+            else
+            {
+                mVertexTextures[texIndex] = mtlTexture;
+                [mRenderEncoder setVertexTexture:mtlTexture atIndex:texIndex];
+            }
+        }
+        else
+        {
+            [mRenderEncoder setVertexTexture:mtlTexture atIndex:texIndex];
+        }
     }
 
     if (!sampler)
     {
+        if (samIndex < kMaxSamplerBindings)
+            mVertexSamplers[samIndex] = nil;
         [mRenderEncoder setVertexSamplerState:nil atIndex:samIndex];
     }
     else
     {
         id<MTLSamplerState> mtlSampler = std::dynamic_pointer_cast<MTLTextureSampler>(sampler)->getMTLSampler();
-        [mRenderEncoder setVertexSamplerState:mtlSampler atIndex:samIndex];
+        if (samIndex < kMaxSamplerBindings)
+        {
+            if (mVertexSamplers[samIndex] == mtlSampler)
+            {
+                BIND_STAT_SKIP(vertexSampler);
+            }
+            else
+            {
+                mVertexSamplers[samIndex] = mtlSampler;
+                [mRenderEncoder setVertexSamplerState:mtlSampler atIndex:samIndex];
+            }
+        }
+        else
+        {
+            [mRenderEncoder setVertexSamplerState:mtlSampler atIndex:samIndex];
+        }
     }
 }
 

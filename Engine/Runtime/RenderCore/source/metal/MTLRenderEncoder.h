@@ -15,6 +15,10 @@
 
 NAMESPACE_RENDERCORE_BEGIN
 
+// 绑定统计诊断：GNX_BIND_STATS=1 时，由 MTLCommandBuffer::PresentFrameBuffer 周期性打印。
+// 输出各绑定接口的「总调用次数 / 去重跳过次数 / 实际 Metal 绑定次数」。
+void ReportBindingStats();
+
 class MTLRenderEncoder : public RenderEncoder
 {
 public:
@@ -173,6 +177,26 @@ public:
     void SetScissorRect(int x, int y, uint32_t width, uint32_t height) override;
     void SetDepthBias(float bias, float slopeScale, float clamp) override;
     void SetStencilReference(uint32_t frontRef, uint32_t backRef) override;
+
+private:
+    // 绑定槽位缓存上限（Metal 各 stage 参数表数量级；越界时绕过缓存直接绑定）
+    static constexpr int kMaxBufferBindings = 64;
+    static constexpr int kMaxTextureBindings = 128;
+    static constexpr int kMaxSamplerBindings = 16;
+
+    // 绑定去重缓存：按真实 Metal 槽位记录上一次绑定的对象。
+    // 注意：槽位映射依赖当前 PSO，因此 SetGraphicsPipeline 切换管线时必须清空。
+    id<MTLBuffer> mVertexBuffers[kMaxBufferBindings];
+    uint32_t mVertexBufferOffsets[kMaxBufferBindings];
+    id<MTLBuffer> mFragmentBuffers[kMaxBufferBindings];
+
+    id<MTLTexture> mVertexTextures[kMaxTextureBindings];
+    id<MTLTexture> mFragmentTextures[kMaxTextureBindings];
+
+    id<MTLSamplerState> mVertexSamplers[kMaxSamplerBindings];
+    id<MTLSamplerState> mFragmentSamplers[kMaxSamplerBindings];
+
+    void ClearBindingCache();
 
 private:
     id <MTLRenderCommandEncoder> mRenderEncoder = nil;

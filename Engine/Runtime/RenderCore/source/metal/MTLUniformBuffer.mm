@@ -13,6 +13,10 @@ NAMESPACE_RENDERCORE_BEGIN
 MTLUniformBuffer::MTLUniformBuffer(id<MTLDevice> device, uint32_t size)
     : mDevice(device)
 {
+    // 小 UBO 保持 setVertexBytes 路径：数据随命令缓冲立即编码，不占用持久 buffer，
+    // 也不引入 Shared buffer 的 CPU↔GPU 同步（stall）。持久 buffer 会造成每帧 SetData
+    // 时等待上一帧 GPU 读完成，反而拖慢帧率。绑定去重对小 UBO 不生效是可接受的，
+    // 因为 setVertexBytes 只是廉价的内存复制。
     if (size > 4096)
     {
         mBuffer = std::make_unique<MTLBufferBase>(device, size, StorageModeShared);

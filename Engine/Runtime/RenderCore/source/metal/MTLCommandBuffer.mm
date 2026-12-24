@@ -280,6 +280,13 @@ void MTLCommandBuffer::PresentFrameBuffer()
 {
     @autoreleasepool
     {
+        // 绑定统计诊断：每 60 帧打印一次（GNX_BIND_STATS=1 时生效）
+        static uint64_t frameIndex = 0;
+        if ((++frameIndex % 60) == 0)
+        {
+            ReportBindingStats();
+        }
+
         //[mCommandBuffer presentDrawable:mCurrentDrawable];
         
         id<MTLDrawable> currentDrawable = mCurrentDrawable;
