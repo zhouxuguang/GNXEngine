@@ -418,6 +418,9 @@ bool SceneCullingPass::UpdateAndCull(CommandBufferPtr commandBuffer,
         commandBuffer->ResourceBarrier(mStatsBuffers[fi], ResourceAccessType::ComputeShaderWrite);
         commandBuffer->ResourceBarrier(boundHzb, ResourceAccessType::ComputeShaderRead);
 
+        float debugColor[4] = {0.9f, 0.5f, 0.2f, 1.0f};
+        SCOPED_DEBUGMARKER_EVENT(commandBuffer, "SceneCull_Phase1", debugColor);
+        
         ComputeEncoderPtr computeEncoder = commandBuffer->CreateComputeEncoder();
         if (!computeEncoder)
         {
