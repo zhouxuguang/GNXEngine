@@ -365,7 +365,7 @@ void SceneManager::Render(RenderEncoderPtr renderEncoder)
     // 如果是延迟渲染，获取最终纹理并呈现
     if (mRenderPath == RenderPath::Deferred)
     {
-        mSceneRenderer->Render(this, 0.0);
+        mSceneRenderer->Render(this, mLastDeltaTime);
         return;
     }
 
@@ -395,6 +395,9 @@ void SceneManager::Render(RenderEncoderPtr renderEncoder)
 
 void SceneManager::Update(float deltaTime)
 {
+    // 记录上一帧 delta，供 Render 阶段回收瞬态资源使用
+    mLastDeltaTime = deltaTime;
+
     // Sync & update camera controller
     if (mActiveController)
     {

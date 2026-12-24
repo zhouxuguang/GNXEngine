@@ -247,6 +247,9 @@ private:
     mathutil::Matrix4x4f mPreviousFrameInvVP;
     bool mHasPreviousFrameVP = false;
     
+    // 上一帧的 delta 时间（秒），供 Render 阶段回收瞬态资源使用
+    float mLastDeltaTime = 0.0f;
+
     RenderPath mRenderPath = RenderPath::Deferred;  // 默认使用延迟渲染
     SceneRendererUniPtr mSceneRenderer = nullptr;
     

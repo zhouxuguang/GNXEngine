@@ -534,6 +534,9 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     frameGraph.Compile();
     // 执行FrameGraph，RHI层会自动处理资源状态转换
     frameGraph.Execute(&executeContext, mTransientResources);
+
+    // 回收空闲超过阈值的瞬态资源，避免延迟渲染路径的资源池只进不出导致内存持续增长。
+    mTransientResources->Update(deltaTime);
 }
 
 void DeferredSceneRenderer::UpdateCameraView(SceneManager *sceneManager)

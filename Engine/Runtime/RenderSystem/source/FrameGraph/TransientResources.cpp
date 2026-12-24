@@ -1,27 +1,44 @@
 #include "FrameGraph/TransientResources.h"
-#include "Runtime/BaseLib/include/HashFunction.h"
 
 
 // desc的hash值
+// 注意：不能对 Desc 结构体整体做裸内存哈希。结构体尾部存在编译器填充的
+// padding 字节，且 Rect2D 的 width/height 在部分构造路径下可能未初始化，
+// 这些字节的值是不确定的，会让池 key 每帧变化，导致每帧都新建 GPU 资源（内存泄漏）。
+// 这里改为只对决定物理资源的字段逐个哈希，避免把 padding 纳入 key。
+namespace
+{
+inline void HashCombine(std::size_t& seed, std::size_t value)
+{
+    seed ^= value + 0x9e3779b9u + (seed << 6) + (seed >> 2);
+}
+}
+
 namespace std
 {
 
 template<> struct hash<RenderSystem::FrameGraphTexture::Desc>
 {
     std::size_t operator()(const RenderSystem::FrameGraphTexture::Desc &desc) const noexcept
-	{
-        std::size_t hash = baselib::HashFunction(&desc, sizeof(desc));
-		return hash;
-	}
+    {
+        std::size_t h = 0;
+        HashCombine(h, std::hash<uint32_t>{}(static_cast<uint32_t>(desc.format)));
+        HashCombine(h, std::hash<int>{}(desc.extent.width));
+        HashCombine(h, std::hash<int>{}(desc.extent.height));
+        HashCombine(h, std::hash<uint32_t>{}(desc.depth));
+        HashCombine(h, std::hash<uint32_t>{}(desc.numMipLevels));
+        HashCombine(h, std::hash<uint32_t>{}(desc.layers));
+        HashCombine(h, std::hash<bool>{}(desc.memoryless));
+        return h;
+    }
 };
 
 template<> struct hash<RenderSystem::FrameGraphBuffer::Desc>
 {
     std::size_t operator()(const RenderSystem::FrameGraphBuffer::Desc &desc) const noexcept
-	{
-        std::size_t hash = baselib::HashFunction(&desc, sizeof(desc));
-        return hash;
-	}
+    {
+        return std::hash<uint32_t>{}(desc.size);
+    }
 };
 
 } // namespace std
