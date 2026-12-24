@@ -5,8 +5,8 @@
 //  阴影模块 - 负责从主方向光视角生成 ShadowMap 深度纹理
 //
 //  设计要点：
-//  - 输入：作为投射体（caster）的网格列表 + 主方向光 + 主相机
-//  - 根据方向光方向构造"光源相机"（正交投影，覆盖主相机可见场景范围）
+//  - 输入：作为投射体（caster）的网格列表 + 主方向光 + 固定世界空间场景包围盒
+//  - 根据方向光方向构造固定世界空间的"光源相机"（正交投影，按纹素对齐）
 //  - 复用 DepthRenderer 把所有投射体在光源相机下绘制为深度图
 //  - 输出：ShadowMap 的 FrameGraphResource + 光照阶段使用的 cbShadow 数据 UBO
 //
@@ -33,7 +33,7 @@ class FrameGraph;
 
 /**
  * @brief 阴影渲染参数
- * 包含投射体网格、主相机（确定阴影覆盖范围）和方向光
+ * 包含投射体网格、固定世界空间阴影范围和方向光
  */
 struct ShadowMapRenderParams
 {
@@ -44,8 +44,11 @@ struct ShadowMapRenderParams
     std::vector<DepthMeshItem> staticMeshes;
     std::vector<DepthSkinnedMeshItem> skinnedMeshes;
 
-    // 主相机（用于计算正交投影覆盖范围）
-    Camera* camera = nullptr;
+    // 固定世界空间阴影覆盖范围（由场景不透明网格世界 AABB 计算）。
+    // 阴影相机不再跟随主相机移动；未提供时退回固定的世界原点包围盒。
+    bool useWorldBounds = false;
+    mathutil::Vector3f worldBoundsMin;
+    mathutil::Vector3f worldBoundsMax;
 
     // 主方向光
     DirectionLight* light = nullptr;
@@ -79,7 +82,7 @@ struct ShadowMapModuleOutput
  * @brief 阴影模块
  *
  * 职责：
- * 1. 根据光源方向 + 主相机视锥，计算光源相机参数（正交投影）
+ * 1. 根据光源方向 + 固定世界空间范围，计算稳定且纹素对齐的光源相机参数（正交投影）
  * 2. 生成阴影深度纹理（所有几何体在光源相机下绘制）
  * 3. 为延迟光照阶段提供 ShadowMap 资源与光源 VP/参数
  */

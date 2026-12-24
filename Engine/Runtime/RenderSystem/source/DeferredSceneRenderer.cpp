@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <functional>
 #include <cstdlib>
+#include <limits>
 #include <tracy/Tracy.hpp>
 
 NS_RENDERSYSTEM_BEGIN
@@ -1023,8 +1024,52 @@ ShadowMapModuleOutput DeferredSceneRenderer::RenderShadowMapPass(
         return output;
     }
 
-    // 主相机（用于确定阴影覆盖范围 / 注视中心）
-    CameraPtr camera = sceneManager->GetCamera("MainCamera");
+    // 固定世界空间阴影范围：用所有不透明网格的世界 AABB，保证整个场景
+    // （投射体 + 接收面）都在阴影贴图覆盖内，且阴影矩阵不随主相机变化。
+    mathutil::Vector3f boundsMin(std::numeric_limits<float>::max(),
+                                 std::numeric_limits<float>::max(),
+                                 std::numeric_limits<float>::max());
+    mathutil::Vector3f boundsMax(-std::numeric_limits<float>::max(),
+                                 -std::numeric_limits<float>::max(),
+                                 -std::numeric_limits<float>::max());
+    bool hasWorldBounds = false;
+    auto includePoint = [&](const mathutil::Vector3f& p)
+    {
+        boundsMin.x = std::min(boundsMin.x, p.x);
+        boundsMin.y = std::min(boundsMin.y, p.y);
+        boundsMin.z = std::min(boundsMin.z, p.z);
+        boundsMax.x = std::max(boundsMax.x, p.x);
+        boundsMax.y = std::max(boundsMax.y, p.y);
+        boundsMax.z = std::max(boundsMax.z, p.z);
+        hasWorldBounds = true;
+    };
+    for (const auto& item : meshItems)
+    {
+        if (!item.mesh)
+            continue;
+        const int subMeshCount = item.mesh->GetSubMeshCount();
+        for (int sub = 0; sub < subMeshCount; ++sub)
+        {
+            mathutil::Vector3f localMin;
+            mathutil::Vector3f localMax;
+            if (!item.mesh->GetSubMeshBounds(sub, localMin, localMax))
+                continue;
+            for (int ix = 0; ix < 2; ++ix)
+            {
+                for (int iy = 0; iy < 2; ++iy)
+                {
+                    for (int iz = 0; iz < 2; ++iz)
+                    {
+                        const mathutil::Vector3f corner(
+                            ix ? localMax.x : localMin.x,
+                            iy ? localMax.y : localMin.y,
+                            iz ? localMax.z : localMin.z);
+                        includePoint(item.worldMatrix * corner);
+                    }
+                }
+            }
+        }
+    }
 
     // 蒙皮网格骨骼矩阵 UBO
     UniformBufferPtr skinnedMatrixUBO = nullptr;
@@ -1040,9 +1085,11 @@ ShadowMapModuleOutput DeferredSceneRenderer::RenderShadowMapPass(
     ShadowMapRenderParams params;
     params.width = 2048;
     params.height = 2048;
-    params.camera = camera.get();
     params.light = dirLight;
     params.skinnedMatrixUBO = skinnedMatrixUBO;
+    params.useWorldBounds = hasWorldBounds;
+    params.worldBoundsMin = boundsMin;
+    params.worldBoundsMax = boundsMax;
     for (const auto& item : meshItems)
     {
         if (item.castShadow)

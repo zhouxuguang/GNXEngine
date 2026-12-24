@@ -179,8 +179,8 @@ float ComputePCSSShadow(float3 worldPos, float3 normal, float3 lightDir)
 
     // 法线偏移：沿法线把接收点向"靠近光源"的一侧推，缓解自阴影痤疮。
     // lightDir 是"表面→光源"方向，因此沿 normal 推离表面即靠近光源。
-    // normalBias 以世界单位表示（C++ 端按 ShadowMap 正交覆盖范围/分辨率换算，
-    // 覆盖 12 世界单位 / 2048 纹素 ≈ 0.006 单位每纹素；0.02 ≈ 3 纹素）。
+    // normalBias 以世界单位表示（C++ 端按固定世界空间 ShadowMap 覆盖范围/分辨率换算，
+    // 约 1.5 个阴影视锥纹素）。
     // 掠射角（nDotL 小）时痤疮更明显，用 lerp 适当放大偏移。
     float nDotL = saturate(dot(normal, lightDir));   // 表面→光源
     float biasScale = lerp(2.0f, 1.0f, nDotL);       // 掠射角放大偏移
