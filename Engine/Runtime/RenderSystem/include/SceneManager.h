@@ -209,9 +209,6 @@ public:
     uint32_t GetVTManagerCount() const { return (uint32_t)mVTManagers.size(); }
 
 private:
-    // 递归渲染节点，支持父子关系变换计算
-    void RenderNodeRecursive(SceneNode* node, const RenderInfo& renderInfo);
-
     // 递归更新节点
     void UpdateNodeRecursive(SceneNode* node, float deltaTime);
     

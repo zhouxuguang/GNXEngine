@@ -368,29 +368,6 @@ void SceneManager::Render(RenderEncoderPtr renderEncoder)
         mSceneRenderer->Render(this, mLastDeltaTime);
         return;
     }
-
-    // 保留原有的渲染逻辑（前向渲染）
-    if (!mRootSceneNode)
-    {
-        return;
-    }
-
-    RenderInfo renderInfo = GetRenderInfo();
-    renderInfo.renderEncoder = renderEncoder;
-
-    // 从根节点开始递归渲染
-    RenderNodeRecursive(mRootSceneNode, renderInfo);
-
-    // 天空盒最后绘制
-    if (mSkyBoxNode)
-    {
-        mSkyBoxNode->Render(renderEncoder);
-    }
-
-    if (mPostProcessing)
-    {
-        //mPostProcessing->Process(renderEncoder);
-    }
 }
 
 void SceneManager::Update(float deltaTime)
@@ -434,47 +411,6 @@ void SceneManager::Update(float deltaTime)
     for (auto& vt : mVTManagers)
     {
         vt->Tick();
-    }
-}
-
-void SceneManager::RenderNodeRecursive(SceneNode* node, const RenderInfo& renderInfo)
-{
-    if (!node || !node->IsVisible() || !node->IsActive())
-    {
-        // 跳过不可见或不活跃的节点
-        return;
-    }
-
-    // 2. 渲染当前节点
-    if (node->GetAllAttachedObjects().size() > 0 || node->GetComponentCount() > 0)
-    {
-        // 使用缓存的 UBO，避免每帧创建新的
-        UniformBufferPtr modelUniform = node->GetOrCreateModelUBO(GetRenderDevice());
-
-        RenderInfo nodeRenderInfo = renderInfo;
-        nodeRenderInfo.objectUBO = modelUniform;
-
-        MeshRenderer* meshRender = node->QueryComponentT<MeshRenderer>();
-        SkinnedMeshRenderer* skinnedMeshRenderer = node->QueryComponentT<SkinnedMeshRenderer>();
-
-        if (meshRender)
-        {
-            meshRender->Render(nodeRenderInfo);
-        }
-        else if (skinnedMeshRenderer)
-        {
-            SkeletonAnimation* skeAnimation = node->QueryComponentT<SkeletonAnimation>();
-            if (skeAnimation)
-            {
-                skinnedMeshRenderer->Render(nodeRenderInfo, skeAnimation->mCPUSkin);
-            }
-        }
-    }
-
-    // 3. 递归渲染子节点（子节点会通过 mParentNode 获取父节点变换）
-    for (SceneNode* child : node->GetAllNodes())
-    {
-        RenderNodeRecursive(child, renderInfo);
     }
 }
 
