@@ -96,6 +96,9 @@ void AddNodes(SceneNode& parent, const json& data, const std::vector<SceneMesh>&
         auto* renderer = attachment->AddComponent<MeshRenderer>();
         renderer->SetSharedMesh(entry.mesh);
         renderer->AddMaterial(entry.material);
+        // 街道/路面是纯接收面，不参与投射阴影，避免大面积地面自阴影和阴影贴图浪费。
+        const bool groundReceiver = data.at("name").get<std::string>().find("Paris_Street_") != std::string::npos;
+        renderer->SetCastShadow(!groundReceiver);
         triangleCount += entry.mesh->GetIndices().size() / 3;
     }
     for (const auto& child : data.at("children"))
