@@ -102,6 +102,8 @@ float3 WorldToShadowUV(float3 worldPos)
 
     // 正交投影：clip.w == 1，NDC z 即反向深度（近=1 远=0）
     float2 shadowUV = lightClip.xy * 0.5 + 0.5;
+    // 阴影贴图 UV 与 NDC 的 Y 方向约定相反，需统一翻转（与全屏三角形模块的约定一致）
+    shadowUV = fsScreenUVFlipY(shadowUV);
     float reverseZ = lightClip.z;
 
     // 越界时返回无效标记（用 z = -1 表示）
@@ -204,9 +206,12 @@ float ComputePCSSShadow(float3 worldPos, float3 normal, float3 lightDir)
     }
 
     // PCSS 第二步：估算半影大小（penumbra）
-    // blocker 离接收点越近 → 阴影越锐利；越远 → 越软
-    float penumbra = lightSize * (receiverDepth - avgBlockerDepth) / max(avgBlockerDepth, 1e-4);
-    float pcfRadius = baseRadius * (0.3 + penumbra * 40.0);
+    // 方向光是正交投影：penumbra 与遮挡距离（深度差）成正比、与光源角直径（lightSize）
+    // 成正比，而与遮挡物深度无关（透视投影才需要除以 blocker 深度）。
+    // 深度是 [0,1] 归一化正交深度，× 阴影分辨率换算为纹素单位。
+    // blocker 离接收点越近 → 阴影越锐利；越远 → 越软。
+    float penumbra = lightSize * (receiverDepth - avgBlockerDepth) * _ShadowMapSize.x;
+    float pcfRadius = baseRadius * 0.3 + penumbra;
     pcfRadius = clamp(pcfRadius, 0.5, baseRadius * 2.0);
 
     // PCSS 第三步：PCF 过滤
