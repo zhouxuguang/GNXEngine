@@ -137,8 +137,10 @@ void PBRFrameWork::SetupImGui()
 {
     SetImGuiEnabled(true);
 
-    // 渲染器的 FXAA 状态与面板初值保持一致
-    RenderSystem::SceneManager::GetInstance()->SetFXAAEnabled(mEnableFXAA);
+    // 面板初值与渲染器当前状态保持一致（允许环境变量 GNX_TAA=0 覆盖默认值）
+    RenderSystem::SceneManager* sceneManager = RenderSystem::SceneManager::GetInstance();
+    mEnableTAA = sceneManager->IsTAAEnabled();
+    mEnableFXAA = sceneManager->IsFXAAEnabled();
 }
 
 void PBRFrameWork::BuildImGuiPanel()
@@ -159,6 +161,12 @@ void PBRFrameWork::BuildImGuiPanel()
                     io.Framerate > 0.0f ? 1000.0f / io.Framerate : 0.0f);
         ImGui::Separator();
 
+        if (ImGui::Checkbox("TAA 时间性抗锯齿", &mEnableTAA))
+        {
+            RenderSystem::SceneManager::GetInstance()->SetTAAEnabled(mEnableTAA);
+        }
+        ImGui::TextDisabled(mEnableTAA ? "TAA: 开启（默认）" : "TAA: 关闭");
+
         if (ImGui::Checkbox("FXAA 抗锯齿", &mEnableFXAA))
         {
             RenderSystem::SceneManager::GetInstance()->SetFXAAEnabled(mEnableFXAA);
@@ -166,7 +174,7 @@ void PBRFrameWork::BuildImGuiPanel()
         ImGui::TextDisabled(mEnableFXAA ? "FXAA: 开启" : "FXAA: 关闭");
 
         ImGui::Separator();
-        ImGui::TextWrapped("操作: 左键拖拽旋转 / 滚轮缩放，打开/关闭 FXAA 对比边缘锯齿。");
+        ImGui::TextWrapped("操作: 左键拖拽旋转 / 滚轮缩放，打开/关闭 TAA、FXAA 对比边缘锯齿。TAA 与 FXAA 可同时开启。");
     }
     ImGui::End();
 }

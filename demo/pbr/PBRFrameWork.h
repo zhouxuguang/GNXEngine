@@ -46,7 +46,8 @@ private:
     // 场景只创建一次（避免 Resize 事件重复创建）
     bool mSceneCreated = false;
 
-    // ImGui 调试面板（用于对比 FXAA 开关前后的抗锯齿效果）
+    // ImGui 调试面板（用于对比 TAA / FXAA 开关前后的抗锯齿效果）
+    bool mEnableTAA = true;
     bool mEnableFXAA = false;
     bool mShowPanel = true;
 
