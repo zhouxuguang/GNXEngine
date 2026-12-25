@@ -215,6 +215,45 @@ private:
         AtmosphereComponent* atmosphere);
 
     /**
+     * 准备大气散射：查找组件、首次预计算、每帧更新太阳方向/视角参数/动态 LUT。
+     */
+    void PrepareAtmosphere(SceneManager* sceneManager, CameraPtr camera,
+                           CommandBufferPtr commandBuffer, SceneNode* rootNode);
+
+    /// 渲染 SSAO Pass（可选）：惰性初始化配置并添加到 FrameGraph。
+    SSAOOutput RenderSSAOPass(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
+                              const GBufferData& gbufferData, FrameGraphResource depthResource,
+                              UniformBufferPtr cameraUBO);
+
+    /// 渲染 SSR Pass（可选）：惰性初始化配置并添加到 FrameGraph。
+    /// sceneColor 为 SSR 追踪输入；fallbackResult 为未启用时直接返回的颜色。
+    FrameGraphResource RenderSSRPass(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
+                                     const GBufferData& gbufferData, FrameGraphResource sceneColor,
+                                     FrameGraphResource fallbackResult,
+                                     FrameGraphResource depthResource, UniformBufferPtr cameraUBO,
+                                     const HiZOutput& hiZOutput);
+
+    /// 渲染 Motion Blur Pass（可选）：惰性初始化配置并添加到 FrameGraph。
+    FrameGraphResource RenderMotionBlurPass(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
+                                            FrameGraphResource colorTexture,
+                                            FrameGraphResource depthResource, UniformBufferPtr cameraUBO);
+
+    /// 渲染 WBOIT 半透明 Pass（可选）：把半透明物体叠加到不透明结果上。
+    FrameGraphResource RenderTransparentPass(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
+                                             std::vector<DepthMeshItem> transparentItems,
+                                             FrameGraphResource depthResource,
+                                             FrameGraphResource opaqueColor,
+                                             UniformBufferPtr cameraUBO,
+                                             const ShadowMapModuleOutput& shadowOutput);
+
+    /// 渲染 VT Feedback Pass：降分辨率重绘 VT 物体并记录反馈回读。
+    void RenderVTFeedbackPasses(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
+                                SceneManager* sceneManager,
+                                const std::vector<FeedbackMeshItem>& feedbackMeshItems,
+                                const std::vector<TerrainComponent*>& terrainItems,
+                                UniformBufferPtr cameraUBO);
+
+    /**
      * 渲染场景（延迟渲染路径）
      * @param deltaTime 帧时间（秒）
      */

@@ -215,51 +215,7 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     }
 
     // ========== 大气散射 ==========
-    // 查找场景中的大气散射组件；首次使用时执行一次预计算，并在每帧更新视角参数
-    mAtmosphere = FindAtmosphereRecursive(rootNode);
-    if (camera && mAtmosphere && mAtmosphere->IsEnabled() && mAtmosphere->IsInitialized())
-    {
-            // 首次使用：执行 GPU 预计算（一次性）。
-            // 直接录制进当前帧的命令缓冲区：Vulkan / DX12 的 CreateCommandBuffer()
-            // 与交换链帧同步绑定，为每个 Pass 单独新建会耗尽交换链图像导致死锁。
-            if (!mAtmosphere->IsPrecomputed())
-            {
-                mAtmosphere->Precompute(commandBuffer);
-            }
-
-            // 从场景方向光推导太阳方向（地表指向太阳）
-            Vector3f sunDir = mAtmosphere->GetSunDirection();
-            const std::vector<Light*>& allLights = sceneManager->GetAllLights();
-            for (Light* light : allLights)
-            {
-                if (light && light->getLightType() == Light::LightType::DirectionLight)
-                {
-                    DirectionLight* dirLight = static_cast<DirectionLight*>(light);
-                    Vector3f d = dirLight->getDirection();
-                    float len = d.Length();
-                    if (len > 0.00001f)
-                    {
-                        sunDir = d * (1.0f / len);
-                    }
-                    break;
-                }
-            }
-            mAtmosphere->SetSunDirection(sunDir);
-
-            const Vector3f cameraPosition = camera->GetPosition();
-            const Vector3d cameraWorldPosition = mAtmosphere->HasCameraWorldPosition()
-                ? mAtmosphere->GetCameraWorldPosition()
-                : Vector3d(cameraPosition.x, cameraPosition.y, cameraPosition.z);
-            mAtmosphere->UpdateViewParams(camera.get(), cameraWorldPosition,
-                                          mAtmosphere->GetPlanetCenter(), sunDir,
-                                          mAtmosphere->GetExposure(), mAtmosphere->GetWhitePoint());
-            if (mAtmosphere->HasPlanetEllipsoid())
-                mAtmosphere->UpdatePlanetParams(mAtmosphere->GetCameraGeodeticUp(),
-                                                mAtmosphere->GetCameraAltitude());
-            // The new view and aerial LUTs depend on camera and sun, unlike the
-            // static transmittance and multi-scattering LUTs above.
-            mAtmosphere->UpdateDynamicLuts(commandBuffer);
-    }
+    PrepareAtmosphere(sceneManager, camera, commandBuffer, rootNode);
 
     // ========== 执行渲染 Pass ==========
 
@@ -318,41 +274,7 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
         depthResource = gbufferData.depthTexture;
 
     // SSAO Pass（在G-Buffer之后、DeferredLighting之前）
-    SSAOOutput ssaoOutput;
-    ssaoOutput.ssaoResult = -1;
-    if (mEnableOptionalPasses && mSSAOPass && depthResource != -1 && gbufferData.gBufferA != -1)
-    {
-        static const bool fullResolutionSSAO = [] {
-            const char* value = std::getenv("GNX_SSAO_REFERENCE");
-            return value && value[0] == '1' && value[1] == '\0';
-        }();
-        const int ssaoKernelSize = fullResolutionSSAO ? 64 : 24;
-        if (!mSSAOPass->IsInitialized())
-        {
-            SSAOConfig ssaoConfig;
-            ssaoConfig.kernelSize = ssaoKernelSize;
-            ssaoConfig.noiseSize = 4;
-            ssaoConfig.radius = 0.5f;
-            ssaoConfig.bias = 0.025f;
-            ssaoConfig.enableBlur = true;
-            ssaoConfig.blurRadius = 2;
-            mSSAOPass->Initialize(ssaoConfig);
-        }
-
-        SSAOParams ssaoParams;
-        ssaoParams.width = fullResolutionSSAO ? mWidth : (mWidth + 1) / 2;
-        ssaoParams.height = fullResolutionSSAO ? mHeight : (mHeight + 1) / 2;
-        ssaoParams.gBufferA = gbufferData.gBufferA;
-        ssaoParams.depthTexture = depthResource;
-        ssaoParams.cameraUBO = cameraUBO;
-        ssaoParams.radius = 0.5f;
-        ssaoParams.bias = 0.025f;
-        ssaoParams.kernelSize = ssaoKernelSize;
-        ssaoParams.enableBlur = true;
-        ssaoParams.blurRadius = 2;
-
-        ssaoOutput = mSSAOPass->AddToFrameGraph("SSAOPass", frameGraph, commandBuffer, ssaoParams);
-    }
+    SSAOOutput ssaoOutput = RenderSSAOPass(frameGraph, commandBuffer, gbufferData, depthResource, cameraUBO);
 
     // Deferred Lighting Pass
     FrameGraphResource lightingResult = RenderDeferredLightingPass(
@@ -382,148 +304,20 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     }
 
     // SSR Pass（在光照和天空盒之后、后处理之前）
-    FrameGraphResource reflectedResult = atmosphereResult;
-    if (mEnableOptionalPasses && mEnableSSR && mSSRPass && depthResource != -1 && gbufferData.gBufferA != -1)
-    {
-        if (!mSSRPass->IsInitialized())
-        {
-            SSRConfig config;
-            config.maxRayDistance = 80.0f;
-            config.stepLength = 0.35f;
-            config.thickness = 0.4f;
-            config.maxSteps = 128;
-            config.binarySearchSteps = 5;
-            config.edgeFade = 0.12f;
-            config.maxRoughness = 0.8f;
-            config.intensity = 1.0f;
-            mSSRPass->Initialize(config);
-        }
-
-        SSRParams params;
-        params.width = mWidth;
-        params.height = mHeight;
-        params.sceneColor = skyboxResult;
-        params.gBufferA = gbufferData.gBufferA;
-        params.gBufferB = gbufferData.gBufferB;
-        params.gBufferC = gbufferData.gBufferC;
-        if (UseSSRHiZ())
-            params.depthRangeTiles = hiZOutput.hiZTexture;
-        params.depthTexture = depthResource;
-        params.cameraUBO = cameraUBO;
-        reflectedResult = mSSRPass->AddToFrameGraph(
-            "SSRPass", frameGraph, commandBuffer, params).result;
-    }
+    FrameGraphResource reflectedResult = RenderSSRPass(
+        frameGraph, commandBuffer, gbufferData, skyboxResult, atmosphereResult,
+        depthResource, cameraUBO, hiZOutput);
 
     // Motion Blur Pass（在 SSR 之后、Present之前）
-    FrameGraphResource finalResult = reflectedResult;
-    if (mEnableOptionalPasses && mEnableMotionBlur && mMotionBlurPass && depthResource != -1)
-    {
-        if (!mMotionBlurPass->IsInitialized())
-        {
-            MotionBlurConfig motionBlurConfig;
-            mMotionBlurPass->Initialize(motionBlurConfig);
-        }
-
-        MotionBlurParams motionBlurParams;
-        motionBlurParams.width = mWidth;
-        motionBlurParams.height = mHeight;
-        motionBlurParams.colorTexture = reflectedResult;
-        motionBlurParams.depthTexture = depthResource;
-        motionBlurParams.cameraUBO = cameraUBO;
-
-        MotionBlurOutput motionBlurOutput = mMotionBlurPass->AddToFrameGraph(
-            "MotionBlurPass", frameGraph, commandBuffer, motionBlurParams);
-        finalResult = motionBlurOutput.result;
-    }
+    FrameGraphResource finalResult = RenderMotionBlurPass(
+        frameGraph, commandBuffer, reflectedResult, depthResource, cameraUBO);
 
     // WBOIT 半透明 Pass（在不透明光照/天空盒/后处理之后，叠加半透明物体）
-    if (!transparentItems.empty())
-    {
-        std::vector<DirectionLight*> directionalLights;
-        std::vector<PointLight*> pointLights;
-        std::vector<SpotLight*> spotLights;
-        CollectLights(directionalLights, pointLights, spotLights);
-
-        TransparentRenderParams transparentParams;
-        transparentParams.width = mWidth;
-        transparentParams.height = mHeight;
-        transparentParams.meshes = std::move(transparentItems);
-        transparentParams.cameraUBO = cameraUBO;
-        transparentParams.directionalLights = std::move(directionalLights);
-        transparentParams.pointLights = std::move(pointLights);
-        transparentParams.spotLights = std::move(spotLights);
-        transparentParams.depthTexture = depthResource;
-        transparentParams.opaqueColor = finalResult;
-
-        if (mIBLIrradianceMap && mIBLPrefilteredMap && mIBLBRDFLUT)
-        {
-            transparentParams.enableIBL = true;
-            transparentParams.irradianceMap = mIBLIrradianceMap;
-            transparentParams.prefilteredMap = mIBLPrefilteredMap;
-            transparentParams.brdfLUT = mIBLBRDFLUT;
-        }
-        if (shadowOutput.valid && shadowOutput.shadowMap != -1 &&
-            !transparentParams.directionalLights.empty())
-        {
-            transparentParams.enableShadow = true;
-            transparentParams.shadowMap = shadowOutput.shadowMap;
-            transparentParams.shadowLightView = shadowOutput.lightView;
-            transparentParams.shadowLightProj = shadowOutput.lightProj;
-            transparentParams.shadowMapSize = shadowOutput.shadowMapSize;
-            transparentParams.shadowParams = mathutil::make_simd_float4(
-                shadowOutput.depthBias, shadowOutput.normalBias,
-                shadowOutput.lightSize, shadowOutput.filterRadius);
-        }
-
-        finalResult = mTransparentRenderer->AddToFrameGraph(
-            "TransparentPass", frameGraph, commandBuffer, transparentParams);
-    }
+    finalResult = RenderTransparentPass(
+        frameGraph, commandBuffer, std::move(transparentItems), depthResource, finalResult, cameraUBO, shadowOutput);
 
     // VT Feedback Pass（在 MotionBlur/Skybox 之后、Present 之前）
-    // 降分辨率重绘 VT 物体，PS 输出 encoded page 到 R32Uint target
-    // Visible VT materials need page requests even when optional effects are disabled.
-    if (mFeedbackRender && mFeedbackRender->IsInitialized())
-    {
-        for (uint32_t index = 0; index < sceneManager->GetVTManagerCount(); ++index)
-        {
-            auto vtManager = sceneManager->GetVTManager(index);
-            if (!vtManager)
-                continue;
-            FeedbackRenderParams fbParams;
-            if (index == 0)
-                fbParams.staticMeshes = feedbackMeshItems;
-            for (auto* terrain : terrainItems)
-                if (terrain && terrain->GetColorVirtualTexture() == vtManager)
-                    fbParams.terrainItems.push_back(terrain);
-            if (fbParams.staticMeshes.empty() && fbParams.terrainItems.empty())
-                continue;
-
-            uint32_t fbWidth = vtManager->GetFeedbackTarget()->GetWidth();
-            uint32_t fbHeight = vtManager->GetFeedbackTarget()->GetHeight();
-
-            fbParams.width = fbWidth;
-            fbParams.height = fbHeight;
-            fbParams.cameraUBO = cameraUBO;
-            fbParams.feedbackUBO = vtManager->GetFeedbackUBO();
-
-            const FrameGraphResource feedbackResource = RenderFeedbackPass(
-                frameGraph, commandBuffer, fbParams,
-                vtManager->GetFeedbackTarget(), vtManager->GetFeedbackDepthTarget());
-
-            // 在主图形命令缓冲区中回读 feedback。
-            frameGraph.AddPass("VtFeedbackReadback",
-                [=](FrameGraph::Builder& builder, FrameGraph::NoData&)
-                {
-                    builder.Read(feedbackResource,
-                                 (uint32_t)RenderCore::ResourceAccessType::TransferSrc);
-                    builder.SetSideEffect();
-                },
-                [=](const FrameGraph::NoData&, FrameGraphPassResources&, void*)
-                {
-                    vtManager->RecordFeedbackReadback(commandBuffer);
-                });
-        }
-    }
+    RenderVTFeedbackPasses(frameGraph, commandBuffer, sceneManager, feedbackMeshItems, terrainItems, cameraUBO);
 
     if (mEnableFXAA && mFXAAPass && !mFXAAPass->IsInitialized())
     {
@@ -538,6 +332,268 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
 
     // 回收空闲超过阈值的瞬态资源，避免延迟渲染路径的资源池只进不出导致内存持续增长。
     mTransientResources->Update(deltaTime);
+}
+
+void DeferredSceneRenderer::PrepareAtmosphere(SceneManager* sceneManager, CameraPtr camera,
+                                              CommandBufferPtr commandBuffer, SceneNode* rootNode)
+{
+    // 查找场景中的大气散射组件；首次使用时执行一次预计算，并在每帧更新视角参数
+    mAtmosphere = FindAtmosphereRecursive(rootNode);
+    if (!camera || !mAtmosphere || !mAtmosphere->IsEnabled() || !mAtmosphere->IsInitialized())
+        return;
+
+    // 首次使用：执行 GPU 预计算（一次性）。
+    // 直接录制进当前帧的命令缓冲区：Vulkan / DX12 的 CreateCommandBuffer()
+    // 与交换链帧同步绑定，为每个 Pass 单独新建会耗尽交换链图像导致死锁。
+    if (!mAtmosphere->IsPrecomputed())
+    {
+        mAtmosphere->Precompute(commandBuffer);
+    }
+
+    // 从场景方向光推导太阳方向（地表指向太阳）
+    Vector3f sunDir = mAtmosphere->GetSunDirection();
+    const std::vector<Light*>& allLights = sceneManager->GetAllLights();
+    for (Light* light : allLights)
+    {
+        if (light && light->getLightType() == Light::LightType::DirectionLight)
+        {
+            DirectionLight* dirLight = static_cast<DirectionLight*>(light);
+            Vector3f d = dirLight->getDirection();
+            float len = d.Length();
+            if (len > 0.00001f)
+            {
+                sunDir = d * (1.0f / len);
+            }
+            break;
+        }
+    }
+    mAtmosphere->SetSunDirection(sunDir);
+
+    const Vector3f cameraPosition = camera->GetPosition();
+    const Vector3d cameraWorldPosition = mAtmosphere->HasCameraWorldPosition()
+        ? mAtmosphere->GetCameraWorldPosition()
+        : Vector3d(cameraPosition.x, cameraPosition.y, cameraPosition.z);
+    mAtmosphere->UpdateViewParams(camera.get(), cameraWorldPosition,
+                                  mAtmosphere->GetPlanetCenter(), sunDir,
+                                  mAtmosphere->GetExposure(), mAtmosphere->GetWhitePoint());
+    if (mAtmosphere->HasPlanetEllipsoid())
+        mAtmosphere->UpdatePlanetParams(mAtmosphere->GetCameraGeodeticUp(),
+                                        mAtmosphere->GetCameraAltitude());
+    // The new view and aerial LUTs depend on camera and sun, unlike the
+    // static transmittance and multi-scattering LUTs above.
+    mAtmosphere->UpdateDynamicLuts(commandBuffer);
+}
+
+SSAOOutput DeferredSceneRenderer::RenderSSAOPass(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
+                                                 const GBufferData& gbufferData, FrameGraphResource depthResource,
+                                                 UniformBufferPtr cameraUBO)
+{
+    SSAOOutput ssaoOutput;
+    ssaoOutput.ssaoResult = -1;
+    if (!(mEnableOptionalPasses && mSSAOPass && depthResource != -1 && gbufferData.gBufferA != -1))
+        return ssaoOutput;
+
+    static const bool fullResolutionSSAO = [] {
+        const char* value = std::getenv("GNX_SSAO_REFERENCE");
+        return value && value[0] == '1' && value[1] == '\0';
+    }();
+    const int ssaoKernelSize = fullResolutionSSAO ? 64 : 24;
+    if (!mSSAOPass->IsInitialized())
+    {
+        SSAOConfig ssaoConfig;
+        ssaoConfig.kernelSize = ssaoKernelSize;
+        ssaoConfig.noiseSize = 4;
+        ssaoConfig.radius = 0.5f;
+        ssaoConfig.bias = 0.025f;
+        ssaoConfig.enableBlur = true;
+        ssaoConfig.blurRadius = 2;
+        mSSAOPass->Initialize(ssaoConfig);
+    }
+
+    SSAOParams ssaoParams;
+    ssaoParams.width = fullResolutionSSAO ? mWidth : (mWidth + 1) / 2;
+    ssaoParams.height = fullResolutionSSAO ? mHeight : (mHeight + 1) / 2;
+    ssaoParams.gBufferA = gbufferData.gBufferA;
+    ssaoParams.depthTexture = depthResource;
+    ssaoParams.cameraUBO = cameraUBO;
+    ssaoParams.radius = 0.5f;
+    ssaoParams.bias = 0.025f;
+    ssaoParams.kernelSize = ssaoKernelSize;
+    ssaoParams.enableBlur = true;
+    ssaoParams.blurRadius = 2;
+
+    ssaoOutput = mSSAOPass->AddToFrameGraph("SSAOPass", frameGraph, commandBuffer, ssaoParams);
+    return ssaoOutput;
+}
+
+FrameGraphResource DeferredSceneRenderer::RenderSSRPass(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
+                                                        const GBufferData& gbufferData, FrameGraphResource sceneColor,
+                                                        FrameGraphResource fallbackResult,
+                                                        FrameGraphResource depthResource, UniformBufferPtr cameraUBO,
+                                                        const HiZOutput& hiZOutput)
+{
+    FrameGraphResource result = fallbackResult;
+    if (!(mEnableOptionalPasses && mEnableSSR && mSSRPass && depthResource != -1 && gbufferData.gBufferA != -1))
+        return result;
+
+    if (!mSSRPass->IsInitialized())
+    {
+        SSRConfig config;
+        config.maxRayDistance = 80.0f;
+        config.stepLength = 0.35f;
+        config.thickness = 0.4f;
+        config.maxSteps = 128;
+        config.binarySearchSteps = 5;
+        config.edgeFade = 0.12f;
+        config.maxRoughness = 0.8f;
+        config.intensity = 1.0f;
+        mSSRPass->Initialize(config);
+    }
+
+    SSRParams params;
+    params.width = mWidth;
+    params.height = mHeight;
+    params.sceneColor = sceneColor;
+    params.gBufferA = gbufferData.gBufferA;
+    params.gBufferB = gbufferData.gBufferB;
+    params.gBufferC = gbufferData.gBufferC;
+    if (UseSSRHiZ())
+        params.depthRangeTiles = hiZOutput.hiZTexture;
+    params.depthTexture = depthResource;
+    params.cameraUBO = cameraUBO;
+    result = mSSRPass->AddToFrameGraph("SSRPass", frameGraph, commandBuffer, params).result;
+    return result;
+}
+
+FrameGraphResource DeferredSceneRenderer::RenderMotionBlurPass(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
+                                                               FrameGraphResource colorTexture,
+                                                               FrameGraphResource depthResource, UniformBufferPtr cameraUBO)
+{
+    FrameGraphResource result = colorTexture;
+    if (!(mEnableOptionalPasses && mEnableMotionBlur && mMotionBlurPass && depthResource != -1))
+        return result;
+
+    if (!mMotionBlurPass->IsInitialized())
+    {
+        MotionBlurConfig motionBlurConfig;
+        mMotionBlurPass->Initialize(motionBlurConfig);
+    }
+
+    MotionBlurParams motionBlurParams;
+    motionBlurParams.width = mWidth;
+    motionBlurParams.height = mHeight;
+    motionBlurParams.colorTexture = colorTexture;
+    motionBlurParams.depthTexture = depthResource;
+    motionBlurParams.cameraUBO = cameraUBO;
+
+    MotionBlurOutput motionBlurOutput = mMotionBlurPass->AddToFrameGraph(
+        "MotionBlurPass", frameGraph, commandBuffer, motionBlurParams);
+    result = motionBlurOutput.result;
+    return result;
+}
+
+FrameGraphResource DeferredSceneRenderer::RenderTransparentPass(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
+                                                                std::vector<DepthMeshItem> transparentItems,
+                                                                FrameGraphResource depthResource,
+                                                                FrameGraphResource opaqueColor,
+                                                                UniformBufferPtr cameraUBO,
+                                                                const ShadowMapModuleOutput& shadowOutput)
+{
+    FrameGraphResource result = opaqueColor;
+    if (transparentItems.empty())
+        return result;
+
+    std::vector<DirectionLight*> directionalLights;
+    std::vector<PointLight*> pointLights;
+    std::vector<SpotLight*> spotLights;
+    CollectLights(directionalLights, pointLights, spotLights);
+
+    TransparentRenderParams transparentParams;
+    transparentParams.width = mWidth;
+    transparentParams.height = mHeight;
+    transparentParams.meshes = std::move(transparentItems);
+    transparentParams.cameraUBO = cameraUBO;
+    transparentParams.directionalLights = std::move(directionalLights);
+    transparentParams.pointLights = std::move(pointLights);
+    transparentParams.spotLights = std::move(spotLights);
+    transparentParams.depthTexture = depthResource;
+    transparentParams.opaqueColor = opaqueColor;
+
+    if (mIBLIrradianceMap && mIBLPrefilteredMap && mIBLBRDFLUT)
+    {
+        transparentParams.enableIBL = true;
+        transparentParams.irradianceMap = mIBLIrradianceMap;
+        transparentParams.prefilteredMap = mIBLPrefilteredMap;
+        transparentParams.brdfLUT = mIBLBRDFLUT;
+    }
+    if (shadowOutput.valid && shadowOutput.shadowMap != -1 &&
+        !transparentParams.directionalLights.empty())
+    {
+        transparentParams.enableShadow = true;
+        transparentParams.shadowMap = shadowOutput.shadowMap;
+        transparentParams.shadowLightView = shadowOutput.lightView;
+        transparentParams.shadowLightProj = shadowOutput.lightProj;
+        transparentParams.shadowMapSize = shadowOutput.shadowMapSize;
+        transparentParams.shadowParams = mathutil::make_simd_float4(
+            shadowOutput.depthBias, shadowOutput.normalBias,
+            shadowOutput.lightSize, shadowOutput.filterRadius);
+    }
+
+    result = mTransparentRenderer->AddToFrameGraph(
+        "TransparentPass", frameGraph, commandBuffer, transparentParams);
+    return result;
+}
+
+void DeferredSceneRenderer::RenderVTFeedbackPasses(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
+                                                   SceneManager* sceneManager,
+                                                   const std::vector<FeedbackMeshItem>& feedbackMeshItems,
+                                                   const std::vector<TerrainComponent*>& terrainItems,
+                                                   UniformBufferPtr cameraUBO)
+{
+    // 降分辨率重绘 VT 物体，PS 输出 encoded page 到 R32Uint target。
+    // Visible VT materials need page requests even when optional effects are disabled.
+    if (!mFeedbackRender || !mFeedbackRender->IsInitialized())
+        return;
+
+    for (uint32_t index = 0; index < sceneManager->GetVTManagerCount(); ++index)
+    {
+        auto vtManager = sceneManager->GetVTManager(index);
+        if (!vtManager)
+            continue;
+        FeedbackRenderParams fbParams;
+        if (index == 0)
+            fbParams.staticMeshes = feedbackMeshItems;
+        for (auto* terrain : terrainItems)
+            if (terrain && terrain->GetColorVirtualTexture() == vtManager)
+                fbParams.terrainItems.push_back(terrain);
+        if (fbParams.staticMeshes.empty() && fbParams.terrainItems.empty())
+            continue;
+
+        uint32_t fbWidth = vtManager->GetFeedbackTarget()->GetWidth();
+        uint32_t fbHeight = vtManager->GetFeedbackTarget()->GetHeight();
+
+        fbParams.width = fbWidth;
+        fbParams.height = fbHeight;
+        fbParams.cameraUBO = cameraUBO;
+        fbParams.feedbackUBO = vtManager->GetFeedbackUBO();
+
+        const FrameGraphResource feedbackResource = RenderFeedbackPass(
+            frameGraph, commandBuffer, fbParams,
+            vtManager->GetFeedbackTarget(), vtManager->GetFeedbackDepthTarget());
+
+        // 在主图形命令缓冲区中回读 feedback。
+        frameGraph.AddPass("VtFeedbackReadback",
+            [=](FrameGraph::Builder& builder, FrameGraph::NoData&)
+            {
+                builder.Read(feedbackResource,
+                             (uint32_t)RenderCore::ResourceAccessType::TransferSrc);
+                builder.SetSideEffect();
+            },
+            [=](const FrameGraph::NoData&, FrameGraphPassResources&, void*)
+            {
+                vtManager->RecordFeedbackReadback(commandBuffer);
+            });
+    }
 }
 
 void DeferredSceneRenderer::UpdateCameraView(SceneManager *sceneManager)
