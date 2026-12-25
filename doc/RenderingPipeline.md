@@ -5,16 +5,16 @@
 
 ## 0. 速览
 
-- **渲染方式**：延迟渲染（Deferred Shading）+ 一个可选的屏幕空间链路。
+- **渲染方式**：延迟渲染（Deferred Shading）+ GPU 两阶段 Hi-Z 遮挡剔除 + 屏幕空间链路 + WBOIT 半透明前向通道。
 - **每帧一次 FrameGraph**：`DeferredSceneRenderer::Render` 依次声明全部 Pass，`Compile()` 自动剔除无用 Pass，`Execute()` 按声明顺序录制 GPU 命令。
 - **核心顺序**：
 
 ```mermaid
 flowchart LR
-    A["PreDepth"] --> B["G-Buffer BasePass"] --> C["Deferred Lighting"] --> D["Skybox / Atmosphere"] --> E["SSR / MotionBlur (可选)"] --> F["Present"]
-    S["ShadowMap (PCSS)"] -.-> C
-    O["SSAO (可选)"] -.-> C
-    H["Hi-Z (Compute)"] -.-> E
+    A["GPU Cull Phase 1<br/>(视锥 + 上一帧 Hi-Z)"] --> B["PreDepth"] --> C["Hi-Z"] --> D["GPU Cull Phase 2<br/>(当前帧 Hi-Z 复测)"] --> E["G-Buffer BasePass"] --> F["Deferred Lighting"] --> G["Skybox / Atmosphere"] --> H["SSR / MotionBlur (可选)"] --> I["Transparent WBOIT"] --> J["Present"]
+    S["ShadowMap (PCSS)"] -.-> F
+    O["SSAO (可选)"] -.-> F
+    V["VT Feedback"] -.-> J
 ```
 
 - **平台后端**：macOS/iOS → Metal；Windows/Linux/Android → Vulkan；Windows 可用 `GNX_RENDER_BACKEND=dx12` 切换 DX12。
@@ -123,18 +123,21 @@ flowchart TB
 
     PREP["帧预备<br/>UpdateCameraView · 创建 CommandBuffer<br/>收集静态/蒙皮/地形/DeferredGeometry/VT 物体<br/>计算 MainCamera 视锥 · 取相机 UBO"]
 
+    CULL1["静态网格 GPU 剔除 Phase 1 · Compute<br/>(可选，GNX_GPU_CULL=0 关闭)<br/>世界 AABB 视锥剔除 + 上一帧 Hi-Z 遮挡<br/>写入 IndirectArgs.instanceCount"]
+
     ATMOPRE["大气预计算 / 动态 LUT 更新<br/>(可选，有 AtmosphereComponent 时)<br/>Precompute 仅首帧 · UpdateDynamicLuts 每帧"]
 
     TCULL["TerrainCull · Compute<br/>(可选，GPU Cull 地形且非 Mesh Shader)<br/>输出 IndirectArgs 供后续绘制"]
 
     subgraph G1["几何 / 深度前置"]
-        DEPTH["DepthPass<br/>PreDepth · Depth32Float 全分辨率<br/>只写深度 · Reverse-Z"]
+        DEPTH["DepthPass<br/>PreDepth · Depth32Float 全分辨率<br/>只写深度 · Reverse-Z<br/>只画 Phase 1 可见（间接绘制）"]
         SHADOW["ShadowMapPass<br/>2048×2048 · 光源正交相机<br/>只画 castShadow 网格 (可选，默认开)"]
         HIZ["HiZPass · Compute<br/>深度金字塔 或 SSR 深度范围 tiles<br/>(可选，默认开)"]
+        CULL2["遮挡剔除 Phase 2 · Compute<br/>(可选，GNX_OCCLUSION_CULL=0 关闭)<br/>用当前帧 Hi-Z 复测 · 合并可见性"]
     end
 
     subgraph G2["G-Buffer 与光照"]
-        BASE["BasePass · G-Buffer<br/>5 个颜色附件 + 只读深度<br/>RT0..RT4 · 深度测试 Equal"]
+        BASE["BasePass · G-Buffer<br/>5 个颜色附件 + 只读深度<br/>RT0..RT4 · 深度测试 Equal<br/>Phase 2 新可见物体 GreaterEqual + 写深度补画"]
         SSAO["SSAOPass<br/>SSAO 计算 → 可选双边模糊<br/>(可选，默认开 · 默认半分辨率)"]
         LIGHT["DeferredLightingPass<br/>PBR 直接光 + IBL + PCSS + SSAO<br/>输出 HDR SceneColor (RGBA16Float)"]
     end
@@ -144,6 +147,7 @@ flowchart TB
         ATMPASS["Atmosphere_Pass / PlanetAtmosphere_Pass<br/>(可选，有大气组件时)"]
         SSR["SSRPass · Trace → Composite<br/>(可选，SetSSREnabled)"]
         MB["MotionBlurPass<br/>(可选，SetMotionBlurEnabled)"]
+        TRANSP["TransparentPass · WBOIT<br/>(有半透明物体时)<br/>加权混合有序无关透明前向着色"]
         VTFB["VtFeedbackPass + VtFeedbackReadback<br/>(有 VT 物体时)<br/>降分辨率重绘 → R32Uint → staging"]
     end
 
@@ -151,23 +155,23 @@ flowchart TB
         PRES["PresentPass<br/>PostProcess 色调映射 或 FXAA<br/>→ ImGui → 可选 CaptureTarget<br/>SetSideEffect · PresentFrameBuffer"]
     end
 
-    START --> PREP --> ATMOPRE --> TCULL --> DEPTH
-    DEPTH --> SHADOW --> HIZ --> BASE
+    START --> PREP --> CULL1 --> ATMOPRE --> TCULL --> DEPTH
+    DEPTH --> SHADOW --> HIZ --> CULL2 --> BASE
     BASE --> SSAO --> LIGHT
     LIGHT --> SKY --> ATMPASS
-    ATMPASS --> SSR --> MB --> VTFB --> PRES
+    ATMPASS --> SSR --> MB --> TRANSP --> VTFB --> PRES
 
     classDef optional fill:#f5f5f5,stroke:#999,stroke-dasharray: 5 5,color:#333
-    class ATMOPRE,TCULL,SHADOW,HIZ,SSAO,ATMPASS,SSR,MB,VTFB optional
+    class CULL1,CULL2,ATMOPRE,TCULL,SHADOW,HIZ,SSAO,ATMPASS,SSR,MB,TRANSP,VTFB optional
 ```
 
 **一句话理解每条链路**：
 
-- `PreDepth → BasePass`：用 Reverse-Z 先写深度，BasePass 用 `Equal` 测试只着色最终可见像素。
+- `GPU Cull(Phase 1) → PreDepth → Hi-Z → GPU Cull(Phase 2) → BasePass`：两阶段 Hi-Z 遮挡剔除确定可见集，PreDepth 写深度，BasePass 用 `Equal` 测试只着色最终可见像素。
 - `ShadowMap + Hi-Z + SSAO`：为光照/SSR 准备辅助数据。
 - `DeferredLighting`：读 G-Buffer + 深度重建位置，算 PBR + IBL + 阴影，输出 HDR。
 - `Skybox / Atmosphere`：在光照后覆盖“没有几何体”的远平面像素。
-- `SSR → MotionBlur → VT Feedback`：逐级在 HDR 结果上做屏幕空间效果。
+- `SSR → MotionBlur → Transparent(WBOIT) → VT Feedback`：逐级在 HDR 结果上做屏幕空间效果，再叠加半透明物体。
 - `PresentPass`：色调映射（或 FXAA）→ UI → 呈现。
 
 ---
@@ -176,22 +180,25 @@ flowchart TB
 
 | # | Pass 名称 / 实现 | 类型 | 关键输入 | 输出 | 尺寸 / 格式 | 执行条件与开关 |
 |---|------------------|------|----------|------|-------------|----------------|
-| 0 | `TerrainCull`（`TerrainCullPass`） | Compute | patch meta、相机、视锥 | IndirectArgs（FrameGraph 瞬态缓冲） | 按地形 patch | GPU-driven 地形且非 Mesh Shader 地形 |
-| 1 | `DepthPass`（`DepthRenderer`） | Graphics（仅深度） | 静态/蒙皮/地形/DeferredGeometry | `DepthTexture` | 全分辨率 `Depth32Float` | 始终执行（核心） |
-| 2 | `ShadowMapPass`（`ShadowMapModule`） | Graphics（仅深度） | `castShadow` 网格、主方向光、主相机 | `ShadowMap` | 2048×2048 `Depth32Float` | `mEnableOptionalPasses` && 有方向光 && `GNX_DISABLE_SHADOW != 1` |
-| 3 | `HiZPass` | Compute | `DepthTexture` | `Hi-Z` 纹理 | SSR 模式：`ceil(w/16)×ceil(h/16)` `RG32Float`（1 层 min/max 深度范围）；否则以 `w/2 × h/2` 为首层、逐级 2×2 降采样的 `R32Float` 深度金字塔（多 mip） | `mEnableOptionalPasses` |
-| 4 | `BasePass`（`GBufferRenderer`） | Graphics（MRT） | 网格 + 材质 + PreDepth 深度 | `SceneColor(RT0)`、`GBufferA/B/C/D` | RT0 RGBA16Float · A R10G10B10A2 · B RGBA8 · C SRGB8_ALPHA8 · D RGBA16Float | 始终执行（核心） |
-| 5 | `SSAOPass_SSAO` | Graphics 全屏 | `GBufferA`、深度 | `SSAO_Result` | 默认 `(w+1)/2 × (h+1)/2` `R32Float`；`GNX_SSAO_REFERENCE=1` 时全分辨率（64 采样） | `mEnableOptionalPasses` && 深度有效 && GBufferA 有效 |
-| 6 | `SSAOPass_Blur` | Graphics 全屏 | `SSAO_Result`、深度（双边模糊） | `SSAO_BlurResult` | 同 SSAO 尺寸 `R32Float` | `SSAOConfig.enableBlur`（默认开） |
-| 7 | `DeferredLightingPass` | Graphics 全屏 | G-Buffer A/B/C/D、RT0(emissive)、深度、SSAO、ShadowMap、IBL×3、UBO | 新的 `SceneColor`（HDR） | 全分辨率 `RGBA16Float` | 始终执行（核心） |
-| 8 | `Skybox_Pass` | Graphics | 光照结果、深度 | 原地写入当前颜色（版本重命名） | 全分辨率 HDR | 场景存在 `SkyBoxNode`（`SceneManager` 默认持有） |
-| 9 | `Atmosphere_Pass` / `PlanetAtmosphere_Pass` | Graphics | 当前颜色、深度 | 原地覆盖颜色 / 新输出 | 同当前颜色 | 场景存在已初始化且 `IsReadyForRendering()` 的 `AtmosphereComponent` |
-| 10 | `SSRPass_Trace` | Graphics 全屏 | SceneColor、GBufferA/B、深度、Hi-Z tiles（可选） | `SSR_Reflection` | 全分辨率 `RGBA16Float` | `mEnableOptionalPasses` && `SetSSREnabled(true)` && 深度/GBufferA 有效 |
-| 11 | `SSRPass_Composite` | Graphics 全屏 | SceneColor、`SSR_Reflection`、GBufferA/B/C、深度 | SSR 合成结果 | 全分辨率 `RGBA16Float` | 同上 |
-| 12 | `MotionBlurPass` | Graphics 全屏 | 当前颜色、深度、相机 UBO（含 PrevVP） | `MotionBlur_Result` | 全分辨率 `RGBA16Float` | `mEnableOptionalPasses` && `SetMotionBlurEnabled(true)` |
-| 13 | `VtFeedbackPass`（`FeedbackRenderer`） | Graphics | VT 静态网格 / VT 地形、cameraUBO、feedbackUBO | 导入的 `VtFeedback`（R32Uint）+ 内部深度 | 降分辨率 `w/scale × h/scale`（`SceneManager::AddVTManager` 默认 `feedbackScale=16`） | 存在 VTManager 且有匹配物体 |
-| 14 | `VtFeedbackReadback` | 记录回读（Blit） | `VtFeedback` | staging buffer | 同上 | 随 `VtFeedbackPass`；`SetSideEffect()` 保证不被剔除 |
-| 15 | `PresentPass` | Graphics（交换链） | 最终 HDR 颜色 | 交换链图像；可选 CaptureTarget | 全分辨率 SDR | 始终执行；`SetSideEffect()` |
+| 0 | `SceneCull` Phase 1（`SceneCullingPass`） | Compute（FrameGraph 外直接录制） | 世界 AABB、视锥平面、上一帧 Hi-Z | 间接命令 `instanceCount` | 按 submesh | `GNX_GPU_CULL != 0`；在 PreDepth 前执行 |
+| 1 | `TerrainCull`（`TerrainCullPass`） | Compute | patch meta、相机、视锥 | IndirectArgs（FrameGraph 瞬态缓冲） | 按地形 patch | GPU-driven 地形且非 Mesh Shader 地形 |
+| 2 | `DepthPass`（`DepthRenderer`） | Graphics（仅深度） | 静态/蒙皮/地形/DeferredGeometry（Phase 1 可见） | `DepthTexture` | 全分辨率 `Depth32Float` | 始终执行（核心） |
+| 3 | `ShadowMapPass`（`ShadowMapModule`） | Graphics（仅深度） | `castShadow` 网格、主方向光、主相机 | `ShadowMap` | 2048×2048 `Depth32Float` | `mEnableOptionalPasses` && 有方向光 && `GNX_DISABLE_SHADOW != 1` |
+| 4 | `HiZPass` | Compute | `DepthTexture` | `Hi-Z` 纹理 | SSR 模式：`ceil(w/16)×ceil(h/16)` `RG32Float`（1 层 min/max 深度范围）；否则以 `w/2 × h/2` 为首层、逐级 2×2 降采样的 `R32Float` 深度金字塔（多 mip） | `mEnableOptionalPasses` |
+| 5 | `OcclusionHZBCull` Phase 2（`SceneCullingPass`） | Compute | Phase 1 深度、当前帧 Hi-Z | 更新间接命令（合并最终可见性） | 按 submesh | GPU 剔除 + 遮挡剔除开启且 Hi-Z 就绪 |
+| 6 | `BasePass`（`GBufferRenderer`） | Graphics（MRT） | 网格 + 材质 + PreDepth 深度 | `SceneColor(RT0)`、`GBufferA/B/C/D` | RT0 RGBA16Float · A R10G10B10A2 · B RGBA8 · C SRGB8_ALPHA8 · D RGBA16Float | 始终执行（核心） |
+| 7 | `SSAOPass_SSAO` | Graphics 全屏 | `GBufferA`、深度 | `SSAO_Result` | 默认 `(w+1)/2 × (h+1)/2` `R32Float`；`GNX_SSAO_REFERENCE=1` 时全分辨率（64 采样） | `mEnableOptionalPasses` && 深度有效 && GBufferA 有效 |
+| 8 | `SSAOPass_Blur` | Graphics 全屏 | `SSAO_Result`、深度（双边模糊） | `SSAO_BlurResult` | 同 SSAO 尺寸 `R32Float` | `SSAOConfig.enableBlur`（默认开） |
+| 9 | `DeferredLightingPass` | Graphics 全屏 | G-Buffer A/B/C/D、RT0(emissive)、深度、SSAO、ShadowMap、IBL×3、UBO | 新的 `SceneColor`（HDR） | 全分辨率 `RGBA16Float` | 始终执行（核心） |
+| 10 | `Skybox_Pass` | Graphics | 光照结果、深度 | 原地写入当前颜色（版本重命名） | 全分辨率 HDR | 场景存在 `SkyBoxNode`（`SceneManager` 默认持有） |
+| 11 | `Atmosphere_Pass` / `PlanetAtmosphere_Pass` | Graphics | 当前颜色、深度 | 原地覆盖颜色 / 新输出 | 同当前颜色 | 场景存在已初始化且 `IsReadyForRendering()` 的 `AtmosphereComponent` |
+| 12 | `SSRPass_Trace` | Graphics 全屏 | SceneColor、GBufferA/B、深度、Hi-Z tiles（可选） | `SSR_Reflection` | 全分辨率 `RGBA16Float` | `mEnableOptionalPasses` && `SetSSREnabled(true)` && 深度/GBufferA 有效 |
+| 13 | `SSRPass_Composite` | Graphics 全屏 | SceneColor、`SSR_Reflection`、GBufferA/B/C、深度 | SSR 合成结果 | 全分辨率 `RGBA16Float` | 同上 |
+| 14 | `MotionBlurPass` | Graphics 全屏 | 当前颜色、深度、相机 UBO（含 PrevVP） | `MotionBlur_Result` | 全分辨率 `RGBA16Float` | `mEnableOptionalPasses` && `SetMotionBlurEnabled(true)` |
+| 15 | `TransparentPass`（`TransparentRenderer`） | Graphics（WBOIT） | 半透明网格、不透明颜色、深度、光源、IBL/阴影（可选） | 合成后的场景色 | 全分辨率 HDR | 存在半透明（`alphaMode=BLEND`）网格 |
+| 16 | `VtFeedbackPass`（`FeedbackRenderer`） | Graphics | VT 静态网格 / VT 地形、cameraUBO、feedbackUBO | 导入的 `VtFeedback`（R32Uint）+ 内部深度 | 降分辨率 `w/scale × h/scale`（`SceneManager::AddVTManager` 默认 `feedbackScale=16`） | 存在 VTManager 且有匹配物体 |
+| 17 | `VtFeedbackReadback` | 记录回读（Blit） | `VtFeedback` | staging buffer | 同上 | 随 `VtFeedbackPass`；`SetSideEffect()` 保证不被剔除 |
+| 18 | `PresentPass` | Graphics（交换链） | 最终 HDR 颜色 | 交换链图像；可选 CaptureTarget | 全分辨率 SDR | 始终执行；`SetSideEffect()` |
 
 > 执行顺序：`FrameGraph::Execute` 按 Pass **声明顺序**遍历并跳过被剔除的 Pass；上表顺序即源码声明顺序。
 
@@ -275,13 +282,19 @@ flowchart LR
   - `TerrainComponent` 地形
   - `DeferredGeometryProvider` 的即时绘制项（`DeferredGeometryBase` / `Unlit`）
   - 使用 `MaterialType::VirtualTexturePBR` 的物体（供 VT Feedback）
-- 从 `MainCamera` 的 `P * V` 构造视锥（NDC z `[0,1]`），用于地形逐 patch 剔除；当前静态/蒙皮网格在 BasePass 中全量提交，无逐物体 CPU 视锥剔除。
+- 静态网格可见性由 GPU 两阶段 Hi-Z 遮挡剔除（`SceneCullingPass`）决定：
+  - **Phase 1**（PreDepth 之前）：CPU 为每个 submesh 准备世界 AABB，Compute 用视锥 + 上一帧 Hi-Z 做剔除，结果写入间接命令的 `instanceCount`。
+  - **Phase 2**（Hi-Z 之后、BasePass 之前）：用当前帧 Hi-Z 复测 Phase 1 被遮挡的物体，合并最终可见性。
+  - 最终可见性由当前帧 Hi-Z 复测决定，AABB 测试保守时不会误剔除。
+  - `GNX_GPU_CULL=0` 关闭整体 GPU 剔除（回退全量提交）；`GNX_OCCLUSION_CULL=0` 只保留视锥剔除。
 - 阴影只取出 `castShadow=true` 的静态/蒙皮网格作为投射体。
 
 ### 6.2 PreDepth（深度预通道）
 
-- 创建全分辨率 `Depth32Float`，清除深度为 Reverse-Z 的远值 `0.0`，写入全部几何体深度并 `STORE`。
+- 创建全分辨率 `Depth32Float`，清除深度为 Reverse-Z 的远值 `0.0`，写入深度并 `STORE`。
+- GPU 剔除开启时，只绘制 Phase 1 早期可见的静态网格（间接绘制，`instanceCount=0` 自动跳过）；蒙皮网格、DeferredGeometry、地形仍全量绘制。
 - 管线变体：普通深度、Alpha Mask 深度（检测到材质 `alphaMask > 0` 时惰性创建）、蒙皮深度、地形深度、地形 Mesh Shader 深度、DeferredGeometry 深度。
+- alphaMask（镂空）材质不参与遮挡剔除，仍走 PreDepth 的 `Equal` 测试保证镂空正确。
 - 作用：提前确定最终可见表面，使 BasePass 以 `Equal` 测试避免重复着色；为所有后续 Pass 提供共享深度。
 
 ### 6.3 ShadowMap 与 PCSS
@@ -298,6 +311,7 @@ flowchart LR
 ```
 
 - 投影矩阵为手动构造的 Reverse-Z 正交矩阵，光源相机以主相机目标点为中心。
+- 阴影采样对 UV 做 Y 翻转（与全屏三角形模块的 `TEXCOORD_FLIP` 约定一致）；penumbra 按正交投影估算（与遮挡距离和阴影分辨率成正比，不除以 blocker 深度）。
 - 仅主方向光（场景中第一个 `DirectionLight`）参与阴影；点光/聚光当前无阴影。
 - 运行时可通过 `GNX_DISABLE_SHADOW=1` 关闭阴影渲染（光照阶段仍绑定占位纹理与 flags=0）。
 - 未启用时 `DeferredLightingPass` 绑定 1×1 占位纹理，避免 Metal 绑定校验失败。
@@ -319,7 +333,7 @@ flowchart TB
 
 ### 6.5 BasePass / G-Buffer
 
-- 管线 `mGBufferPipeline`：深度不写、`Equal` 测试、5 个颜色附件。
+- 管线 `mGBufferPipeline`：深度不写、`Equal` 测试、5 个颜色附件；GPU 剔除 Phase 2 新可见的不透明物体由 `GreaterEqual + depth write` PSO 直接补画并写回深度（省去二次 PreDepth）。
 - 材质变体：
   - `BasePass`：标准 PBR 材质（diffuse / normal / metalRough / ambient(AO) / emissive 贴图；BC5 双通道法线自动重建 Z）。
   - `vt/GBufferVTPBR`：虚拟纹理 PBR（额外绑定 pageTable / atlas / VTInfo UBO）。
@@ -383,7 +397,15 @@ flowchart LR
 - 沿速度方向 16 次采样，最大屏幕速度限制 `0.05`；输出 `RGBA16Float`。
 - 当前不使用 `GBufferD` 中的运动矢量纹理。
 
-### 6.11 虚拟纹理（VT）反馈闭环
+### 6.11 半透明（WBOIT 前向）
+
+- 半透明物体（材质 `alphaMode=BLEND`）不进入 G-Buffer/PreDepth，延迟管线结束后由 `TransparentRenderer` 单独前向渲染，叠加到不透明结果上。
+- 算法：加权混合有序无关透明（McGuire & Bavoil 2013）：`TransparentGeometry`（累积 accum + 揭示 revealage）与 `TransparentComposite`（合成）两个 Pass。
+- 前向 PBR：Cook-Torrance GGX 直接光 + 可选 IBL + 可选主方向光阴影，与延迟光照同一套 BRDF。
+- 深度：只读不透明深度（不写深度），保证半透明物体只绘制在不透明表面之前。
+- 触发条件：场景收集到半透明网格（`CollectMeshesRecursive` 按 `material->IsTransparent()` 分流到 `transparentItems`）。
+
+### 6.12 虚拟纹理（VT）反馈闭环
 
 ```mermaid
 sequenceDiagram
@@ -411,7 +433,7 @@ sequenceDiagram
 - 只有 `VirtualTexturePBR` 材质的网格以及设置了颜色 VT 的地形参与反馈重绘。
 - VT 页表纹理 `R32Uint` 作为 `pageTable` 绑定到 BasePass/地形材质，atlas 为 `SRGB8_ALPHA8`。
 
-### 6.12 Present 与后处理
+### 6.13 Present 与后处理
 
 ```mermaid
 flowchart LR
@@ -552,6 +574,7 @@ flowchart LR
 | ImGui UI | 关 | `AppFrameWork::SetImGuiEnabled(true)` | 在 Present 后处理之后画到同一 RenderEncoder |
 | 虚拟纹理 Feedback | 随场景自动 | `SceneManager::AddVTManager(...)` 并存在 VT 材质/地形 | 默认 `feedbackScale=16` |
 | 大气散射 | 随场景自动 | 场景含已初始化并 ready 的 `AtmosphereComponent` | 首帧 LUT 预计算 |
+| 静态网格 GPU 剔除 | 开 | `GNX_GPU_CULL=0` 整体关闭 | 两阶段 Hi-Z 遮挡剔除（视锥 + 上一帧/当前帧 Hi-Z）；`GNX_OCCLUSION_CULL=0` 只保留视锥剔除 |
 | 地形 GPU Culling | 随地形配置自动 | `TerrainComponent::DispatchCullViaFrameGraph`（非 Mesh Shader 且启用 GPU Culling） | Mesh Shader 地形由 TS 内部剔除 |
 | 截图 CaptureTarget | 关 | `SceneManager::SetFrameCaptureTarget(target)` | PresentPass 额外渲染一份后处理结果到目标纹理 |
 | 网格脱帧/Backend 切换 | Vulkan（Windows/Linux），Metal（macOS/iOS） | Windows：`GNX_RENDER_BACKEND=dx12` | 见 `GLFWRenderWindow.cpp` |
@@ -561,7 +584,7 @@ flowchart LR
 ## 11. 当前实现边界与注意事项
 
 1. **仅延迟路径完整可用**：`SceneManager::Render` 的 `RenderPath::Deferred` 是默认且实际使用的路径；另一分支保留旧的递归前向渲染逻辑，但未接入 G-Buffer/后处理链。
-2. **前向/半透明通道未接入**：`DeferredSceneRenderer::RenderForwardPass()` 当前为空实现，透明物体尚未在延迟管线之后单独前向渲染。
+2. **半透明通道已接入**：半透明（`alphaMode=BLEND`）物体在延迟管线之后通过 `TransparentRenderer` 的 WBOIT（加权混合有序无关透明）前向渲染，支持 IBL 与阴影；玻璃/水/酒等材质已能正确显示。
 3. **延迟光照单光源**：`DeferredLightingPass::UpdateLightData` 只取一个光源（方向光 > 点光 > 聚光），`enableTiledLighting` 配置尚未实现；多光源场景需要扩展多 Pass 或 Tile/Cluster 光照。
 4. **阴影限制**：仅主方向光；正交覆盖范围为中心半径 6.0 的固定盒（以主相机目标点为中心）；ShadowMap 固定 2048×2048。
 5. **SSAO 无独立开关**：目前只受 `mEnableOptionalPasses` 总开关控制；默认半分辨率，需要全分辨率时设置 `GNX_SSAO_REFERENCE=1`（64 采样，开销明显更高）。
@@ -572,7 +595,7 @@ flowchart LR
 10. **VT Feedback 读回会等待**：`VirtualTextureFeedback::ReadbackAndDecode` 在下一帧 `Tick()` 中等待 `mPendingCommandBuffer` 完成再 Map staging buffer，存在跨帧同步；页请求在帧 N 记录，帧 N+1 才解码加载。
 11. **FXAA 路径与默认色调映射互斥**：开启 FXAA 时 `ApplyPostProcess` 直接走 `FXAAPass`，不执行 `PostProcessing`；FXAA 内部先做 `TonemapSceneColor`。
 12. **空降级占位资源**：延迟光照的 SSAO / ShadowMap / IBL 纹理槽位必须始终绑定；功能关闭时绑定 1×1 或 1×1×1 黑色/白色占位资源以满足 Metal 绑定校验。
-13. **场景收集不做通用视锥剔除**：静态/蒙皮网格在 BasePass 全量提交；视锥目前用于地形逐 patch 剔除。后续可扩展逐对象可见性剔除。
+13. **静态网格 GPU 两阶段 Hi-Z 遮挡剔除**：静态网格由 `SceneCullingPass` 做视锥 + 上一帧/当前帧 Hi-Z 遮挡剔除（Phase 1/2），蒙皮网格与 DeferredGeometry 仍全量提交；可用 `GNX_GPU_CULL=0`（整体关闭）、`GNX_OCCLUSION_CULL=0`（仅保留视锥剔除）切换。
 
 ---
 
@@ -596,6 +619,8 @@ flowchart LR
 | FXAA / 后处理 | `Engine/Runtime/RenderSystem/source/PostProcess/FXAAPass.cpp`、`include/PostProcess/PostProcessing.cpp` |
 | 大气散射 | `Engine/Runtime/RenderSystem/include/Atmosphere/AtmosphereComponent.cpp`、`AtmosphereRenderer.cpp` |
 | VT 反馈 | `Engine/Runtime/RenderSystem/source/VirtualTexture/FeedbackRenderer.cpp`、`VirtualTextureManager.cpp`、`VirtualTextureFeedback.cpp` |
+| 静态网格 GPU 剔除 | `Engine/Runtime/RenderSystem/source/SceneCullingPass.cpp`、`include/SceneCullingPass.h` |
+| 半透明（WBOIT） | `Engine/Runtime/RenderSystem/source/TransparentRenderer.cpp` |
 | 地形 GPU Culling | `Engine/Runtime/RenderSystem/source/terrain/TerrainCullPass.cpp`、`TerrainComponent.cpp` |
 | RHI 接口 | `Engine/Runtime/RenderCore/include/RenderDevice.h`、`CommandBuffer.h`、`RenderPass.h`、`GraphicsPipeline.h` |
 | RHI 后端 | `Engine/Runtime/RenderCore/source/metal/`、`source/vulkan/`、`source/dx12/` |
