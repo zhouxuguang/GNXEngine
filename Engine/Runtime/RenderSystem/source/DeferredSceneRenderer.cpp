@@ -49,6 +49,7 @@ DeferredSceneRenderer::DeferredSceneRenderer()
     mSSRPass = std::make_shared<SSRPass>();
     mMotionBlurPass = std::make_shared<MotionBlurPass>();
     mFXAAPass = std::make_shared<FXAAPass>();
+    mTaaPass = std::make_shared<TaaPass>();
     mShadowMapModule = std::make_unique<ShadowMapModule>(GetRenderDevice().get());
     
     mPostProcessing = new PostProcessing(GetRenderDevice());
@@ -65,6 +66,9 @@ DeferredSceneRenderer::DeferredSceneRenderer()
     // 环境变量开关：GNX_OCCLUSION_CULL=0 关闭两阶段 Hi-Z 遮挡剔除（保留视锥剔除）
     const char* occlusionCull = std::getenv("GNX_OCCLUSION_CULL");
     mEnableOcclusionCulling = !occlusionCull || occlusionCull[0] != '0';
+    // 环境变量开关：GNX_FXAA=1 开启 FXAA（可与 TAA 并存，用于对比/自动化验证）
+    const char* fxaa = std::getenv("GNX_FXAA");
+    mEnableFXAA = fxaa && fxaa[0] != '0';
 }
 
 DeferredSceneRenderer::~DeferredSceneRenderer()
@@ -115,6 +119,21 @@ void DeferredSceneRenderer::SetFXAAEnabled(bool enabled)
 bool DeferredSceneRenderer::IsFXAAEnabled() const
 {
     return mEnableFXAA;
+}
+
+void DeferredSceneRenderer::SetTAAEnabled(bool enabled)
+{
+    if (mEnableTAA != enabled && mTaaPass)
+    {
+        // 重新开启时丢弃旧历史，避免镜头切换/帧间隔导致拖影
+        mTaaPass->ResetHistory();
+    }
+    mEnableTAA = enabled;
+}
+
+bool DeferredSceneRenderer::IsTAAEnabled() const
+{
+    return mEnableTAA;
 }
 
 const GBufferRenderer::GBufferConfig& DeferredSceneRenderer::GetGBufferConfig() const
@@ -197,7 +216,7 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     CameraPtr camera = sceneManager->GetCamera("MainCamera");
     if (camera)
     {
-        mathutil::Matrix4x4f vp = camera->GetProjectionMatrix() * camera->GetViewMatrix();
+        mathutil::Matrix4x4f vp = camera->GetUnjitteredProjectionMatrix() * camera->GetViewMatrix();
         frustum.InitFrustum(vp, true);  // ndcZeroToOne = true
 
         // 静态网格 GPU 视锥体/遮挡剔除（Phase 1）：在 PreDepth 之前执行
@@ -224,7 +243,7 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     // 注意：Mesh Shader 地形不需要此步骤（TS 内部自己做视锥体剔除）
     if (!terrainItems.empty() && camera)
     {
-        mathutil::Matrix4x4f vp = camera->GetProjectionMatrix() * camera->GetViewMatrix();
+        mathutil::Matrix4x4f vp = camera->GetUnjitteredProjectionMatrix() * camera->GetViewMatrix();
         for (TerrainComponent* terrain : terrainItems)
         {
             if (terrain && terrain->IsInitialized()
@@ -315,6 +334,35 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     // WBOIT 半透明 Pass（在不透明光照/天空盒/后处理之后，叠加半透明物体）
     finalResult = RenderTransparentPass(
         frameGraph, commandBuffer, std::move(transparentItems), depthResource, finalResult, cameraUBO, shadowOutput);
+
+    // TAA Pass（在 WBOIT 之后、Present 之前）：解析历史缓冲输出 HDR 抗锯齿结果
+    if (mEnableTAA && mTaaPass && depthResource != -1)
+    {
+        if (!mTaaPass->IsInitialized())
+        {
+            mTaaPass->Initialize();
+        }
+        if (mTaaPass->IsInitialized())
+        {
+            TaaPassParams taaParams;
+            taaParams.width = mWidth;
+            taaParams.height = mHeight;
+            taaParams.colorTexture = finalResult;
+            taaParams.depthTexture = depthResource;
+            taaParams.cameraUBO = cameraUBO;
+
+            TaaPassOutput taaOutput = mTaaPass->AddToFrameGraph(
+                "TAAPass", frameGraph, commandBuffer, taaParams);
+            if (taaOutput.result != -1)
+            {
+                finalResult = taaOutput.result;
+            }
+        }
+    }
+    else if (mTaaPass)
+    {
+        mTaaPass->ResetHistory();
+    }
 
     // VT Feedback Pass（在 MotionBlur/Skybox 之后、Present 之前）
     RenderVTFeedbackPasses(frameGraph, commandBuffer, sceneManager, feedbackMeshItems, terrainItems, cameraUBO);

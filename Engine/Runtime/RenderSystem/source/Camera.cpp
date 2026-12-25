@@ -129,9 +129,33 @@ Matrix4x4f Camera::GetViewMatrix() const
     return mView;
 }
 
-Matrix4x4f Camera::GetProjectionMatrix() const
+Matrix4x4f Camera::GetUnjitteredProjectionMatrix() const
 {
     return mAdjust * mProjection;
+}
+
+Matrix4x4f Camera::GetProjectionMatrix() const
+{
+    Matrix4x4f projection = mAdjust * mProjection;
+    if (mProjectionJitterX != 0.0f || mProjectionJitterY != 0.0f)
+    {
+        // clip.xy += jitterNDC * clip.w，对应 NDC 空间固定像素偏移
+        const Matrix4x4f jitter = Matrix4x4f::CreateTranslate(mProjectionJitterX, mProjectionJitterY, 0.0f);
+        projection = jitter * projection;
+    }
+    return projection;
+}
+
+void Camera::SetProjectionJitter(float ndcX, float ndcY)
+{
+    mProjectionJitterX = ndcX;
+    mProjectionJitterY = ndcY;
+}
+
+void Camera::ClearProjectionJitter()
+{
+    mProjectionJitterX = 0.0f;
+    mProjectionJitterY = 0.0f;
 }
 
 void Camera::SetNearClipDistance(float nearClipDistance)

@@ -19,6 +19,7 @@
 #include "MotionBlurPass.h"
 #include "PostProcess/PostProcessing.h"
 #include "PostProcess/FXAAPass.h"
+#include "PostProcess/TaaPass.h"
 #include "SkyBoxNode.h"
 #include "terrain/TerrainComponent.h"
 #include "VirtualTexture/FeedbackRenderer.h"
@@ -72,6 +73,10 @@ public:
     /// 设置 FXAA 抗锯齿开关（默认关闭）。开启后 Present 阶段用 FXAAPass 取代默认的色调映射后处理
     void SetFXAAEnabled(bool enabled);
     bool IsFXAAEnabled() const;
+
+    /// 设置 TAA 抗锯齿开关（默认开启）。开启后在 WBOIT 之后、Present 之前解析历史并在 Present 中采样结果
+    void SetTAAEnabled(bool enabled);
+    bool IsTAAEnabled() const;
 
     void SetOptionalPassesEnabled(bool enabled) { mEnableOptionalPasses = enabled; }
     // Optional SDR target for the next PresentPass (used by deterministic screenshots).
@@ -274,6 +279,7 @@ private:
     SSRPassPtr mSSRPass = nullptr;
     MotionBlurPassPtr mMotionBlurPass = nullptr;
     FXAAPassPtr mFXAAPass = nullptr;
+    TaaPassPtr mTaaPass = nullptr;
     PostProcessing* mPostProcessing = nullptr;
     FeedbackRendererUniPtr mFeedbackRender = nullptr;
     ShadowMapModuleUniPtr mShadowMapModule = nullptr;   // 阴影模块（PCSS）
@@ -282,6 +288,7 @@ private:
     bool mEnableMotionBlur = false;
     bool mEnableSSR = false;
     bool mEnableFXAA = false;
+    bool mEnableTAA = true;
     bool mEnableOptionalPasses = true;
     
     uint32_t mWidth = 1;

@@ -184,6 +184,10 @@ public:
     void SetFXAAEnabled(bool enabled);
     bool IsFXAAEnabled() const;
 
+    /// 设置 TAA 抗锯齿开关（默认开启；同时驱动每帧相机投影抖动）
+    void SetTAAEnabled(bool enabled);
+    bool IsTAAEnabled() const;
+
     // ==================== 虚拟纹理系统 ====================
 
     /**
@@ -243,6 +247,10 @@ private:
     mathutil::Matrix4x4f mPreviousFrameVP;
     mathutil::Matrix4x4f mPreviousFrameInvVP;
     bool mHasPreviousFrameVP = false;
+
+    // TAA 抗锯齿状态与 Halton 抖动序列下标
+    bool mEnableTAA = true;
+    uint32_t mTaaJitterIndex = 0;
     
     // 上一帧的 delta 时间（秒），供 Render 阶段回收瞬态资源使用
     float mLastDeltaTime = 0.0f;

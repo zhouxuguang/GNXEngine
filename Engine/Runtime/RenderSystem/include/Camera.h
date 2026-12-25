@@ -50,8 +50,16 @@ public:
     //获得视图矩阵
     virtual Matrix4x4f GetViewMatrix() const;
     
-    //获得投影矩阵
+    //获得投影矩阵（包含 TAA 子像素抖动）
     Matrix4x4f GetProjectionMatrix() const;
+
+    // 获得不含抖动的投影矩阵（用于视锥剔除等不应对齐到抖动采样点的计算）
+    Matrix4x4f GetUnjitteredProjectionMatrix() const;
+
+    // 设置/清除投影矩阵的 NDC 空间子像素抖动（由 TAA 每帧驱动）
+    void SetProjectionJitter(float ndcX, float ndcY);
+    void ClearProjectionJitter();
+    bool HasProjectionJitter() const { return mProjectionJitterX != 0.0f || mProjectionJitterY != 0.0f; }
     
     void SetNearClipDistance(float nearClipDistance);
     
@@ -93,6 +101,10 @@ protected:
     
     uint32_t mWidth = 0;
     uint32_t mHeight = 0;
+
+    // TAA 子像素抖动（NDC 偏移，叠加在投影矩阵上）
+    float mProjectionJitterX = 0.0f;
+    float mProjectionJitterY = 0.0f;
     
     RenderDeviceType mRenderDeviceType;
     std::string mName;

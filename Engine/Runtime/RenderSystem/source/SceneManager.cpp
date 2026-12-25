@@ -21,6 +21,7 @@
 #include "FPSCameraController.h"
 #include "EditorCameraController.h"
 #include <algorithm>
+#include <cstdlib>
 #include <mutex>
 #include <utility>
 
@@ -30,6 +31,22 @@ namespace
 {
 std::mutex gSceneManagerMutex;
 SceneManager* gSceneManager = nullptr;
+
+// Halton 低差异序列：用于 TAA 子像素抖动（base 2 / base 3）
+float HaltonSequence(uint32_t index, uint32_t base)
+{
+    float f = 1.0f;
+    float result = 0.0f;
+    while (index > 0)
+    {
+        f /= static_cast<float>(base);
+        result += f * static_cast<float>(index % base);
+        index /= base;
+    }
+    return result;
+}
+
+constexpr uint32_t kTaaJitterPeriod = 16;
 }
 
 SceneManager* SceneManager::GetInstance()
@@ -71,6 +88,16 @@ SceneManager::SceneManager()
     // 默认创建延迟渲染器
     SetRenderPath(RenderPath::Deferred);
     mSceneRenderer = std::make_unique<DeferredSceneRenderer>();
+
+    // 环境变量兜底开关：GNX_TAA=0 关闭 TAA（默认开启）
+    if (const char* taaEnv = std::getenv("GNX_TAA"))
+    {
+        if (taaEnv[0] == '0')
+        {
+            mEnableTAA = false;
+        }
+    }
+    SetTAAEnabled(mEnableTAA);
 }
 
 SceneManager::~SceneManager()
@@ -289,6 +316,39 @@ bool SceneManager::IsFXAAEnabled() const
     return false;
 }
 
+void SceneManager::SetTAAEnabled(bool enabled)
+{
+    if (mEnableTAA != enabled)
+    {
+        mTaaJitterIndex = 0;
+    }
+    mEnableTAA = enabled;
+
+    if (mSceneRenderer)
+    {
+        auto* deferredRenderer = dynamic_cast<DeferredSceneRenderer*>(mSceneRenderer.get());
+        if (deferredRenderer)
+        {
+            deferredRenderer->SetTAAEnabled(enabled);
+        }
+    }
+
+    if (!enabled)
+    {
+        // 关闭时确保当前相机不带残留抖动
+        CameraPtr cameraPtr = GetCamera("MainCamera");
+        if (cameraPtr)
+        {
+            cameraPtr->ClearProjectionJitter();
+        }
+    }
+}
+
+bool SceneManager::IsTAAEnabled() const
+{
+    return mEnableTAA;
+}
+
 void SceneManager::DestroyCameraController()
 {
     if (mActiveController)
@@ -434,6 +494,22 @@ void SceneManager::UpdateNodeRecursive(SceneNode* node, float deltaTime)
 
 void SceneManager::UpdateCameraInfo(CameraPtr cameraPtr)
 {
+    // TAA 子像素抖动：Halton(2,3) 序列，范围为像素内的 [-0.5, 0.5] 像素
+    Vector2i viewSize = cameraPtr->GetViewSize();
+    float jitterNdcX = 0.0f;
+    float jitterNdcY = 0.0f;
+    if (mEnableTAA && viewSize.x > 0 && viewSize.y > 0)
+    {
+        const uint32_t sequenceIndex = mTaaJitterIndex + 1; // 跳过 index 0（值为 0）
+        mTaaJitterIndex = (mTaaJitterIndex + 1) % kTaaJitterPeriod;
+
+        const float jitterPxX = HaltonSequence(sequenceIndex, 2) - 0.5f;
+        const float jitterPxY = HaltonSequence(sequenceIndex, 3) - 0.5f;
+        jitterNdcX = 2.0f * jitterPxX / static_cast<float>(viewSize.x);
+        jitterNdcY = 2.0f * jitterPxY / static_cast<float>(viewSize.y);
+    }
+    cameraPtr->SetProjectionJitter(jitterNdcX, jitterNdcY);
+
     cbPerCamera perCamera;
     perCamera.MATRIX_P = cameraPtr->GetProjectionMatrix();
     perCamera.MATRIX_INV_P = perCamera.MATRIX_P.Inverse();
@@ -442,14 +518,15 @@ void SceneManager::UpdateCameraInfo(CameraPtr cameraPtr)
     perCamera.MATRIX_VP = perCamera.MATRIX_P * perCamera.MATRIX_V;
     perCamera.MATRIX_INV_VP = perCamera.MATRIX_VP.Inverse();
     
-    // 从 VP 矩阵提取视锥体裁剪平面，传递给 GPU 用于 视锥 剔除
+    // 从（未抖动的）VP 矩阵提取视锥体裁剪平面，传递给 GPU 用于 视锥 剔除
     {
+        const mathutil::Matrix4x4f frustumVP =
+            cameraPtr->GetUnjitteredProjectionMatrix() * perCamera.MATRIX_V;
         mathutil::Frustumf frustum;
-        frustum.InitFrustum(perCamera.MATRIX_VP, true);
+        frustum.InitFrustum(frustumVP, true);
         const mathutil::Vector4f* planes = frustum.GetPlanes();
         for (int i = 0; i < 6; i++)
         {
-			perCamera.MATRIX_INV_VP = perCamera.MATRIX_VP.Inverse();
             perCamera.frustumPlanes[i] = mathutil::make_simd_float4(planes[i].x, planes[i].y, planes[i].z, planes[i].w);
         }
     }
@@ -468,7 +545,6 @@ void SceneManager::UpdateCameraInfo(CameraPtr cameraPtr)
     
     perCamera.WorldSpaceCameraPos = mathutil::make_simd_float3(cameraPtr->GetPosition());
     
-    Vector2i viewSize = cameraPtr->GetViewSize();
     double nearPlane = cameraPtr->GetNearZ();
     double farPlane = cameraPtr->GetFarZ();
     
