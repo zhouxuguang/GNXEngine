@@ -13,6 +13,7 @@
 #include "Runtime/MathUtil/include/Vector4.h"
 #include "Runtime/RenderCore/include/RCTexture.h"
 #include "Runtime/RenderCore/include/GraphicsPipeline.h"
+#include "Runtime/RenderCore/include/UniformBuffer.h"
 #include "TextureSlot.h"
 #include "ShaderAsset.h"
 #include <unordered_map>
@@ -54,6 +55,10 @@ public:
 
     const mathutil::Vector4f& GetBaseColorFactor() const { return mBaseColorFactor; }
     void SetBaseColorFactor(const mathutil::Vector4f& color) { mBaseColorFactor = color; }
+
+    const mathutil::Vector4f& GetEmissiveFactor() const { return mEmissiveFactor; }
+    void SetEmissiveFactor(const mathutil::Vector3f& color);
+    UniformBufferPtr GetEmissiveUBO();
 
     float GetMetallicFactor() const { return mMetallicFactor; }
     void SetMetallicFactor(float metallic) { mMetallicFactor = metallic; }
@@ -155,6 +160,9 @@ private:
     MaterialType mMaterialType = MaterialType::PBR;
     ShaderAssetPtr mGBufferShaderAsset = nullptr;
     GraphicsPipelinePtr mGBufferPSO = nullptr;
+
+    mathutil::Vector4f mEmissiveFactor{1.0f, 1.0f, 1.0f, 1.0f};
+    UniformBufferPtr mEmissiveUBO;
 
     // 半透明相关（前向 WBOIT 路径使用）
     AlphaMode mAlphaMode = AlphaMode::Opaque;

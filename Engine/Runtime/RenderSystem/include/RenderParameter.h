@@ -68,24 +68,28 @@ struct cbLighting
     float SpotPower;    // spot light only
 };
 
-// 延迟光照多光源支持的最大光源数量（与 DeferredLighting.shader 中 GNX_MAX_LIGHTS 保持一致）
-#define GNX_MAX_LIGHTS 16
-
-// 单个光源在延迟光照多光源 UBO 中的紧凑布局（与 DeferredLighting.shader 的 cbLightingMulti 对齐）
+// 与 SceneLights.hlsl 的 LightEntry 对齐。方向光、点光、聚光共用一张表。
 struct cbLightEntry
 {
     // xyz: 方向光为“表面→光源”方向，点/聚光为世界坐标；w: 类型 0=方向光 1=点光 2=聚光
     mathutil::simd_float4 positionType;
     mathutil::simd_float4 direction;  // xyz: 聚光前向方向（其余类型为 0）
     mathutil::simd_float4 color;      // rgb: 归一化颜色；w: 聚光指数 spotPower
-    mathutil::simd_float4 params;     // x: 强度, y: falloffStart, z: falloffEnd, w: 未使用
+    mathutil::simd_float4 params;     // x: 强度, y: falloffStart, z: falloffEnd, w: 主方向光
 };
+static_assert(sizeof(cbLightEntry) == 4 * sizeof(float) * 4);
 
-// 延迟光照多光源 UBO（与 DeferredLighting.shader 的 cbLightingMulti 对齐）
-struct cbLightingMulti
+// 延迟光照和半透明共用同一帧的光源及屏幕分块索引。
+struct SceneLightGrid
 {
-    mathutil::simd_float4 lightCount;  // x: 有效光源数
-    cbLightEntry lights[GNX_MAX_LIGHTS];
+    RenderCore::RCBufferPtr lights;
+    RenderCore::RCBufferPtr tiles;
+
+    void Bind(const RenderCore::RenderEncoderPtr& encoder) const
+    {
+        encoder->SetStorageBuffer("gLights", lights, RenderCore::ShaderStage_Fragment);
+        encoder->SetStorageBuffer("gLightTiles", tiles, RenderCore::ShaderStage_Fragment);
+    }
 };
 
 // 阴影相关 UBO（与 DeferredLighting.shader 中的 cbuffer cbShadow 一一对应）

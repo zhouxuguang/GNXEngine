@@ -903,25 +903,12 @@ void VKRenderEncoder::SetStorageBuffer(const std::string& resourceName, RCBuffer
         return;
     }
     
-    uint32_t bindIndex = mGraphicsPipieline->GetResourceBindIndex(resourceName);
-    if (bindIndex == (uint32_t)-1)
+    // 反射决定描述符类型和 set，复用有/无 VK_KHR_push_descriptor 的两条绑定路径。
+    if (auto shader = mGraphicsPipieline->GetCurrentShader())
     {
-        return;
+        const ShaderBufferDesc desc{vkBuffer->GetVkBuffer(), 0, vkBuffer->GetSize()};
+        shader->BindUniformBuffer(mCommandBuffer, resourceName, desc, mGraphicsPipieline->GetPipelineLayout());
     }
-    
-    VkDescriptorBufferInfo bufferInfo = {};
-    bufferInfo.buffer = vkBuffer->GetVkBuffer();
-    bufferInfo.offset = 0;
-    bufferInfo.range = VK_WHOLE_SIZE;
-    
-    VkWriteDescriptorSet writeDescriptorSet = VulkanDescriptorUtil::GetBufferWriteDescriptorSet(VK_NULL_HANDLE,
-        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bindIndex, &bufferInfo);
-    writeDescriptorSet.dstSet = 0;
-    
-    uint32_t bufSetOffset = mGraphicsPipieline->GetSetOffset(DESCRIPTOR_TYPE_STORAGE_BUFFER);
-    
-    vkCmdPushDescriptorSetKHR(mCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, 
-        mGraphicsPipieline->GetPipelineLayout(), bufSetOffset, 1, &writeDescriptorSet);
 }
 
 void VKRenderEncoder::SetVertexUniformBuffer(UniformBufferPtr buffer, int index)

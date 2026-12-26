@@ -66,25 +66,7 @@ cbuffer cbShadow
     float4 _ShadowFlags;       // (enable=1, 0, 0, 0)
 };
 
-// ============================================================
-// 多光源（延迟光照）
-// ============================================================
-#define GNX_MAX_LIGHTS 16
-
-// 单个光源的紧凑布局，与 C++ 端 cbLightEntry 一一对应
-struct LightEntry
-{
-    float4 positionType;  // xyz: 方向光为“表面→光源”方向，点/聚光为世界坐标；w: 类型 0=方向光 1=点光 2=聚光
-    float4 direction;     // xyz: 聚光前向方向（其余类型为 0）
-    float4 color;         // rgb: 归一化颜色；w: 聚光指数 spotPower
-    float4 params;        // x: 强度, y: falloffStart, z: falloffEnd, w: 未使用
-};
-
-cbuffer cbLightingMulti
-{
-    float4 _LightCount;                  // x: 有效光源数
-    LightEntry _Lights[GNX_MAX_LIGHTS];
-};
+#include "SceneLights.hlsl"
 
 // 低差异随机数（Poisson 旋转用）
 float ShadowRand(float2 co)
@@ -390,55 +372,19 @@ float4 PS(VertexOut pin) : SV_Target0
     GBufferData gBufferData = UnpackGBuffer(float4(baseColorAO.rgb, 0.0f), float4(normal.rgb, metallicSpecularRoughness.b), 
                             float4(metallicSpecularRoughness.r, baseColorAO.a, 0.0f, 0.0f), position);
     
-    // 遍历所有光源并累加直接光照。
-    // positionType.w 表示光源类型：0=方向光 1=点光 2=聚光。
     float3 Lo = float3(0.0, 0.0, 0.0);
-    const int lightCount = int(_LightCount.x);
-    for (int i = 0; i < lightCount; ++i)
+    uint2 range = LightRange(pin.PosH.xy);
+    for (uint i = range.x; i < range.y; ++i)
     {
-        LightEntry L = _Lights[i];
-        const float lightType = L.positionType.w;
+        LightEntry L = gLights[gLightTiles[i]];
         float3 lightDir;
-        float attenuation = 1.0;
-        float shadowFactor = 1.0;
+        float attenuation = LightAttenuation(L, gBufferData.position, lightDir);
+        if (attenuation <= 0.0)
+            continue;
+        if (L.params.w > 0.5 && _ShadowFlags.x > 0.5)
+            attenuation *= ComputePCSSShadow(gBufferData.position, gBufferData.normal, lightDir);
 
-        if (lightType < 0.5)
-        {
-            // 方向光：positionType.xyz 直接是“表面→光源”方向，无距离衰减
-            lightDir = normalize(L.positionType.xyz);
-
-            // PCSS 阴影（仅主方向光，需 ShadowMap 有效）
-            if (_ShadowFlags.x > 0.5)
-            {
-                shadowFactor = ComputePCSSShadow(gBufferData.position, gBufferData.normal, lightDir);
-            }
-        }
-        else
-        {
-            // 点光源 / 聚光灯：positionType.xyz 是世界坐标
-            float3 lightVec = L.positionType.xyz - gBufferData.position;
-            float distance = length(lightVec);
-            lightDir = lightVec / distance;
-
-            // 距离衰减（线性窗口，falloffStart/End）
-            if (distance > L.params.z)
-            {
-                attenuation = 0.0;
-            }
-            else if (distance > L.params.y)
-            {
-                attenuation = saturate((L.params.z - distance) / (L.params.z - L.params.y));
-            }
-
-            // 聚光灯锥形衰减：direction 为前向方向，color.w 存锥角指数 spotPower
-            if (lightType > 1.5)
-            {
-                float spotDot = saturate(dot(-lightDir, normalize(L.direction.xyz)));
-                attenuation *= pow(spotDot, max(L.color.w, 1.0));
-            }
-        }
-
-        Lo += ComputeLighting(gBufferData, lightDir, L.color.rgb, L.params.x) * attenuation * shadowFactor;
+        Lo += ComputeLighting(gBufferData, lightDir, L.color.rgb, L.params.x) * attenuation;
     }
     
     // IBL 环境光（漫反射辐照度 + 预过滤镜面反射）

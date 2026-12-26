@@ -444,6 +444,7 @@ void MeshDrawUtil::DrawMeshBasePass(const Mesh& mesh, const RenderInfo& renderIn
 				else
 				{
 					// 常规材质：所有通道都使用材质 TextureSlot 的采样器配置（含 mip LOD 范围与 wrap）
+					renderEncoder->SetFragmentUniformBuffer("cbEmissive", material->GetEmissiveUBO());
 					auto textureSlot = material->GetTextureSlot("diffuseTexture");
 
 					renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", textureSlot->texture, GetOrCreateSampler(textureSlot->samplerDesc));
@@ -573,6 +574,7 @@ void MeshDrawUtil::DrawMeshBasePassIndirect(const Mesh& mesh, int subMeshIndex, 
         }
         else
         {
+            renderEncoder->SetFragmentUniformBuffer("cbEmissive", material->GetEmissiveUBO());
             auto textureSlot = material->GetTextureSlot("diffuseTexture");
             renderEncoder->SetFragmentTextureAndSampler("gDiffuseMap", textureSlot->texture, GetOrCreateSampler(textureSlot->samplerDesc));
             bindMaterialSlot("gNormalMap", "normalTexture");

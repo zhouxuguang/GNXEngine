@@ -10,7 +10,7 @@
 #define GNXENGINE_TRANSPARENT_RENDERER_H
 
 #include "RSDefine.h"
-#include "Light.h"
+#include "RenderParameter.h"
 #include "Material.h"
 #include "DepthRenderer.h"
 #include "FrameGraph/FrameGraph.h"
@@ -34,9 +34,7 @@ struct TransparentRenderParams
     std::vector<DepthMeshItem> meshes;
     UniformBufferPtr cameraUBO = nullptr;
 
-    std::vector<DirectionLight*> directionalLights;
-    std::vector<PointLight*> pointLights;
-    std::vector<SpotLight*> spotLights;
+    SceneLightGrid lightGrid;
 
     bool enableIBL = false;
     RCTexturePtr irradianceMap = nullptr;
@@ -76,6 +74,7 @@ private:
         mathutil::simd_float4 params;
         mathutil::simd_float4 absorption;
         mathutil::simd_float4 volumeCenter;
+        mathutil::simd_float4 emissiveFactor;
     };
 
     void CreatePipelines();
@@ -99,7 +98,6 @@ private:
     RCTexture2DPtr mFallbackNormal = nullptr;
     RCTexture2DPtr mFallbackMetalRough = nullptr;
 
-    UniformBufferPtr mLightDataUBO = nullptr;
     UniformBufferPtr mShadowUBO = nullptr;
     std::vector<UniformBufferPtr> mDrawUBOs;
 };

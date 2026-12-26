@@ -26,6 +26,7 @@
 #include "Atmosphere/AtmosphereComponent.h"
 #include "SceneCullingPass.h"
 #include "TransparentRenderer.h"
+#include <array>
 #include <vector>
 
 NS_RENDERSYSTEM_BEGIN
@@ -146,13 +147,7 @@ private:
         const SSAOOutput& ssaoOutput = SSAOOutput(),
         const ShadowMapModuleOutput& shadowOutput = ShadowMapModuleOutput());
 
-    /**
-     * 收集场景中的光源
-     */
-    void CollectLights(
-        std::vector<DirectionLight*>& directionalLights,
-        std::vector<PointLight*>& pointLights,
-        std::vector<SpotLight*>& spotLights);
+    bool UpdateLightGrid(SceneManager& scene, const CameraPtr& camera);
 
     /**
      * 渲染阴影 Pass（ShadowMap）
@@ -273,6 +268,13 @@ private:
     bool mEnableGPUCulling = true;                     // 环境变量 GNX_GPU_CULL=0 可关闭（回退原路径）
     bool mEnableOcclusionCulling = true;               // 环境变量 GNX_OCCLUSION_CULL=0 关闭两阶段遮挡剔除
     DeferredLightingPassPtr mDeferredLightingPass = nullptr;
+    struct LightFrame
+    {
+        SceneLightGrid grid;
+        CommandBufferPtr inFlight;
+    };
+    std::array<LightFrame, 3> mLightFrames;
+    size_t mLightFrame = 0;
     TransparentRendererPtr mTransparentRenderer = nullptr;
     HiZPassPtr mHiZPass = nullptr;
     SSAOPassPtr mSSAOPass = nullptr;

@@ -49,9 +49,6 @@ bool DeferredLightingPass::Initialize(const DeferredLightingConfig& config)
     // 创建延迟光照管线
     CreateLightingPipeline();
     
-    // 创建光源UBO
-    CreateLightUniformBuffers();
-
     // 创建阴影UBO
     CreateShadowUniformBuffer();
 
@@ -107,82 +104,6 @@ void DeferredLightingPass::CreateLightingPipeline()
     shadowSamplerDesc.wrapT = CLAMP_TO_EDGE;
     shadowSamplerDesc.wrapR = CLAMP_TO_EDGE;
     mShadowSampler = RenderCore::GetRenderDevice()->CreateSamplerWithDescriptor(shadowSamplerDesc);
-}
-
-//=============================================================================
-// 创建光源UBO
-//=============================================================================
-
-void DeferredLightingPass::CreateLightUniformBuffers()
-{
-    // 创建光源数据UBO - 使用多光源 cbLightingMulti 结构（支持方向光/点光/聚光）
-    mLightDataUBO = RenderCore::GetRenderDevice()->CreateUniformBufferWithSize(sizeof(cbLightingMulti));
-}
-
-//=============================================================================
-// 更新光源数据
-//=============================================================================
-
-void DeferredLightingPass::UpdateLightData(const DeferredLightingParams& params)
-{
-    if (!mLightDataUBO)
-    {
-        return;
-    }
-    
-    // 使用多光源 cbLightingMulti 结构，把所有方向光/点光/聚光一次性写入 UBO，
-    // 由 shader 端遍历累加，避免只使用第一个光源导致其余灯光丢失。
-    cbLightingMulti lightData;
-    memset(&lightData, 0, sizeof(lightData));
-    
-    size_t count = 0;
-    const auto pushEntry = [&](cbLightEntry& entry, const Light& light,
-                               mathutil::simd_float4 positionType, float spotPower)
-    {
-        const Vector3f color = light.getColor();
-        const Vector3f strength = light.getStrength();
-        entry.positionType = positionType;
-        entry.color = mathutil::make_simd_float4(color.x, color.y, color.z, spotPower);
-        entry.params = mathutil::make_simd_float4(
-            strength.x, light.getFalloffStart(), light.getFalloffEnd(), 0.0f);
-    };
-
-    // 方向光：xyz 存“表面→光源”方向，w=0
-    for (DirectionLight* light : params.directionalLights)
-    {
-        if (!light || count >= GNX_MAX_LIGHTS)
-            break;
-        const Vector3f dir = light->getDirection();
-        cbLightEntry& entry = lightData.lights[count++];
-        pushEntry(entry, *light, mathutil::make_simd_float4(dir.x, dir.y, dir.z, 0.0f), 0.0f);
-    }
-
-    // 点光源：xyz 存世界坐标，w=1
-    for (PointLight* light : params.pointLights)
-    {
-        if (!light || count >= GNX_MAX_LIGHTS)
-            break;
-        const Vector3f pos = light->getPosition();
-        cbLightEntry& entry = lightData.lights[count++];
-        pushEntry(entry, *light, mathutil::make_simd_float4(pos.x, pos.y, pos.z, 1.0f), 0.0f);
-    }
-
-    // 聚光灯：xyz 存世界坐标，direction 存前向方向，w=2
-    for (SpotLight* light : params.spotLights)
-    {
-        if (!light || count >= GNX_MAX_LIGHTS)
-            break;
-        const Vector3f pos = light->getPosition();
-        const Vector3f dir = light->getDirection();
-        cbLightEntry& entry = lightData.lights[count++];
-        pushEntry(entry, *light, mathutil::make_simd_float4(pos.x, pos.y, pos.z, 2.0f), light->getSpotPower());
-        entry.direction = mathutil::make_simd_float4(dir.x, dir.y, dir.z, 0.0f);
-    }
-
-    lightData.lightCount = mathutil::make_simd_float4(static_cast<float>(count), 0.0f, 0.0f, 0.0f);
-
-    // 更新到UBO
-    mLightDataUBO->SetData(&lightData, 0, sizeof(lightData));
 }
 
 //=============================================================================
@@ -297,7 +218,7 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
 
         // Uniform Buffers
         UniformBufferPtr cameraUBO;
-        UniformBufferPtr lightUBO;
+        SceneLightGrid lightGrid;
         UniformBufferPtr shadowUBO;
         
         // IBL资源
@@ -349,7 +270,7 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
             
             // 保存Uniform Buffers
             data.cameraUBO = params.cameraUBO;
-            data.lightUBO = mLightDataUBO;
+            data.lightGrid = params.lightGrid;
             data.shadowUBO = mShadowUBO;
             
             // 保存IBL参数
@@ -361,9 +282,6 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
         [=](const LightingPassData& data, FrameGraphPassResources& resources, void* context)
         {
             ZoneScopedN("DeferredLightingPass");
-            // 更新光源数据
-            UpdateLightData(params);
-
             // 更新阴影数据
             UpdateShadowData(params);
             
@@ -423,11 +341,7 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
                 renderEncoder->SetFragmentUniformBuffer("cbPerCamera", data.cameraUBO);
             }
             
-            // 绑定光源UBO - 使用名称绑定匹配 cbLightingMulti（多光源数组）
-            if (data.lightUBO)
-            {
-                renderEncoder->SetFragmentUniformBuffer("cbLightingMulti", data.lightUBO);
-            }
+            data.lightGrid.Bind(renderEncoder);
 
             // 绑定阴影UBO - 使用名称绑定匹配cbShadow
             // 无论是否启用阴影都始终绑定：UpdateShadowData 在未启用时写入 flags=0 的

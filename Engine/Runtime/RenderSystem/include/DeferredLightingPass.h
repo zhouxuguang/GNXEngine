@@ -9,7 +9,7 @@
 #define GNXENGINE_DEFERRED_LIGHTING_PASS_H
 
 #include "RSDefine.h"
-#include "Light.h"
+#include "RenderParameter.h"
 #include "FrameGraph/FrameGraph.h"
 #include "FrameGraph/FrameGraphTexture.h"
 #include "Runtime/RenderCore/include/GraphicsPipeline.h"
@@ -42,16 +42,10 @@ struct DeferredLightingParams
     
     FrameGraphResource ssaoTexture = -1;
     
-    // 光源数据
-    std::vector<DirectionLight*> directionalLights;
-    std::vector<PointLight*> pointLights;
-    std::vector<SpotLight*> spotLights;
+    SceneLightGrid lightGrid;
     
     // 相机 Uniform Buffer
     UniformBufferPtr cameraUBO = nullptr;
-    
-    // 光源 Uniform Buffer（可选，用于大量光源时）
-    UniformBufferPtr lightUBO = nullptr;
     
     // 环境光参数
     mathutil::Vector3f ambientColor = mathutil::Vector3f(0.03f, 0.03f, 0.03f);
@@ -90,7 +84,6 @@ struct DeferredLightingConfig
 {
     bool enableSSAO = false;            // 是否启用SSAO
     bool enableSSR = false;             // 是否启用SSR
-    bool enableTiledLighting = false;   // 是否使用Tile-Based光照
 };
 
 /**
@@ -145,11 +138,6 @@ private:
     void CreateLightingPipeline();
     
     /**
-     * @brief 创建光源Uniform Buffer
-     */
-    void CreateLightUniformBuffers();
-
-    /**
      * @brief 创建阴影Uniform Buffer
      */
     void CreateShadowUniformBuffer();
@@ -163,11 +151,6 @@ private:
      * @brief 更新阴影数据到UBO
      */
     void UpdateShadowData(const DeferredLightingParams& params);
-
-    /**
-     * @brief 更新光源数据到UBO
-     */
-    void UpdateLightData(const DeferredLightingParams& params);
 
 private:
     DeferredLightingConfig mConfig;
@@ -190,9 +173,6 @@ private:
     RCTexture2DPtr mFallbackTexture2D = nullptr;
     RCTextureCubePtr mFallbackTextureCube = nullptr;
     
-    // 光源数据UBO
-    UniformBufferPtr mLightDataUBO = nullptr;
-
     // 阴影数据UBO
     UniformBufferPtr mShadowUBO = nullptr;
     

@@ -31,21 +31,7 @@ cbuffer cbShadow
     float4 _ShadowFlags;
 };
 
-#define GNX_MAX_LIGHTS 16
-
-struct LightEntry
-{
-    float4 positionType;  // xyz: 方向光为“表面→光源”方向，点/聚光为世界坐标；w: 类型 0=方向光 1=点光 2=聚光
-    float4 direction;     // xyz: 聚光前向方向（其余类型为 0）
-    float4 color;         // rgb: 归一化颜色；w: 聚光指数 spotPower
-    float4 params;        // x: 强度, y: falloffStart, z: falloffEnd, w: 未使用
-};
-
-cbuffer cbLightingMulti
-{
-    float4 _LightCount;
-    LightEntry _Lights[GNX_MAX_LIGHTS];
-};
+#include "SceneLights.hlsl"
 
 // 半透明材质参数（每个材质一份 UBO）
 cbuffer cbMaterial
@@ -54,6 +40,7 @@ cbuffer cbMaterial
     float4 _MaterialParams;    // xy: metallic/roughness 覆盖(<0 用贴图), z: IOR, w: 薄片厚度
     float4 _Absorption;        // rgb: 吸收系数, w: 估计折射行程
     float4 _VolumeCenter;      // xyz: 世界空间包围盒中心, w: 变换后的绕序符号
+    float4 _EmissiveFactor;
 };
 
 struct VertexInput
@@ -291,7 +278,7 @@ FragmentOutput PS(VertexOutput input, bool frontFace : SV_IsFrontFace)
     float4 baseColor = gDiffuseMap.Sample(gDiffuseMapSam, input.texCoord);
     float4 metalRough = gMetalRoughMap.Sample(gMetalRoughMapSam, input.texCoord);
     float ao = gAmbientMap.Sample(gAmbientMapSam, input.texCoord).r;
-    float3 emissive = gEmissiveMap.Sample(gEmissiveMapSam, input.texCoord).rgb;
+    float3 emissive = gEmissiveMap.Sample(gEmissiveMapSam, input.texCoord).rgb * _EmissiveFactor.rgb;
 
     float3 albedo = baseColor.rgb * _MaterialBaseColor.rgb;
     float coverage = saturate(baseColor.a * _MaterialBaseColor.a);
@@ -345,39 +332,19 @@ FragmentOutput PS(VertexOutput input, bool frontFace : SV_IsFrontFace)
     // Keep the analytic point-light lobe finite for perfectly smooth surfaces.
     float directRoughness = ior > 1.0 ? max(perceptualRoughness, 0.12) : perceptualRoughness;
     float3 Lo = float3(0.0, 0.0, 0.0);
-    const int lightCount = int(_LightCount.x);
-    for (int i = 0; i < lightCount; ++i)
+    uint2 range = LightRange(input.position.xy);
+    for (uint i = range.x; i < range.y; ++i)
     {
-        LightEntry L = _Lights[i];
-        const float lightType = L.positionType.w;
+        LightEntry L = gLights[gLightTiles[i]];
         float3 lightDir;
-        float attenuation = 1.0;
-        float shadowFactor = 1.0;
-
-        if (lightType < 0.5)
-        {
-            lightDir = normalize(L.positionType.xyz);
-            if (_ShadowFlags.x > 0.5)
-                shadowFactor = ComputePCSSShadow(input.worldPos, N, lightDir);
-        }
-        else
-        {
-            float3 lightVec = L.positionType.xyz - input.worldPos;
-            float distance = length(lightVec);
-            lightDir = lightVec / distance;
-            if (distance > L.params.z)
-                attenuation = 0.0;
-            else if (distance > L.params.y)
-                attenuation = saturate((L.params.z - distance) / (L.params.z - L.params.y));
-            if (lightType > 1.5)
-            {
-                float spotDot = saturate(dot(-lightDir, normalize(L.direction.xyz)));
-                attenuation *= pow(spotDot, max(L.color.w, 1.0));
-            }
-        }
+        float attenuation = LightAttenuation(L, input.worldPos, lightDir);
+        if (attenuation <= 0.0)
+            continue;
+        if (L.params.w > 0.5 && _ShadowFlags.x > 0.5)
+            attenuation *= ComputePCSSShadow(input.worldPos, N, lightDir);
 
         Lo += ComputeDirectLighting(input.worldPos, N, albedo, metallic, directRoughness,
-                                    lightDir, L.color.rgb, L.params.x, dielectricF0) * attenuation * shadowFactor;
+                                    lightDir, L.color.rgb, L.params.x, dielectricF0) * attenuation;
     }
 
     float3 ambient = ComputeIBLLighting(input.worldPos, N, albedo, metallic, perceptualRoughness, ao, dielectricF0);

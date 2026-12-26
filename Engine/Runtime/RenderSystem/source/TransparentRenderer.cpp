@@ -71,9 +71,7 @@ bool TransparentRenderer::Initialize()
     CreatePipelines();
     CreateFallbackTextures();
 
-    mLightDataUBO = GetRenderDevice()->CreateUniformBufferWithSize(sizeof(cbLightingMulti));
     mShadowUBO = GetRenderDevice()->CreateUniformBufferWithSize(sizeof(cbShadow));
-    if (mLightDataUBO) mLightDataUBO->SetName("WBOIT_LightUBO");
     if (mShadowUBO) mShadowUBO->SetName("WBOIT_ShadowUBO");
 
     mInitialized = mGeometryPipeline && mCompositePipeline;
@@ -168,49 +166,6 @@ void TransparentRenderer::CreateFallbackTextures()
 
 namespace
 {
-cbLightingMulti BuildLightData(const TransparentRenderParams& params)
-{
-    cbLightingMulti lightData{};
-    size_t count = 0;
-    const auto pushEntry = [&](cbLightEntry& entry, const Light& light,
-                               simd_float4 positionType, float spotPower)
-    {
-        const Vector3f color = light.getColor();
-        const Vector3f strength = light.getStrength();
-        entry.positionType = positionType;
-        entry.color = make_simd_float4(color.x, color.y, color.z, spotPower);
-        entry.params = make_simd_float4(
-            strength.x, light.getFalloffStart(), light.getFalloffEnd(), 0.0f);
-    };
-
-    for (DirectionLight* light : params.directionalLights)
-    {
-        if (!light || count >= GNX_MAX_LIGHTS) break;
-        const Vector3f dir = light->getDirection();
-        cbLightEntry& entry = lightData.lights[count++];
-        pushEntry(entry, *light, make_simd_float4(dir.x, dir.y, dir.z, 0.0f), 0.0f);
-    }
-    for (PointLight* light : params.pointLights)
-    {
-        if (!light || count >= GNX_MAX_LIGHTS) break;
-        const Vector3f pos = light->getPosition();
-        cbLightEntry& entry = lightData.lights[count++];
-        pushEntry(entry, *light, make_simd_float4(pos.x, pos.y, pos.z, 1.0f), 0.0f);
-    }
-    for (SpotLight* light : params.spotLights)
-    {
-        if (!light || count >= GNX_MAX_LIGHTS) break;
-        const Vector3f pos = light->getPosition();
-        const Vector3f dir = light->getDirection();
-        cbLightEntry& entry = lightData.lights[count++];
-        pushEntry(entry, *light, make_simd_float4(pos.x, pos.y, pos.z, 2.0f), light->getSpotPower());
-        entry.direction = make_simd_float4(dir.x, dir.y, dir.z, 0.0f);
-    }
-
-    lightData.lightCount = make_simd_float4(static_cast<float>(count), 0.0f, 0.0f, 0.0f);
-    return lightData;
-}
-
 cbShadow BuildShadowData(const TransparentRenderParams& params)
 {
     cbShadow shadowData{};
@@ -269,7 +224,7 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
         uint32_t height = 1;
         std::vector<DepthMeshItem> meshes;
         UniformBufferPtr cameraUBO;
-        cbLightingMulti lightData;
+        SceneLightGrid lightGrid;
         cbShadow shadowData;
         bool enableIBL = false;
         RCTexturePtr irradianceMap;
@@ -320,7 +275,7 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
             data.meshes = params.meshes;
             data.cameraUBO = params.cameraUBO;
             // RenderTransparentPass 返回后 params 已销毁，执行阶段只读取 Pass 自有的常量。
-            data.lightData = BuildLightData(params);
+            data.lightGrid = params.lightGrid;
             data.shadowData = BuildShadowData(params);
             data.enableIBL = params.enableIBL;
             data.irradianceMap = params.irradianceMap;
@@ -331,8 +286,6 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
             const AccumPassData& data, FrameGraphPassResources& resources, void*)
         {
             ZoneScopedN("WBOIT_AccumPass");
-            if (mLightDataUBO)
-                mLightDataUBO->SetData(&data.lightData, 0, sizeof(data.lightData));
             if (mShadowUBO)
                 mShadowUBO->SetData(&data.shadowData, 0, sizeof(data.shadowData));
 
@@ -416,7 +369,7 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
                     renderEncoder->SetVertexUniformBuffer("cbPerCamera", data.cameraUBO);
                     renderEncoder->SetVertexUniformBuffer("cbPerObject", item.objectUBO);
                     renderEncoder->SetFragmentUniformBuffer("cbPerCamera", data.cameraUBO);
-                    renderEncoder->SetFragmentUniformBuffer("cbLightingMulti", mLightDataUBO);
+                    data.lightGrid.Bind(renderEncoder);
                     renderEncoder->SetFragmentUniformBuffer("cbShadow", mShadowUBO);
 
                     const Vector4f baseColor = material->GetBaseColorFactor();
@@ -428,6 +381,8 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
                         material->GetMetallicFactor(), material->GetRoughnessFactor(), medium.ior, medium.sheetThickness);
                     materialData.absorption = make_simd_float4(
                         medium.absorption.x, medium.absorption.y, medium.absorption.z, medium.refractionDistance);
+                    const auto& emission = material->GetEmissiveFactor();
+                    materialData.emissiveFactor = make_simd_float4(emission.x, emission.y, emission.z, 1.0f);
                     if (medium.ior > 1.0f)
                     {
                         Vector3f minBounds, maxBounds;

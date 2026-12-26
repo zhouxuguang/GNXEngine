@@ -16,6 +16,11 @@ Texture2D gMetalRoughMap;
 Texture2D gAmbientMap;
 Texture2D gEmissiveMap;
 
+cbuffer cbEmissive
+{
+    float4 _EmissiveFactor;
+};
+
 // 顶点着色器输入
 struct VertexInput
 {
@@ -86,7 +91,7 @@ FragmentOutput PS(VertexOutput input)
     float4 baseColor = gDiffuseMap.Sample(gDiffuseMapSam, input.texCoord);
     float4 metalRough = gMetalRoughMap.Sample(gMetalRoughMapSam, input.texCoord);
     float ao = gAmbientMap.Sample(gAmbientMapSam, input.texCoord).r;
-    float3 emissive = gEmissiveMap.Sample(gEmissiveMapSam, input.texCoord).rgb;
+    float3 emissive = gEmissiveMap.Sample(gEmissiveMapSam, input.texCoord).rgb * _EmissiveFactor.rgb;
 
     // glTF metallic-roughness 约定（与 glTF-Sample-Viewer / Khronos 一致）：
     //   R 通道保留给 (可选) occlusion；G 通道 = roughness；B 通道 = metallic

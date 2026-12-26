@@ -37,6 +37,24 @@ void Material::SetName(const std::string& name)
     mName = name;
 }
 
+void Material::SetEmissiveFactor(const mathutil::Vector3f& color)
+{
+    mEmissiveFactor = mathutil::Vector4f(color.x, color.y, color.z, 1.0f);
+    if (mEmissiveUBO)
+        mEmissiveUBO->SetData(&mEmissiveFactor, 0, sizeof(mEmissiveFactor));
+}
+
+UniformBufferPtr Material::GetEmissiveUBO()
+{
+    if (!mEmissiveUBO)
+    {
+        mEmissiveUBO = GetRenderDevice()->CreateUniformBufferWithSize(sizeof(mEmissiveFactor));
+        if (mEmissiveUBO)
+            mEmissiveUBO->SetData(&mEmissiveFactor, 0, sizeof(mEmissiveFactor));
+    }
+    return mEmissiveUBO;
+}
+
 // 获得默认的材质
 Material *Material::GetDefault()
 {

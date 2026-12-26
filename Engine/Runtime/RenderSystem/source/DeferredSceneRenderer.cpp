@@ -18,6 +18,7 @@
 #include "FrameGraph/FrameGraphExecuteContext.h"
 #include "BuildSetting.h"
 #include <algorithm>
+#include <cstring>
 #include <functional>
 #include <cstdlib>
 #include <limits>
@@ -150,12 +151,28 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
         return;
     }
     
+    // Metal 在 Present 才取 drawable。复用这一帧的光源表和剔除缓冲前先确认 GPU 已读完。
+    auto& frame = mLightFrames[mLightFrame];
+    if (frame.inFlight)
+    {
+        frame.inFlight->WaitUntilCompleted();
+        frame.inFlight.reset();
+    }
     UpdateCameraView(sceneManager);
 
     CommandQueuePtr graphicsQueue = RenderCore::GetRenderDevice()->GetCommandQueue(QueueType::Graphics, 0);
     CommandBufferPtr commandBuffer = graphicsQueue->CreateCommandBuffer();
     if (!commandBuffer)
     {
+        return;
+    }
+    CameraPtr camera = sceneManager->GetCamera("MainCamera");
+    if (!UpdateLightGrid(*sceneManager, camera))
+    {
+        LOG_ERROR("Failed to upload scene lights");
+        if (auto encoder = commandBuffer->CreateDefaultRenderEncoder())
+            encoder->EndEncode();
+        commandBuffer->PresentFrameBuffer();
         return;
     }
 
@@ -213,7 +230,6 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     // 引擎使用Vulkan/Metal后端，VP矩阵的NDC z范围始终为[0,1]
     // （Reverse-Z投影本身输出[0,1]；标准投影经mAdjust重映射后也是[0,1]）
     mathutil::Frustumf frustum;
-    CameraPtr camera = sceneManager->GetCamera("MainCamera");
     if (camera)
     {
         mathutil::Matrix4x4f vp = camera->GetUnjitteredProjectionMatrix() * camera->GetViewMatrix();
@@ -377,6 +393,9 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     frameGraph.Compile();
     // 执行FrameGraph，RHI层会自动处理资源状态转换
     frameGraph.Execute(&executeContext, mTransientResources);
+    if (GetRenderDevice()->GetRenderDeviceType() == RenderCore::METAL)
+        frame.inFlight = commandBuffer;
+    mLightFrame = (mLightFrame + 1) % mLightFrames.size();
 
     // 回收空闲超过阈值的瞬态资源，避免延迟渲染路径的资源池只进不出导致内存持续增长。
     mTransientResources->Update(deltaTime);
@@ -551,19 +570,12 @@ FrameGraphResource DeferredSceneRenderer::RenderTransparentPass(FrameGraph& fram
     if (transparentItems.empty())
         return result;
 
-    std::vector<DirectionLight*> directionalLights;
-    std::vector<PointLight*> pointLights;
-    std::vector<SpotLight*> spotLights;
-    CollectLights(directionalLights, pointLights, spotLights);
-
     TransparentRenderParams transparentParams;
     transparentParams.width = mWidth;
     transparentParams.height = mHeight;
     transparentParams.meshes = std::move(transparentItems);
     transparentParams.cameraUBO = cameraUBO;
-    transparentParams.directionalLights = std::move(directionalLights);
-    transparentParams.pointLights = std::move(pointLights);
-    transparentParams.spotLights = std::move(spotLights);
+    transparentParams.lightGrid = mLightFrames[mLightFrame].grid;
     transparentParams.depthTexture = depthResource;
     transparentParams.opaqueColor = opaqueColor;
 
@@ -574,8 +586,7 @@ FrameGraphResource DeferredSceneRenderer::RenderTransparentPass(FrameGraph& fram
         transparentParams.prefilteredMap = mIBLPrefilteredMap;
         transparentParams.brdfLUT = mIBLBRDFLUT;
     }
-    if (shadowOutput.valid && shadowOutput.shadowMap != -1 &&
-        !transparentParams.directionalLights.empty())
+    if (shadowOutput.valid && shadowOutput.shadowMap != -1)
     {
         transparentParams.enableShadow = true;
         transparentParams.shadowMap = shadowOutput.shadowMap;
@@ -914,15 +925,8 @@ FrameGraphResource DeferredSceneRenderer::RenderDeferredLightingPass(
         DeferredLightingConfig config;
         config.enableSSAO = (ssaoOutput.ssaoResult != -1);
         config.enableSSR = false;
-        config.enableTiledLighting = false;
         mDeferredLightingPass->Initialize(config);
     }
-
-    // 收集场景中的光源
-    std::vector<DirectionLight*> directionalLights;
-    std::vector<PointLight*> pointLights;
-    std::vector<SpotLight*> spotLights;
-    CollectLights(directionalLights, pointLights, spotLights);
 
     // 构建延迟光照参数
     DeferredLightingParams params;
@@ -932,9 +936,7 @@ FrameGraphResource DeferredSceneRenderer::RenderDeferredLightingPass(
     params.gBufferC = gbufferData.gBufferC;
     params.gBufferD = gbufferData.gBufferD;
     params.depthTexture = depthTexture;
-    params.directionalLights = directionalLights;
-    params.pointLights = pointLights;
-    params.spotLights = spotLights;
+    params.lightGrid = mLightFrames[mLightFrame].grid;
     params.cameraUBO = cameraUBO;
     params.width = mWidth;
     params.height = mHeight;
@@ -950,7 +952,7 @@ FrameGraphResource DeferredSceneRenderer::RenderDeferredLightingPass(
     }
 
     // 传递阴影资源到延迟光照 Pass（PCSS）
-    if (shadowOutput.valid && shadowOutput.shadowMap != -1 && !directionalLights.empty())
+    if (shadowOutput.valid && shadowOutput.shadowMap != -1)
     {
         params.enableShadow = true;
         params.shadowMap = shadowOutput.shadowMap;
@@ -1215,41 +1217,109 @@ ShadowMapModuleOutput DeferredSceneRenderer::RenderShadowMapPass(
     return output;
 }
 
-void DeferredSceneRenderer::CollectLights(
-    std::vector<DirectionLight*>& directionalLights,
-    std::vector<PointLight*>& pointLights,
-    std::vector<SpotLight*>& spotLights)
+bool DeferredSceneRenderer::UpdateLightGrid(SceneManager& scene, const CameraPtr& camera)
 {
-    SceneManager* sceneManager = SceneManager::GetInstance();
-    if (!sceneManager)
-    {
-        return;
-    }
-
-    // 从 SceneManager 获取所有光源
-    const std::vector<Light*>& allLights = sceneManager->GetAllLights();
-
-    // 按类型分类
-    for (Light* light : allLights)
+    const auto& lights = scene.GetAllLights();
+    const uint32_t tileSize = lights.size() <= 4 ? std::max({mWidth, mHeight, 1u}) : 128u;
+    const uint32_t columns = std::max(1u, (mWidth + tileSize - 1) / tileSize);
+    const uint32_t rows = std::max(1u, (mHeight + tileSize - 1) / tileSize);
+    std::vector<std::vector<uint32_t>> tiles(columns * rows);
+    std::vector<cbLightEntry> entries;
+    entries.reserve(lights.size());
+    bool hasSun = false;
+    const auto vp = camera ? camera->GetProjectionMatrix() * camera->GetViewMatrix() : Matrix4x4f();
+    Frustumf frustum;
+    frustum.InitFrustum(vp, true);
+    for (const Light* light : lights)
     {
         if (!light)
-        {
             continue;
+
+        const bool sun = light->getLightType() == Light::DirectionLight;
+        const bool spot = light->getLightType() == Light::SpotLight;
+        const auto position = sun ? static_cast<const DirectionLight*>(light)->getDirection() : light->getPosition();
+        const float radius = sun ? 0.0f : light->getFalloffEnd();
+        uint32_t left = 0, top = 0, right = columns - 1, bottom = rows - 1;
+        if (!sun && camera)
+        {
+            if (radius <= 0 || !frustum.IsSphereInFrustum(Spheref(position, radius)))
+                continue;
+
+            // 保守投影光源影响球的包围盒。跨过相机平面时覆盖全屏，片元再按距离判断。
+            left = columns - 1;
+            top = rows - 1;
+            right = bottom = 0;
+            for (int i = 0; i < 8; ++i)
+            {
+                const Vector4f corner(position.x + (i & 1 ? radius : -radius),
+                                      position.y + (i & 2 ? radius : -radius),
+                                      position.z + (i & 4 ? radius : -radius), 1.0f);
+                const auto clip = vp * corner;
+                if (clip.w <= 0.0f)
+                {
+                    left = top = 0;
+                    right = columns - 1;
+                    bottom = rows - 1;
+                    break;
+                }
+                const auto x = uint32_t(std::clamp(0.5f + 0.5f * clip.x / clip.w, 0.0f, 1.0f) * mWidth) / tileSize;
+                const auto y = uint32_t(std::clamp(0.5f - 0.5f * clip.y / clip.w, 0.0f, 1.0f) * mHeight) / tileSize;
+                left = std::min(left, x);
+                top = std::min(top, y);
+                right = std::max(right, std::min(x, columns - 1));
+                bottom = std::max(bottom, std::min(y, rows - 1));
+            }
         }
 
-        switch (light->getLightType())
+        const auto index = static_cast<uint32_t>(entries.size());
+        auto& entry = entries.emplace_back();
+        const auto& color = light->getColor();
+        entry.positionType = make_simd_float4(position.x, position.y, position.z, sun ? 0.0f : (spot ? 2.0f : 1.0f));
+        entry.color = make_simd_float4(color.x, color.y, color.z, 0.0f);
+        entry.params = make_simd_float4(light->getStrength().x, sun ? 0.0f : light->getFalloffStart(),
+                                        radius, sun && !hasSun ? 1.0f : 0.0f);
+        hasSun |= sun;
+        if (spot)
         {
-        case Light::LightType::DirectionLight:
-            directionalLights.push_back(static_cast<DirectionLight*>(light));
-            break;
-        case Light::LightType::PointLight:
-            pointLights.push_back(static_cast<PointLight*>(light));
-            break;
-        case Light::LightType::SpotLight:
-            spotLights.push_back(static_cast<SpotLight*>(light));
-            break;
+            const auto& cone = *static_cast<const SpotLight*>(light);
+            const auto& dir = cone.getDirection();
+            entry.direction = make_simd_float4(dir.x, dir.y, dir.z, 0.0f);
+            entry.color.w = cone.getSpotPower();
         }
+        for (uint32_t y = top; y <= bottom; ++y)
+            for (uint32_t x = left; x <= right; ++x)
+                tiles[y * columns + x].push_back(index);
     }
+
+    // 表头、各分块起始偏移、末尾偏移、连续光源索引。空场景也绑定有效的 SSBO。
+    std::vector<uint32_t> indices(2 + tiles.size() + 1);
+    indices[0] = tileSize;
+    indices[1] = columns;
+    for (size_t i = 0; i < tiles.size(); ++i)
+    {
+        indices[2 + i] = static_cast<uint32_t>(indices.size());
+        indices.insert(indices.end(), tiles[i].begin(), tiles[i].end());
+    }
+    indices[2 + tiles.size()] = static_cast<uint32_t>(indices.size());
+    if (entries.empty())
+        entries.emplace_back();
+
+    const auto upload = [](RCBufferPtr& buffer, const auto& values) {
+        const size_t bytes = values.size() * sizeof(values.front());
+        if (bytes > UINT32_MAX)
+            return false;
+        if (!buffer || buffer->GetSize() < bytes)
+            buffer = GetRenderDevice()->CreateBuffer(RCBufferDesc(static_cast<uint32_t>(bytes),
+                                                     RCBufferUsage::StorageBuffer, StorageModeShared));
+        void* dst = buffer ? buffer->Map() : nullptr;
+        if (!dst)
+            return false;
+        std::memcpy(dst, values.data(), bytes);
+        buffer->Unmap();
+        return true;
+    };
+    auto& grid = mLightFrames[mLightFrame].grid;
+    return upload(grid.lights, entries) && upload(grid.tiles, indices);
 }
 
 void DeferredSceneRenderer::CollectMeshesRecursive(
