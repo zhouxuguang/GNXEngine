@@ -5,7 +5,8 @@
 //  时间性抗锯齿（Temporal Anti-Aliasing, TAA）
 //  算法原理参考 Mastering Graphics Programming with Vulkan 第 10 章（chapter10）：
 //    1. 相机投影矩阵做 Halton(2,3) 子像素抖动（每帧变化，由 SceneManager 写入 cbPerCamera）
-//    2. 用当前帧深度 + 当前帧逆 VP 重建世界坐标，再用上一帧 VP 重投影得到上一帧采样位置
+//    2. 用当前帧深度 + 当前帧（抖动后）逆 VP 重建世界坐标，再用未抖动的当前/上一帧 VP
+//       做相机运动重投影，以当前像素栅格为锚点得到上一帧采样位置（抖动不进历史 UV）
 //    3. 深度差异判定遮挡/新露出（disocclusion），降低历史置信度
 //    4. 3x3 邻域统计（AABB、一阶/二阶矩），在 YCoCg 空间做方差裁剪 + 邻域钳制（VarianceClipClamp）
 //    5. 基于运动量、邻域变化、亮度差异的时域滤波权重，历史颜色按置信度参与混合
@@ -130,43 +131,54 @@ float3 SampleHistoryCatmullRom(float2 uv, float2 resolution)
     return max(result, 0.0);
 }
 
-// 计算当前像素在上一帧的采样 UV 以及 NDC 空间速度（含抖动位移）
-// 注意：cbPerCamera 中的 MATRIX_INV_VP / MATRIX_PrevVP 分别使用当前帧与上一帧的“抖动后”矩阵，
-// 因此直接得到的重投影位置已经自动补偿了两帧之间的抖动差异。
+// 计算当前像素在上一帧的采样 UV 以及运动速度（NDC 空间，不含子像素抖动）
+// 约定：
+//   1. 用当前帧“抖动后”的逆 VP 从深度重建世界坐标（保证重建的是当前采样点对应的真实表面点）；
+//   2. 用当前/上一帧“未抖动”的 VP 投影该世界坐标，得到相机运动产生的速度；
+//   3. 重投影以当前像素栅格位置为锚点：prevUV = uv - velocityUV。
+// 不能用抖动后的上一帧 VP 直接求 prevUV：那会把两帧抖动差投进历史采样位置，
+// 使静态画面跟着抖动序列缓慢“漂移/游动”，无法在像素栅格上累积超采样。
 bool ReprojectPixel(float2 uv, float rawDepth, out float2 prevUV, out float2 velocityNdc)
 {
     prevUV = uv;
     velocityNdc = float2(0.0, 0.0);
 
-    float2 screenUV = fsScreenUVFlipY(uv);
-    float2 currentNdc = screenUV * 2.0 - 1.0;
-
     // Reverse-Z 下深度 0（或非 Reverse-Z 下深度 1）表示无穷远（天空），
     // 无法直接反投影为有限世界坐标，因此退化到方向重投影（忽略平移）。
     bool isSky = (rawDepth <= 1e-6) || (rawDepth >= 0.999999);
 
+    float4 curClip;
     float4 prevClip;
     if (isSky)
     {
-        // 沿当前视线方向取近/远平面上的点求方向，再用上一帧 VP 以 w=0 投影
+        // 沿当前视线方向取近/远平面上的点求方向，再用未抖动的当前/上一帧 VP 以 w=0 投影
         float3 pointOnRay = ReconstructWorldPosition(uv, 1.0);
         float3 worldDir = pointOnRay - _WorldSpaceCameraPos.xyz;
-        prevClip = mul(float4(worldDir, 0.0), MATRIX_PrevVP);
+        curClip = mul(float4(worldDir, 0.0), MATRIX_NoJitterVP);
+        prevClip = mul(float4(worldDir, 0.0), MATRIX_PrevNoJitterVP);
     }
     else
     {
+        // 当前深度来自抖动后的渲染，必须用抖动后的 MATRIX_INV_VP 重建才能得到准确的表面点
         float3 worldPos = ReconstructWorldPosition(uv, rawDepth);
-        prevClip = mul(float4(worldPos, 1.0), MATRIX_PrevVP);
+        curClip = mul(float4(worldPos, 1.0), MATRIX_NoJitterVP);
+        prevClip = mul(float4(worldPos, 1.0), MATRIX_PrevNoJitterVP);
     }
 
-    if (prevClip.w <= 1e-5)
+    if (curClip.w <= 1e-5 || prevClip.w <= 1e-5)
     {
         return false;
     }
 
-    float2 prevNdc = prevClip.xy / prevClip.w;
-    prevUV = fsScreenUVFlipY(prevNdc * 0.5 + 0.5);
-    velocityNdc = currentNdc - prevNdc;
+    float2 curBaseNdc = curClip.xy / curClip.w;
+    float2 prevBaseNdc = prevClip.xy / prevClip.w;
+
+    float2 curBaseUV = fsScreenUVFlipY(curBaseNdc * 0.5 + 0.5);
+    float2 prevBaseUV = fsScreenUVFlipY(prevBaseNdc * 0.5 + 0.5);
+
+    // 相机运动速度（不含抖动）；静态相机下两次投影完全相同，prevUV 精确等于 uv
+    velocityNdc = curBaseNdc - prevBaseNdc;
+    prevUV = uv + (prevBaseUV - curBaseUV);
 
     if (any(prevUV < 0.0) || any(prevUV > 1.0))
     {
@@ -207,6 +219,13 @@ TAAOutput PS(VertexOut pin)
     float prevDepth = gPrevDepthTexture.SampleLevel(gPrevDepthTextureSam, prevUV, 0).r;
     float relDepthDiff = abs(rawDepth - prevDepth) / max(max(rawDepth, prevDepth), 1e-5);
     float disocclusionFactor = 1.0 - smoothstep(0.01, 0.05, relDepthDiff);
+
+    // 速度换算为像素：相机静止时同一像素的历史就是同一像素足迹的时域累积，
+    // 此时深度差只可能来自子像素抖动跨过轮廓；若仍按遮挡硬拒绝，轮廓像素会永远只输出
+    // 当前帧抖动样本，表现为静态画面边缘持续闪烁/漂移。仅在相机实际运动时才启用深度遮挡剔除。
+    float motionPx = length(velocityNdc * res * 0.5);
+    float depthRejectBlend = smoothstep(0.02, 0.5, motionPx);
+    disocclusionFactor = lerp(1.0, disocclusionFactor, depthRejectBlend);
     if (disocclusionFactor <= 0.0)
     {
         return output;

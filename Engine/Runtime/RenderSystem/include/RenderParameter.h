@@ -51,6 +51,11 @@ struct cbPerCamera
 
     // 视锥体
     mathutil::simd_float4 frustumPlanes[6];
+
+    // 不包含 TAA 子像素抖动的视图投影矩阵（重投影/运动矢量必须剔除抖动，
+    // 否则静态画面会跟随抖动序列漂移/抖动；追加在末尾以保持既有 cbuffer 偏移不变）
+    mathutil::Matrix4x4f MATRIX_NoJitterVP;      // 当前帧未抖动 VP
+    mathutil::Matrix4x4f MATRIX_PrevNoJitterVP;  // 上一帧未抖动 VP
 };
 
 struct cbLighting

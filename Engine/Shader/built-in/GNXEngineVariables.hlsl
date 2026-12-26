@@ -55,6 +55,11 @@ cbuffer cbPerCamera
 
     // 视锥体的6个平面
     float4 frustumPlanes[6];
+
+    // 不包含 TAA 子像素抖动的视图投影矩阵（重投影/运动矢量必须剔除抖动，
+    // 否则静态画面会跟随抖动序列漂移/抖动；追加在末尾以保持既有 cbuffer 偏移不变）
+    float4x4 MATRIX_NoJitterVP;      // 当前帧未抖动 VP
+    float4x4 MATRIX_PrevNoJitterVP;  // 上一帧未抖动 VP
 }
 
 //每一个物体的结构

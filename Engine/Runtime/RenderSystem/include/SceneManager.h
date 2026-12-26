@@ -246,6 +246,8 @@ private:
     // 缓存上一帧的 VP 矩阵，用于 Motion Vector 生成
     mathutil::Matrix4x4f mPreviousFrameVP;
     mathutil::Matrix4x4f mPreviousFrameInvVP;
+    // 上一帧未抖动的 VP（TAA 重投影用，见 UpdateCameraInfo）
+    mathutil::Matrix4x4f mPreviousFrameNoJitterVP;
     bool mHasPreviousFrameVP = false;
 
     // TAA 抗锯齿状态与 Halton 抖动序列下标

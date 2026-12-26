@@ -519,11 +519,11 @@ void SceneManager::UpdateCameraInfo(CameraPtr cameraPtr)
     perCamera.MATRIX_INV_VP = perCamera.MATRIX_VP.Inverse();
     
     // 从（未抖动的）VP 矩阵提取视锥体裁剪平面，传递给 GPU 用于 视锥 剔除
+    const mathutil::Matrix4x4f unjitteredVP =
+        cameraPtr->GetUnjitteredProjectionMatrix() * perCamera.MATRIX_V;
     {
-        const mathutil::Matrix4x4f frustumVP =
-            cameraPtr->GetUnjitteredProjectionMatrix() * perCamera.MATRIX_V;
         mathutil::Frustumf frustum;
-        frustum.InitFrustum(frustumVP, true);
+        frustum.InitFrustum(unjitteredVP, true);
         const mathutil::Vector4f* planes = frustum.GetPlanes();
         for (int i = 0; i < 6; i++)
         {
@@ -531,16 +531,21 @@ void SceneManager::UpdateCameraInfo(CameraPtr cameraPtr)
         }
     }
     
+    // 未抖动 VP（当前帧 + 上一帧）：供 TAA 重投影使用，禁止把子像素抖动带入历史 UV
+    perCamera.MATRIX_NoJitterVP = unjitteredVP;
+
     // 写入上一帧的 VP 矩阵（第一帧为零矩阵，Motion Vector 输出为零）
     if (mHasPreviousFrameVP)
     {
         perCamera.MATRIX_PrevVP = mPreviousFrameVP;
         perCamera.MATRIX_PrevInvVP = mPreviousFrameInvVP;
+        perCamera.MATRIX_PrevNoJitterVP = mPreviousFrameNoJitterVP;
     }
     else
     {
         perCamera.MATRIX_PrevVP = mathutil::Matrix4x4f::ZERO;
         perCamera.MATRIX_PrevInvVP = mathutil::Matrix4x4f::ZERO;
+        perCamera.MATRIX_PrevNoJitterVP = mathutil::Matrix4x4f::ZERO;
     }
     
     perCamera.WorldSpaceCameraPos = mathutil::make_simd_float3(cameraPtr->GetPosition());
@@ -575,6 +580,7 @@ void SceneManager::UpdateCameraInfo(CameraPtr cameraPtr)
     // 缓存当前帧的 VP 矩阵供下一帧使用（Motion Vector）
     mPreviousFrameVP = perCamera.MATRIX_VP;
     mPreviousFrameInvVP = perCamera.MATRIX_INV_VP;
+    mPreviousFrameNoJitterVP = unjitteredVP;
     mHasPreviousFrameVP = true;
 }
 

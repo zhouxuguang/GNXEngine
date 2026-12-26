@@ -275,7 +275,8 @@ TaaPassOutput TaaPass::AddToFrameGraph(
             renderEncoder->SetFragmentTextureAndSampler("gCurrentColor", currentColor.texture, linearSampler);
             renderEncoder->SetFragmentTextureAndSampler("gHistoryColor", readColor.texture, linearSampler);
             renderEncoder->SetFragmentTextureAndSampler("gDepthTexture", depthTexture.texture, pointSampler);
-            renderEncoder->SetFragmentTextureAndSampler("gPrevDepthTexture", readDepth.texture, linearSampler);
+            // 深度判定必须点采样：线性过滤会在深度不连续处插值出中间深度，造成错误的遮挡判定
+            renderEncoder->SetFragmentTextureAndSampler("gPrevDepthTexture", readDepth.texture, pointSampler);
 
             renderEncoder->DrawPrimitives(PrimitiveMode_TRIANGLES, 0, 3);
             renderEncoder->EndEncode();
