@@ -60,6 +60,17 @@ public:
 
     float GetRoughnessFactor() const { return mRoughnessFactor; }
     void SetRoughnessFactor(float roughness) { mRoughnessFactor = roughness; }
+
+    // 半透明电介质。封闭网格按视线穿过的长度计算吸收，薄片可指定单面的等效厚度。
+    struct Transmission
+    {
+        float ior = 0.0f;                      // >1 启用透射，默认走普通 alpha 混合
+        mathutil::Vector3f absorption{0, 0, 0}; // RGB 吸收系数，单位为世界长度的倒数
+        float sheetThickness = 0.0f;           // 0 表示封闭网格
+        float refractionDistance = 0.0f;       // 屏幕空间折射的估计行程，0 关闭折射偏移
+    };
+    const Transmission& GetTransmission() const { return mTransmission; }
+    void SetTransmission(const Transmission& transmission) { mTransmission = transmission; }
     
     bool HasProperty(const std::string& name);
     
@@ -151,6 +162,7 @@ private:
     mathutil::Vector4f mBaseColorFactor = mathutil::Vector4f(1.0f, 1.0f, 1.0f, 1.0f);
     float mMetallicFactor = -1.0f;   // <0 表示使用 metallic 贴图
     float mRoughnessFactor = -1.0f;  // <0 表示使用 roughness 贴图
+    Transmission mTransmission;
 };
 
 typedef std::shared_ptr<Material> MaterialPtr;

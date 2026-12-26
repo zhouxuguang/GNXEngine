@@ -17,6 +17,7 @@
 #include "Runtime/RenderCore/include/TextureFormat.h"
 #include "FrameGraph/FrameGraph.h"
 #include "FrameGraph/FrameGraphTexture.h"
+#include <algorithm>
 #include <tracy/Tracy.hpp>
 
 USING_NS_MATHUTIL
@@ -81,7 +82,7 @@ bool TransparentRenderer::Initialize()
 
 void TransparentRenderer::CreatePipelines()
 {
-    // 累积 Pass：MRT0 加法累积，MRT1 以 (1 - srcAlpha) 乘 revealage。
+    // MRT0 累积表面光照，MRT1 的 RGB 累加光学厚度，A 保留 WBOIT 的标量 revealage。
     // 深度测试对不透明深度做只读比较（Reverse-Z 下 >=），不写深度。
     GraphicsShaderInfo geometryInfo = CreateGraphicsShaderInfo("TransparentGeometry");
     GraphicsPipelineDesc& geometryDesc = geometryInfo.graphicsPipelineDesc;
@@ -95,8 +96,8 @@ void TransparentRenderer::CreatePipelines()
     geometryDesc.colorAttachmentDescriptors[0].aplhaBlendOperation = BlendEquationAdd;
 
     geometryDesc.colorAttachmentDescriptors[1].blendingEnabled = true;
-    geometryDesc.colorAttachmentDescriptors[1].sourceRGBBlendFactor = BlendFactorZero;
-    geometryDesc.colorAttachmentDescriptors[1].destinationRGBBlendFactor = BlendFactorOneMinusSourceAlpha;
+    geometryDesc.colorAttachmentDescriptors[1].sourceRGBBlendFactor = BlendFactorOne;
+    geometryDesc.colorAttachmentDescriptors[1].destinationRGBBlendFactor = BlendFactorOne;
     geometryDesc.colorAttachmentDescriptors[1].sourceAlphaBlendFactor = BlendFactorZero;
     geometryDesc.colorAttachmentDescriptors[1].destinationAplhaBlendFactor = BlendFactorOneMinusSourceAlpha;
     geometryDesc.colorAttachmentDescriptors[1].rgbBlendOperation = BlendEquationAdd;
@@ -109,6 +110,13 @@ void TransparentRenderer::CreatePipelines()
     mGeometryPipeline = GetRenderDevice()->CreateGraphicsPipeline(geometryDesc);
     if (mGeometryPipeline)
         mGeometryPipeline->AttachGraphicsShader(geometryInfo.graphicsShader);
+
+    // 仅在场景需要折射时，额外累加屏幕空间的 UV 偏移。
+    geometryDesc.renderTargetCount = 3;
+    geometryDesc.colorAttachmentDescriptors[2] = geometryDesc.colorAttachmentDescriptors[0];
+    mRefractionPipeline = GetRenderDevice()->CreateGraphicsPipeline(geometryDesc);
+    if (mRefractionPipeline)
+        mRefractionPipeline->AttachGraphicsShader(geometryInfo.graphicsShader);
 
     // 合成 Pass：全屏三角形，不需要混合。
     GraphicsShaderInfo compositeInfo = CreateGraphicsShaderInfo("TransparentComposite");
@@ -226,22 +234,16 @@ cbShadow BuildShadowData(const TransparentRenderParams& params)
 }
 }
 
-UniformBufferPtr TransparentRenderer::GetOrCreateMaterialUBO(const Material& material, const cbMaterial& data)
+UniformBufferPtr TransparentRenderer::GetOrCreateDrawUBO(size_t index, const cbMaterial& data)
 {
-    UniformBufferPtr ubo;
-    auto it = mMaterialUBOs.find(&material);
-    if (it == mMaterialUBOs.end())
-    {
+    // 同一材质的多个网格有不同的体积中心，不能在同一帧内覆盖先前绘制的常量。
+    if (index == mDrawUBOs.size())
+        mDrawUBOs.emplace_back();
+    auto& ubo = mDrawUBOs[index];
+    if (!ubo)
         ubo = GetRenderDevice()->CreateUniformBufferWithSize(sizeof(cbMaterial));
-        if (!ubo)
-            return nullptr;
-        mMaterialUBOs.emplace(&material, ubo);
-    }
-    else
-    {
-        ubo = it->second;
-    }
-    ubo->SetData(&data, 0, sizeof(data));
+    if (ubo)
+        ubo->SetData(&data, 0, sizeof(data));
     return ubo;
 }
 
@@ -259,6 +261,7 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
     {
         FrameGraphResource accum = -1;
         FrameGraphResource revealage = -1;
+        FrameGraphResource refraction = -1;
         FrameGraphResource depthTexture = -1;
         FrameGraphResource shadowMap = -1;
 
@@ -280,21 +283,27 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
         accumPassName,
         [&](FrameGraph::Builder& builder, AccumPassData& data)
         {
-            FrameGraphTexture::Desc accumDesc;
-            accumDesc.SetName("WBOIT_Accum");
-            accumDesc.extent = Rect2D{0, 0, (int)params.width, (int)params.height};
-            accumDesc.depth = 1;
-            accumDesc.format = kTexFormatRGBA16Float;
-            data.accum = builder.Create<FrameGraphTexture>(accumDesc.name, accumDesc);
-            builder.Write(data.accum, (uint32_t)ResourceAccessType::ColorAttachment);
+            const auto createTarget = [&](const char* name, TextureFormat format)
+            {
+                FrameGraphTexture::Desc desc;
+                desc.SetName(name);
+                desc.extent = Rect2D{0, 0, (int)params.width, (int)params.height};
+                desc.format = format;
+                auto target = builder.Create<FrameGraphTexture>(name, desc);
+                return builder.Write(target, (uint32_t)ResourceAccessType::ColorAttachment);
+            };
+            data.accum = createTarget("WBOIT_Accum", kTexFormatRGBA16Float);
+            data.revealage = createTarget("WBOIT_Revealage", kTexFormatRGBA16Float);
 
-            FrameGraphTexture::Desc revealDesc;
-            revealDesc.SetName("WBOIT_Revealage");
-            revealDesc.extent = Rect2D{0, 0, (int)params.width, (int)params.height};
-            revealDesc.depth = 1;
-            revealDesc.format = kTexFormatRGBA16Float;
-            data.revealage = builder.Create<FrameGraphTexture>(revealDesc.name, revealDesc);
-            builder.Write(data.revealage, (uint32_t)ResourceAccessType::ColorAttachment);
+            const auto refracts = [](const MaterialPtr& material) {
+                return material && material->GetTransmission().ior > 1.0f &&
+                       material->GetTransmission().refractionDistance > 0.0f;
+            };
+            if (mRefractionPipeline && std::any_of(params.meshes.begin(), params.meshes.end(),
+                [&](const DepthMeshItem& item) {
+                    return std::any_of(item.materials.begin(), item.materials.end(), refracts);
+                }))
+                data.refraction = createTarget("WBOIT_Refraction", kTexFormatRG16Float);
 
             data.depthTexture = builder.Read(params.depthTexture,
                 (uint32_t)ResourceAccessType::DepthStencilReadOnly);
@@ -327,8 +336,6 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
             if (mShadowUBO)
                 mShadowUBO->SetData(&data.shadowData, 0, sizeof(data.shadowData));
 
-            FrameGraphTexture& accumTex = resources.Get<FrameGraphTexture>(data.accum);
-            FrameGraphTexture& revealTex = resources.Get<FrameGraphTexture>(data.revealage);
             FrameGraphTexture& depthTex = resources.Get<FrameGraphTexture>(data.depthTexture);
 
             float debugColor[4] = {0.6f, 0.3f, 1.0f, 1.0f};
@@ -337,19 +344,19 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
             RenderPass renderPass;
             renderPass.renderRegion = Rect2D(0, 0, (int)data.width, (int)data.height);
 
-            auto accumAttachment = std::make_shared<RenderPassColorAttachment>();
-            accumAttachment->texture = accumTex.texture;
-            accumAttachment->clearColor = MakeClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-            accumAttachment->loadOp = ATTACHMENT_LOAD_OP_CLEAR;
-            accumAttachment->storeOp = ATTACHMENT_STORE_OP_STORE;
-            renderPass.colorAttachments.push_back(accumAttachment);
-
-            auto revealAttachment = std::make_shared<RenderPassColorAttachment>();
-            revealAttachment->texture = revealTex.texture;
-            revealAttachment->clearColor = MakeClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-            revealAttachment->loadOp = ATTACHMENT_LOAD_OP_CLEAR;
-            revealAttachment->storeOp = ATTACHMENT_STORE_OP_STORE;
-            renderPass.colorAttachments.push_back(revealAttachment);
+            const auto attachTarget = [&](FrameGraphResource target, float clearAlpha)
+            {
+                auto attachment = std::make_shared<RenderPassColorAttachment>();
+                attachment->texture = resources.Get<FrameGraphTexture>(target).texture;
+                attachment->clearColor = MakeClearColor(0.0f, 0.0f, 0.0f, clearAlpha);
+                attachment->loadOp = ATTACHMENT_LOAD_OP_CLEAR;
+                attachment->storeOp = ATTACHMENT_STORE_OP_STORE;
+                renderPass.colorAttachments.push_back(attachment);
+            };
+            attachTarget(data.accum, 0.0f);
+            attachTarget(data.revealage, 1.0f);
+            if (data.refraction != -1)
+                attachTarget(data.refraction, 0.0f);
 
             auto depthAttachment = std::make_shared<RenderPassDepthAttachment>();
             depthAttachment->texture = depthTex.texture;
@@ -380,6 +387,7 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
                 if (data.brdfLUT) brdfLUT = data.brdfLUT;
             }
 
+            size_t drawIndex = 0;
             for (const auto& item : data.meshes)
             {
                 if (!item.mesh || !item.objectUBO)
@@ -404,7 +412,7 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
                     if (!material)
                         continue;
 
-                    renderEncoder->SetGraphicsPipeline(mGeometryPipeline);
+                    renderEncoder->SetGraphicsPipeline(data.refraction != -1 ? mRefractionPipeline : mGeometryPipeline);
                     renderEncoder->SetVertexUniformBuffer("cbPerCamera", data.cameraUBO);
                     renderEncoder->SetVertexUniformBuffer("cbPerObject", item.objectUBO);
                     renderEncoder->SetFragmentUniformBuffer("cbPerCamera", data.cameraUBO);
@@ -412,13 +420,26 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
                     renderEncoder->SetFragmentUniformBuffer("cbShadow", mShadowUBO);
 
                     const Vector4f baseColor = material->GetBaseColorFactor();
-                    cbMaterial materialData;
+                    const auto& medium = material->GetTransmission();
+                    cbMaterial materialData{};
                     materialData.baseColor = make_simd_float4(
                         baseColor.x, baseColor.y, baseColor.z, material->GetOpacity());
                     materialData.params = make_simd_float4(
-                        material->GetMetallicFactor(), material->GetRoughnessFactor(), 0.0f, 0.0f);
-                    if (UniformBufferPtr materialUBO = GetOrCreateMaterialUBO(*material, materialData))
-                        renderEncoder->SetFragmentUniformBuffer("cbMaterial", materialUBO);
+                        material->GetMetallicFactor(), material->GetRoughnessFactor(), medium.ior, medium.sheetThickness);
+                    materialData.absorption = make_simd_float4(
+                        medium.absorption.x, medium.absorption.y, medium.absorption.z, medium.refractionDistance);
+                    if (medium.ior > 1.0f)
+                    {
+                        Vector3f minBounds, maxBounds;
+                        mesh.GetSubMeshBounds(n, minBounds, maxBounds);
+                        const Vector3f center = item.worldMatrix * ((minBounds + maxBounds) * 0.5f);
+                        const float winding = item.worldMatrix.Determinant() < 0.0f ? -1.0f : 1.0f;
+                        materialData.volumeCenter = make_simd_float4(center.x, center.y, center.z, winding);
+                    }
+                    auto drawUBO = GetOrCreateDrawUBO(drawIndex++, materialData);
+                    if (!drawUBO)
+                        continue;
+                    renderEncoder->SetFragmentUniformBuffer("cbMaterial", drawUBO);
 
                     renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelPosition].offset, 0);
                     renderEncoder->SetVertexBuffer(vertexBuffer, channels[kShaderChannelNormal].offset, 1);
@@ -456,11 +477,13 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
 
     FrameGraphResource accumResource = accumData.accum;
     FrameGraphResource revealageResource = accumData.revealage;
+    FrameGraphResource refractionResource = accumData.refraction;
 
     struct CompositePassData
     {
         FrameGraphResource accum = -1;
         FrameGraphResource revealage = -1;
+        FrameGraphResource refraction = -1;
         FrameGraphResource opaqueColor = -1;
         FrameGraphResource output = -1;
         uint32_t width = 1;
@@ -474,6 +497,8 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
         {
             data.accum = builder.Read(accumResource, (uint32_t)ResourceAccessType::ShaderRead);
             data.revealage = builder.Read(revealageResource, (uint32_t)ResourceAccessType::ShaderRead);
+            if (refractionResource != -1)
+                data.refraction = builder.Read(refractionResource, (uint32_t)ResourceAccessType::ShaderRead);
             data.opaqueColor = builder.Read(params.opaqueColor, (uint32_t)ResourceAccessType::ShaderRead);
 
             FrameGraphTexture::Desc outputDesc;
@@ -482,7 +507,7 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
             outputDesc.depth = 1;
             outputDesc.format = kTexFormatRGBA16Float;
             data.output = builder.Create<FrameGraphTexture>(outputDesc.name, outputDesc);
-            builder.Write(data.output, (uint32_t)ResourceAccessType::ColorAttachment);
+            data.output = builder.Write(data.output, (uint32_t)ResourceAccessType::ColorAttachment);
             data.width = params.width;
             data.height = params.height;
         },
@@ -513,6 +538,9 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
             renderEncoder->SetFragmentTextureAndSampler("gOpaqueColor", opaqueTex.texture, mLinearClampSampler);
             renderEncoder->SetFragmentTextureAndSampler("gAccum", accumTex.texture, mLinearClampSampler);
             renderEncoder->SetFragmentTextureAndSampler("gRevealage", revealTex.texture, mLinearClampSampler);
+            RCTexturePtr offset = data.refraction != -1
+                ? resources.Get<FrameGraphTexture>(data.refraction).texture : mFallbackBlack2D;
+            renderEncoder->SetFragmentTextureAndSampler("gRefraction", offset, mLinearClampSampler);
             renderEncoder->DrawPrimitives(PrimitiveMode_TRIANGLES, 0, 3);
             renderEncoder->EndEncode();
         });

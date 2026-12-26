@@ -22,7 +22,6 @@
 #include "Runtime/RenderCore/include/TextureSampler.h"
 #include "Runtime/MathUtil/include/Matrix4x4.h"
 #include "Runtime/MathUtil/include/SimdMath.h"
-#include <unordered_map>
 #include <vector>
 
 NS_RENDERSYSTEM_BEGIN
@@ -75,16 +74,19 @@ private:
     {
         mathutil::simd_float4 baseColor;
         mathutil::simd_float4 params;
+        mathutil::simd_float4 absorption;
+        mathutil::simd_float4 volumeCenter;
     };
 
     void CreatePipelines();
     void CreateFallbackTextures();
-    UniformBufferPtr GetOrCreateMaterialUBO(const Material& material, const cbMaterial& data);
+    UniformBufferPtr GetOrCreateDrawUBO(size_t index, const cbMaterial& data);
 
 private:
     bool mInitialized = false;
 
     GraphicsPipelinePtr mGeometryPipeline = nullptr;
+    GraphicsPipelinePtr mRefractionPipeline = nullptr;
     GraphicsPipelinePtr mCompositePipeline = nullptr;
 
     TextureSamplerPtr mLinearClampSampler = nullptr;
@@ -99,7 +101,7 @@ private:
 
     UniformBufferPtr mLightDataUBO = nullptr;
     UniformBufferPtr mShadowUBO = nullptr;
-    std::unordered_map<const Material*, UniformBufferPtr> mMaterialUBOs;
+    std::vector<UniformBufferPtr> mDrawUBOs;
 };
 
 typedef std::shared_ptr<TransparentRenderer> TransparentRendererPtr;

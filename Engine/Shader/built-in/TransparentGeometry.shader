@@ -51,7 +51,9 @@ cbuffer cbLightingMulti
 cbuffer cbMaterial
 {
     float4 _MaterialBaseColor; // rgb: baseColor 乘数；a: 不透明度
-    float4 _MaterialParams;    // x: metallic 覆盖(<0 用贴图), y: roughness 覆盖(<0 用贴图)
+    float4 _MaterialParams;    // xy: metallic/roughness 覆盖(<0 用贴图), z: IOR, w: 薄片厚度
+    float4 _Absorption;        // rgb: 吸收系数, w: 估计折射行程
+    float4 _VolumeCenter;      // xyz: 世界空间包围盒中心, w: 变换后的绕序符号
 };
 
 struct VertexInput
@@ -183,7 +185,7 @@ float ComputePCSSShadow(float3 worldPos, float3 normal, float3 lightDir)
 
 float3 ComputeDirectLighting(float3 worldPos, float3 N, float3 albedo, float metallic,
                              float perceptualRoughness, float3 lightDir, float3 lightColor,
-                             float lightIntensity)
+                             float lightIntensity, float3 dielectricF0)
 {
     float3 V = normalize(_WorldSpaceCameraPos - worldPos);
     float3 L = normalize(lightDir);
@@ -196,7 +198,6 @@ float3 ComputeDirectLighting(float3 worldPos, float3 N, float3 albedo, float met
 
     float alphaRoughness = perceptualRoughness * perceptualRoughness;
 
-    float3 dielectricF0 = float3(0.04, 0.04, 0.04);
     float3 metalF0 = albedo;
 
     float V_GGX = SmithJointGGXVisibilityTerm(nDotL, nDotV, alphaRoughness);
@@ -214,7 +215,7 @@ float3 ComputeDirectLighting(float3 worldPos, float3 N, float3 albedo, float met
 }
 
 float3 ComputeIBLLighting(float3 worldPos, float3 N, float3 albedo, float metallic,
-                          float perceptualRoughness, float ao)
+                          float perceptualRoughness, float ao, float3 dielectricF0)
 {
     float3 V = normalize(_WorldSpaceCameraPos - worldPos);
     float3 R = reflect(-V, N);
@@ -222,7 +223,6 @@ float3 ComputeIBLLighting(float3 worldPos, float3 N, float3 albedo, float metall
     float NdotV = saturate(dot(N, V));
     perceptualRoughness = max(perceptualRoughness, 0.045);
 
-    float3 dielectricF0 = float3(0.04, 0.04, 0.04);
     float3 metalF0 = albedo;
 
     uint width, height, levels;
@@ -265,16 +265,19 @@ float ComputeWBOITWeight(float absViewZ, float alpha)
     float z200_6 = z200_2 * z200_2 * z200_2;
     float denom = 1e-5 + z10_3 + z200_6;
     float depthWeight = max(1e-2, min(3e3, 10.0 / denom));
-    return alpha * depthWeight;
+    // A common factor cancels during resolve. Leave headroom in the FP16
+    // accumulator for bright specular highlights and overlapping interfaces.
+    return alpha * depthWeight * (1.0 / 32.0);
 }
 
 struct FragmentOutput
 {
     float4 accum : SV_Target0;      // sum((C, alpha) * w)
-    float4 revealage : SV_Target1;  // product(1 - alpha)
+    float4 revealage : SV_Target1;  // RGB: sum(sigma_a * distance), A: product(1 - alpha)
+    float2 refraction : SV_Target2; // optional additive screen-space UV offset
 };
 
-FragmentOutput PS(VertexOutput input)
+FragmentOutput PS(VertexOutput input, bool frontFace : SV_IsFrontFace)
 {
     float3 N = normalize(input.normal);
     float4 tangent = float4(normalize(input.tangent.xyz), input.tangent.w);
@@ -291,8 +294,8 @@ FragmentOutput PS(VertexOutput input)
     float3 emissive = gEmissiveMap.Sample(gEmissiveMapSam, input.texCoord).rgb;
 
     float3 albedo = baseColor.rgb * _MaterialBaseColor.rgb;
-    float alpha = saturate(baseColor.a * _MaterialBaseColor.a);
-    if (alpha <= 1.0 / 255.0)
+    float coverage = saturate(baseColor.a * _MaterialBaseColor.a);
+    if (coverage <= 1.0 / 255.0)
         discard;
 
     float metallic = _MaterialParams.x >= 0.0 ? _MaterialParams.x : metalRough.b;
@@ -300,6 +303,47 @@ FragmentOutput PS(VertexOutput input)
     metallic = saturate(metallic);
     perceptualRoughness = saturate(perceptualRoughness);
 
+    float3 dielectricF0 = 0.04;
+    float3 opticalDepth = 0.0;
+    float2 refraction = 0.0;
+    float alpha = coverage;
+    float ior = _MaterialParams.z;
+    if (ior > 1.0)
+    {
+        // A smooth dielectric reflects light at its interfaces and filters the light
+        // behind it. Back faces must not become perfect mirrors at every view angle.
+        float3 V = normalize(_WorldSpaceCameraPos - input.worldPos);
+        N = normalize(N);
+        N = dot(N, V) < 0.0 ? -N : N;
+        float f = (ior - 1.0) / (ior + 1.0);
+        dielectricF0 = f * f;
+        alpha *= FresnelTerm(dielectricF0, saturate(dot(N, V))).r;
+        // Exit distance minus entry distance gives the length inside a closed volume.
+        // Measure relative to the mesh centre. An FBX pivot can be metres away,
+        // which would lose millimetre-scale differences during FP16 blending.
+        bool entering = frontFace == (_VolumeCenter.w > 0.0);
+        float path = _MaterialParams.w > 0.0 ? _MaterialParams.w
+            : dot(input.worldPos - _VolumeCenter.xyz, V) * (entering ? 1.0 : -1.0);
+        opticalDepth = _Absorption.rgb * path * coverage;
+        // Project a short refracted ray at each entry interface. The exit
+        // participates in absorption and reflection without bending the ray twice.
+        if (entering && _Absorption.w > 0.0)
+        {
+            float3 direction = refract(-V, N, 1.0 / ior);
+            float3 endpoint = input.worldPos + direction * _Absorption.w;
+            float4 clip = mul(float4(endpoint, 1.0), MATRIX_VP);
+            if (clip.w > 0.0)
+            {
+                float2 uv = fsScreenUVFlipY(clip.xy / clip.w * 0.5 + 0.5);
+                refraction = (uv - input.position.xy / _ScreenParams.xy) * coverage;
+            }
+        }
+        albedo = 0.0;
+        metallic = 0.0;
+    }
+
+    // Keep the analytic point-light lobe finite for perfectly smooth surfaces.
+    float directRoughness = ior > 1.0 ? max(perceptualRoughness, 0.12) : perceptualRoughness;
     float3 Lo = float3(0.0, 0.0, 0.0);
     const int lightCount = int(_LightCount.x);
     for (int i = 0; i < lightCount; ++i)
@@ -332,24 +376,23 @@ FragmentOutput PS(VertexOutput input)
             }
         }
 
-        Lo += ComputeDirectLighting(input.worldPos, N, albedo, metallic, perceptualRoughness,
-                                    lightDir, L.color.rgb, L.params.x) * attenuation * shadowFactor;
+        Lo += ComputeDirectLighting(input.worldPos, N, albedo, metallic, directRoughness,
+                                    lightDir, L.color.rgb, L.params.x, dielectricF0) * attenuation * shadowFactor;
     }
 
-    float3 ambient = ComputeIBLLighting(input.worldPos, N, albedo, metallic, perceptualRoughness, ao);
+    float3 ambient = ComputeIBLLighting(input.worldPos, N, albedo, metallic, perceptualRoughness, ao, dielectricF0);
     float3 surfaceColor = Lo + ambient + emissive;
 
     float3 viewPos = mul(float4(input.worldPos, 1.0), MATRIX_V).xyz;
     float absViewZ = abs(viewPos.z);
     float weight = ComputeWBOITWeight(absViewZ, alpha);
 
-    // C_i 为预乘覆盖率的颜色：C_i = surfaceColor * alpha。
-    // accum 存储 (C_i, alpha) * w；revealage 用 (1 - alpha) 混合累积。
-    float alphaWeight = alpha * weight;
-
+    // The BRDF already includes Fresnel. Premultiply light by coverage only,
+    // while the dielectric blocks just the reflected fraction of the background.
     FragmentOutput output;
-    output.accum = float4(surfaceColor * alphaWeight, alphaWeight);
-    output.revealage = float4(alpha, alpha, alpha, alpha);
+    output.accum = float4(surfaceColor * coverage, alpha) * weight;
+    output.revealage = float4(opticalDepth, alpha);
+    output.refraction = refraction;
     return output;
 }
 

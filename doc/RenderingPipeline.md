@@ -401,6 +401,8 @@ flowchart LR
 
 - 半透明物体（材质 `alphaMode=BLEND`）不进入 G-Buffer/PreDepth，延迟管线结束后由 `TransparentRenderer` 单独前向渲染，叠加到不透明结果上。
 - 算法：加权混合有序无关透明（McGuire & Bavoil 2013）：`TransparentGeometry`（累积 accum + 揭示 revealage）与 `TransparentComposite`（合成）两个 Pass。
+- 透射材质通过 `Material::SetTransmission` 设置折射率与 RGB 吸收系数。折射率大于 1 时，菲涅耳反射决定表面遮挡比例。第二个渲染目标的 A 通道保留透过率连乘，RGB 累加光学厚度 `τ`，合成时用 `exp(-τ)` 衰减背景。闭合网格按正反面距离差计算光程，开放薄片可指定 `sheetThickness`。
+- 仅当材质启用 `refractionDistance` 时，额外的 RG16F 目标累加折射方向在屏幕上的 UV 偏移。合成阶段用偏移采样不透明背景，无法还原多层介质之间的连续折射。
 - 前向 PBR：Cook-Torrance GGX 直接光 + 可选 IBL + 可选主方向光阴影，与延迟光照同一套 BRDF。
 - 深度：只读不透明深度（不写深度），保证半透明物体只绘制在不透明表面之前。
 - 触发条件：场景收集到半透明网格（`CollectMeshesRecursive` 按 `material->IsTransparent()` 分流到 `transparentItems`）。

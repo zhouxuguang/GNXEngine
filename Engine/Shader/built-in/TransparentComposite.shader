@@ -10,6 +10,8 @@ Texture2D gAccum;
 SamplerState gAccumSam;
 Texture2D gRevealage;
 SamplerState gRevealageSam;
+Texture2D gRefraction;
+SamplerState gRefractionSam;
 
 struct VertexOut
 {
@@ -27,18 +29,27 @@ VertexOut VS(uint vertexID : SV_VertexID)
 
 float4 PS(VertexOut pin) : SV_Target0
 {
-    float4 opaque = gOpaqueColor.Sample(gOpaqueColorSam, pin.texCoord);
+    float2 offset = gRefraction.Sample(gRefractionSam, pin.texCoord).xy;
+    float4 opaque = gOpaqueColor.SampleLevel(gOpaqueColorSam, saturate(pin.texCoord + offset), 0);
     float4 accum = gAccum.Sample(gAccumSam, pin.texCoord);
-    float r = saturate(gRevealage.Sample(gRevealageSam, pin.texCoord).r);
+    float4 revealage = gRevealage.Sample(gRevealageSam, pin.texCoord);
 
-    if (r >= 0.99999 || accum.a <= 1e-6)
+    if (revealage.a >= 0.99999 && all(revealage.rgb <= 0.0))
         return opaque;
 
-    float3 avg = accum.rgb / clamp(accum.a, 1e-4, 5e4);
-    // Listing 3: src = (avg, r) with blend (ONE_MINUS_SRC_ALPHA, SRC_ALPHA)
-    // => dst = avg * (1 - r) + bg * r
-    float3 color = avg * (1.0 - r) + opaque.rgb * r;
-    return float4(color, opaque.a);
+    float r = saturate(revealage.a);
+    float3 surface = accum.rgb / max(accum.a, 1e-6) * (1.0 - r);
+    float3 background = opaque.rgb * r;
+    if (any(revealage.rgb > 0.0))
+    {
+        float3 tau = max(revealage.rgb, 0.0);
+        float3 transmission = exp(-tau);
+        background *= transmission;
+        // WBOIT does not order interfaces. Average Beer-Lambert visibility
+        // over the path, integral(exp(-tau * t), t=0..1), with limit 1 at zero.
+        surface *= (1.0 - transmission + 1e-5) / (tau + 1e-5);
+    }
+    return float4(surface + background, opaque.a);
 }
 
 #endif
