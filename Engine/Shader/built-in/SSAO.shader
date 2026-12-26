@@ -86,41 +86,14 @@ float PS(VertexOut pin) : SV_Target0
     biTang = normalize(biTang);  // 必须归一化，确保TBN正交
     float3 tang = cross(biTang, normal);
 
-    float3x3 TBN = float3x3(tang, biTang, normal);
-
-    // vec3 randDir = normalize( texture(RandTex, TexCoord.xy *
-    //         randScale).xyz );
-    //         vec3 n = normalize( texture(NormalTex, TexCoord).xyz );
-    //         vec3 biTang = cross( n, randDir );
-    //         // If n and randDir are parallel, n is in x-y plane
-    //         if( length(biTang) < 0.0001 )
-    //           biTang = cross( n, vec3(0,0,1));
-    //         biTang = normalize(biTang);
-    //         vec3 tang = cross(biTang, n);
-    //         mat3 toCamSpace = mat3(tang, biTang, n);
-    
     // 构建TBN矩阵，用于将采样核心从切线空间变换到视图空间
-    //float3x3 TBN = BuildTBNMatrix(normal);
+    float3x3 TBN = float3x3(tang, biTang, normal);
     
     // SSAO遮挡计算
     float occlusion = 0.0f;
     
     for (int i = 0; i < kernelSize; ++i)
     {
-        // vec3 samplePos = camPos + Radius * (toCamSpace * SampleKernel[i]);
-
-        // // Project point
-        // vec4 p = ProjectionMatrix * vec4(samplePos,1);
-        // p *= 1.0 / p.w;
-        // p.xyz = p.xyz * 0.5 + 0.5;
-
-        // // Access camera space z-coordinate at that point
-        // float surfaceZ = texture(PositionTex, p.xy).z;
-        // float zDist = surfaceZ - camPos.z;
-        
-        // // Count points that ARE occluded
-        // if( zDist >= 0.0 && zDist <= Radius && surfaceZ > samplePos.z ) occlusionSum += 1.0;
-
         // 将采样点从切线空间变换到视图空间
         // 沿法线方向添加bias偏移，防止自遮挡
         float3 sampleVec = viewPos + radius * mul(SampleKernel[i].xyz, TBN) + normal * bias;
