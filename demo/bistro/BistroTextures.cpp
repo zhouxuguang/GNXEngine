@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 
 namespace fs = std::filesystem;
@@ -189,10 +190,25 @@ bool BakeBistroAssets(const fs::path& source, const fs::path& output)
         std::cerr << "Bistro skybox bake failed: " << hdr << '\n';
         return false;
     }
-    if ((fs::exists(output / "env_irradiance.texture") &&
-         fs::exists(output / "env_prefilter.texture") && fs::exists(output / "env_brdfLUT.texture")) ||
-        EnvironmentAssetBaker::BakeIBLFromHDR(hdr, (output / "env").string(), 128, 256))
+
+    // 直射阳光已由 FBX 方向光和阴影贴图表示。此 HDR 中只有太阳附近的
+    // RGB 峰值超过 32（最高约 97000），仅在 IBL 卷积的输入中限制这部分能量。
+    constexpr float maxRadiance = 32.0f;
+    const auto settings = output / "env_ibl.settings";
+    float cachedLimit = 0.0f;
+    if (std::ifstream(settings) >> cachedLimit && cachedLimit == maxRadiance &&
+        fs::last_write_time(settings) >= fs::last_write_time(hdr) &&
+        fs::exists(output / "env_irradiance.texture") && fs::exists(output / "env_prefilter.texture") &&
+        fs::exists(output / "env_brdfLUT.texture"))
         return true;
-    std::cerr << "Bistro environment lighting bake failed: " << hdr << '\n';
-    return false;
+
+    // 旧烘焙没有记录上限，首次 --bake 必须更新已有的两张环境光贴图。
+    fs::remove(settings);
+    if (!EnvironmentAssetBaker::BakeIBLFromHDR(hdr, (output / "env").string(), 128, 256, maxRadiance))
+    {
+        std::cerr << "Bistro environment lighting bake failed: " << hdr << '\n';
+        return false;
+    }
+    std::ofstream(settings) << maxRadiance << '\n';
+    return true;
 }

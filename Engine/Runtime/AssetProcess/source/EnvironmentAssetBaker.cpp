@@ -14,6 +14,7 @@
 #include "Runtime/ImageCodec/include/ImageDecoder.h"
 #include "Runtime/ImageCodec/include/VImage.h"
 
+#include <algorithm>
 #include <vector>
 
 using namespace imagecodec;
@@ -49,6 +50,21 @@ std::vector<VImagePtr> LoadEnvironmentFaces(const std::string& hdrFile)
 
     LOG_INFO("EnvironmentAssetBaker: environment faces: %ux%u x6", faces[0]->GetWidth(), faces[0]->GetHeight());
     return faces;
+}
+
+// 在漫反射和镜面卷积之前按相同比例缩放 RGB，避免少数样本命中太阳时产生彩色亮斑。
+void LimitRadiance(VImage& face, float maxRadiance)
+{
+    for (uint32_t y = 0; y < face.GetHeight(); ++y)
+    {
+        for (uint32_t x = 0; x < face.GetWidth(); ++x)
+        {
+            const auto color = face.GetPixel(x, y);
+            const float peak = std::max({color.x, color.y, color.z});
+            if (peak > maxRadiance)
+                face.SetPixel(x, y, color * (maxRadiance / peak));
+        }
+    }
 }
 } // namespace
 
@@ -86,10 +102,22 @@ bool EnvironmentAssetBaker::BakeIBLFromHDR(const std::string& hdrFile,
                                            uint32_t faceSize,
                                            uint32_t samples)
 {
+    return BakeIBLFromHDR(hdrFile, outPrefix, faceSize, samples, 0.0f);
+}
+
+bool EnvironmentAssetBaker::BakeIBLFromHDR(const std::string& hdrFile,
+                                           const std::string& outPrefix,
+                                           uint32_t faceSize, uint32_t samples, float maxRadiance)
+{
     std::vector<VImagePtr> faces = LoadEnvironmentFaces(hdrFile);
     if (faces.size() != 6)
     {
         return false;
+    }
+    if (maxRadiance > 0.0f)
+    {
+        for (auto& face : faces)
+            LimitRadiance(*face, maxRadiance);
     }
 
     // --- BRDF LUT（RG16Float，非压缩） ---

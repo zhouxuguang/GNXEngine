@@ -20,6 +20,8 @@ The bake writes `.meshasset` geometry and scene manifests under `data_asset/bist
 
 The same command converts the source textures to `.texture` and bakes the bundled HDR into a skybox and IBL textures. It retains the DDS mip chain and compressed blocks, with single-texel BC5 normal maps stored as RGBA8 for DX12.
 
+If the scene was baked before the lighting fix, rerun `bistro --bake <Bistro directory>` once. The FBX directional light supplies direct sunlight. For the bundled HDR, the IBL bake scales RGB together when the largest linear component exceeds 32, so samples hitting the solar disk no longer create bright spots in the diffuse and specular maps. The skybox keeps the original HDR. The bake records the limit in `env_ibl.settings` to detect older cached maps.
+
 Run without arguments to open the exterior. A baked scene name such as `BistroInterior_Wine` or a `.scene.json` path selects another scene. Use `--static` before the scene name for manual camera controls and the exterior café entrance view. Append `eyeX eyeY eyeZ targetX targetY targetZ` to select a custom manual view. Rebake scenes created before camera playback was added.
 
 Foliage uses alpha masking. Translucent materials (glass, water, ice and the wine variant) are rendered with Weighted Blended Order-Independent Transparency (McGuire & Bavoil 2013) and forward PBR shading. Bistro's wine volume absorption is approximated by base-color transmission tints; refraction is not simulated.

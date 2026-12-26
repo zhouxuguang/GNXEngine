@@ -55,6 +55,12 @@ public:
                                const std::string& outPrefix,
                                uint32_t faceSize = 128,
                                uint32_t samples = 256);
+
+    // 已单独设置直射光的场景可在卷积前限制环境光源的峰值。
+    // maxRadiance 为线性 RGB 最大分量的上限，非正值保留原始辐亮度。
+    static bool BakeIBLFromHDR(const std::string& hdrFile,
+                               const std::string& outPrefix,
+                               uint32_t faceSize, uint32_t samples, float maxRadiance);
 };
 
 NS_ASSETPROCESS_END
