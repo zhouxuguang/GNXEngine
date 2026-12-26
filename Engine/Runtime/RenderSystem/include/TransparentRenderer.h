@@ -79,8 +79,6 @@ private:
 
     void CreatePipelines();
     void CreateFallbackTextures();
-    void UpdateLightData(const TransparentRenderParams& params);
-    void UpdateShadowData(const TransparentRenderParams& params);
     UniformBufferPtr GetOrCreateMaterialUBO(const Material& material, const cbMaterial& data);
 
 private:

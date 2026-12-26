@@ -17,7 +17,6 @@
 #include "Runtime/RenderCore/include/TextureFormat.h"
 #include "FrameGraph/FrameGraph.h"
 #include "FrameGraph/FrameGraphTexture.h"
-#include <cstring>
 #include <tracy/Tracy.hpp>
 
 USING_NS_MATHUTIL
@@ -159,13 +158,11 @@ void TransparentRenderer::CreateFallbackTextures()
     }
 }
 
-void TransparentRenderer::UpdateLightData(const TransparentRenderParams& params)
+namespace
 {
-    if (!mLightDataUBO)
-        return;
-
-    cbLightingMulti lightData;
-    std::memset(&lightData, 0, sizeof(lightData));
+cbLightingMulti BuildLightData(const TransparentRenderParams& params)
+{
+    cbLightingMulti lightData{};
     size_t count = 0;
     const auto pushEntry = [&](cbLightEntry& entry, const Light& light,
                                simd_float4 positionType, float spotPower)
@@ -203,17 +200,13 @@ void TransparentRenderer::UpdateLightData(const TransparentRenderParams& params)
     }
 
     lightData.lightCount = make_simd_float4(static_cast<float>(count), 0.0f, 0.0f, 0.0f);
-    mLightDataUBO->SetData(&lightData, 0, sizeof(lightData));
+    return lightData;
 }
 
-void TransparentRenderer::UpdateShadowData(const TransparentRenderParams& params)
+cbShadow BuildShadowData(const TransparentRenderParams& params)
 {
-    if (!mShadowUBO)
-        return;
-
-    cbShadow shadowData;
-    std::memset(&shadowData, 0, sizeof(shadowData));
-    if (params.enableShadow)
+    cbShadow shadowData{};
+    if (params.enableShadow && params.shadowMap != -1)
     {
         shadowData.LightView = params.shadowLightView;
         shadowData.LightProj = params.shadowLightProj;
@@ -229,7 +222,8 @@ void TransparentRenderer::UpdateShadowData(const TransparentRenderParams& params
         shadowData.ShadowParams = make_simd_float4(0, 0, 0, 0);
         shadowData.ShadowFlags = make_simd_float4(0, 0, 0, 0);
     }
-    mShadowUBO->SetData(&shadowData, 0, sizeof(shadowData));
+    return shadowData;
+}
 }
 
 UniformBufferPtr TransparentRenderer::GetOrCreateMaterialUBO(const Material& material, const cbMaterial& data)
@@ -272,6 +266,8 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
         uint32_t height = 1;
         std::vector<DepthMeshItem> meshes;
         UniformBufferPtr cameraUBO;
+        cbLightingMulti lightData;
+        cbShadow shadowData;
         bool enableIBL = false;
         RCTexturePtr irradianceMap;
         RCTexturePtr prefilteredMap;
@@ -314,17 +310,22 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
             data.height = params.height;
             data.meshes = params.meshes;
             data.cameraUBO = params.cameraUBO;
+            // RenderTransparentPass 返回后 params 已销毁，执行阶段只读取 Pass 自有的常量。
+            data.lightData = BuildLightData(params);
+            data.shadowData = BuildShadowData(params);
             data.enableIBL = params.enableIBL;
             data.irradianceMap = params.irradianceMap;
             data.prefilteredMap = params.prefilteredMap;
             data.brdfLUT = params.brdfLUT;
         },
-        [this, commandBuffer, lightParams = &params](
+        [this, commandBuffer](
             const AccumPassData& data, FrameGraphPassResources& resources, void*)
         {
             ZoneScopedN("WBOIT_AccumPass");
-            UpdateLightData(*lightParams);
-            UpdateShadowData(*lightParams);
+            if (mLightDataUBO)
+                mLightDataUBO->SetData(&data.lightData, 0, sizeof(data.lightData));
+            if (mShadowUBO)
+                mShadowUBO->SetData(&data.shadowData, 0, sizeof(data.shadowData));
 
             FrameGraphTexture& accumTex = resources.Get<FrameGraphTexture>(data.accum);
             FrameGraphTexture& revealTex = resources.Get<FrameGraphTexture>(data.revealage);
