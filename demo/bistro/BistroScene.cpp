@@ -12,6 +12,7 @@
 #include <cctype>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <unordered_set>
 #include <unordered_map>
 
@@ -224,6 +225,52 @@ json BakeNode(const aiNode& node, const aiMatrix4x4& parent,
     return result;
 }
 
+// BistroInterior_Wine.pyscene supplies the IOR and absorption coefficients (1/m).
+// Refraction distances approximate the dimensions of the glass walls, drinks and ice
+// in metres. Only the open bottle meshes also need a nominal thickness for absorption.
+void ApplyWineMaterials(json& scene)
+{
+    if (scene.at("name") != "BistroInterior_Wine")
+        return;
+
+    struct Transmission
+    {
+        float ior;
+        std::array<float, 3> absorption;
+        float sheetThickness;
+        float refractionDistance;
+        float roughness;
+    };
+    static const std::unordered_map<std::string, Transmission> media = {
+        {"TransparentGlass", {1.55f, {}, 0.0f, 0.006f, 0.0f}},
+        {"TransparentGlassWine", {1.55f, {102.68063f, 168.015f, 246.80438f}, 0.008f, 0.008f, 0.0f}},
+        {"Beer", {1.33f, {11.78552f, 25.45862f, 58.37241f}, 0.0f, 0.045f, 0.0f}},
+        {"Water", {1.33f, {}, 0.0f, 0.045f, 0.0f}},
+        {"Ice", {1.31f, {}, 0.0f, 0.014f, 0.1f}},
+        {"Red_Wine", {1.33f, {117.13133f, 251.91133f, 294.33867f}, 0.0f, 0.045f, 0.0f}},
+        {"White_Wine", {1.33f, {12.28758f, 16.51818f, 20.30273f}, 0.0f, 0.045f, 0.0f}},
+    };
+    for (auto& material : scene.at("materials"))
+    {
+        if (material.contains("transmission"))
+            continue;
+        const auto found = media.find(material.at("name").get<std::string>());
+        if (found == media.end())
+            continue;
+
+        // The FBX opacity and legacy baked baseColor approximated transmission.
+        // These interfaces have full coverage and use Fresnel and absorption instead.
+        const auto& medium = found->second;
+        material["alphaMode"] = "BLEND";
+        material["opacity"] = 1.0f;
+        material.erase("baseColor");
+        material["roughness"] = medium.roughness;
+        material["transmission"] = {{"ior", medium.ior}, {"absorption", medium.absorption},
+                                    {"sheetThickness", medium.sheetThickness},
+                                    {"refractionDistance", medium.refractionDistance}};
+    }
+}
+
 json BakeMaterial(const aiMaterial& material, const fs::path& assets)
 {
     json textures = json::array();
@@ -268,38 +315,52 @@ json BakeMaterial(const aiMaterial& material, const fs::path& assets)
     if (material.Get(AI_MATKEY_ROUGHNESS_FACTOR, roughness) == AI_SUCCESS)
         result["roughness"] = std::clamp(roughness, 0.0f, 1.0f);
 
-    // BistroInterior_Wine.pyscene 用体积吸收描述酒/饮料的颜色，FBX 中没有对应颜色信息。
-    // WBOIT 是部分覆盖近似，这里把吸收系数 exp(-sigma_a * 名义厚度) 折算成透射色，
-    // 同时采用 pyscene 对 roughness 的覆盖值。
-    struct TransmissionOverride
-    {
-        std::array<float, 3> absorption;
-        float thickness;
-        float roughness;
-    };
-    static const std::unordered_map<std::string, TransmissionOverride> transmissionOverrides = {
-        {"TransparentGlassWine", {{102.68063f, 168.015f, 246.80438f}, 0.008f, 0.0f}},
-        {"Beer", {{11.78552f, 25.45862f, 58.37241f}, 0.03f, 0.0f}},
-        {"Water", {{0.0f, 0.0f, 0.0f}, 0.0f, 0.0f}},
-        {"Ice", {{0.0f, 0.0f, 0.0f}, 0.0f, 0.1f}},
-        {"Red_Wine", {{117.13133f, 251.91133f, 294.33867f}, 0.01f, 0.0f}},
-        {"White_Wine", {{12.28758f, 16.51818f, 20.30273f}, 0.04f, 0.0f}},
-    };
-    if (opacity < 0.999f)
-    {
-        const auto found = transmissionOverrides.find(material.GetName().C_Str());
-        if (found != transmissionOverrides.end())
-        {
-            const auto& over = found->second;
-            result["roughness"] = over.roughness;
-            result["baseColor"] = {
-                std::exp(-over.absorption[0] * over.thickness),
-                std::exp(-over.absorption[1] * over.thickness),
-                std::exp(-over.absorption[2] * over.thickness)};
-        }
-    }
     return result;
 }
+
+json ReadManifest(const fs::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        throw std::runtime_error("Cannot open Bistro scene: " + path.string());
+    auto scene = json::parse(input);
+    if (scene.at("version") != 1)
+        throw std::runtime_error("Unsupported Bistro scene version: " + path.string());
+    ApplyWineMaterials(scene); // Keep existing bakes usable without an FBX reimport.
+    return scene;
+}
+}
+
+json LoadBistroScene(const fs::path& path)
+{
+    auto scene = ReadManifest(path);
+    if (path.filename() != "BistroInterior.scene.json" || scene.at("name") != "BistroInterior")
+        return scene;
+
+    // ORCA's two interiors use different glass placements. Take the complete geometry
+    // from the wine variant, but keep the original camera track and four point lights.
+    const auto winePath = path.parent_path() / "BistroInterior_Wine.scene.json";
+    if (!fs::is_regular_file(winePath))
+    {
+        std::cout << "Bistro loading interior without drinks, missing " << winePath << '\n';
+        return scene;
+    }
+
+    auto wine = ReadManifest(winePath);
+    auto& children = wine.at("root").at("children");
+    const auto interior = std::find_if(children.begin(), children.end(), [](const json& node) {
+        return node.at("name") == "BistroInterior";
+    });
+    if (wine.at("name") != "BistroInterior_Wine" || interior == children.end())
+        throw std::runtime_error("Unsupported wine scene: " + winePath.string());
+
+    // The wine FBX adds a scaled/translated parent around the same centimetre meshes.
+    // Restore the original centimetre-to-metre conversion in the camera's world space.
+    (*interior)["localMatrix"] = {0.01f, 0, 0, 0, 0, 0.01f, 0, 0, 0, 0, 0.01f, 0, 0, 0, 0, 1};
+    for (const auto* key : {"root", "meshes", "materials"})
+        scene.at(key) = std::move(wine.at(key));
+    std::cout << "Bistro using interior geometry from " << winePath << '\n';
+    return scene;
 }
 
 bool BakeBistroScene(const fs::path& fbx, const fs::path& destination)
@@ -321,6 +382,7 @@ bool BakeBistroScene(const fs::path& fbx, const fs::path& destination)
     auto& materials = scene["materials"] = json::array();
     for (unsigned i = 0; i < source->mNumMaterials; ++i)
         materials.push_back(BakeMaterial(*source->mMaterials[i], assets));
+    ApplyWineMaterials(scene);
 
     std::unordered_map<std::string, aiMatrix4x4> transforms;
     scene["root"] = BakeNode(*source->mRootNode, aiMatrix4x4(), transforms);

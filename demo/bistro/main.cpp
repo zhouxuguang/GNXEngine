@@ -14,7 +14,6 @@
 #include "Runtime/RenderSystem/include/mesh/MeshRenderer.h"
 #include "Runtime/BaseLib/include/LogService.h"
 #include "Runtime/BaseLib/include/DateTime.h"
-#include <fstream>
 #include <cstring>
 
 #include <array>
@@ -179,17 +178,12 @@ public:
         auto* scene = SceneManager::GetInstance();
         scene->ClearScene();
 
-        std::ifstream input(model, std::ios::binary);
-        const json source = json::parse(input);
-        if (source.at("version") != 1)
-        {
-            LOG_ERROR("Unsupported Bistro scene version: %s", model.string().c_str());
-            return false;
-        }
+        const json source = LoadBistroScene(model);
 
         mCameraFrames.clear();
         mCameraDuration = 0.0;
         mCameraTime = 0.0;
+        mLastFrame = 0; // 场景加载耗时不计入下一段相机动画，保留开场的餐桌镜头。
 
         View view{Vector3f(0, 2, 8), Vector3f(0, 1.5f, 0)};
         Vector3f up(0, 1, 0);
@@ -476,6 +470,13 @@ private:
             {
                 material->SetAlphaMode(Material::AlphaMode::Blend);
                 material->SetOpacity(imported.value("opacity", 1.0f));
+                if (imported.contains("transmission"))
+                {
+                    const auto& medium = imported.at("transmission");
+                    material->SetTransmission({medium.at("ior").get<float>(), ReadVector(medium.at("absorption")),
+                                               medium.value("sheetThickness", 0.0f),
+                                               medium.value("refractionDistance", 0.0f)});
+                }
                 // FBX 使用 specular 工作流，半透明介质按电介质处理。
                 material->SetMetallicFactor(imported.value("metallic", 0.0f));
                 if (imported.contains("roughness"))

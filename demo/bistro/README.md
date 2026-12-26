@@ -1,6 +1,6 @@
 # Bistro Demo
 
-The desktop `bistro` target bakes the original Amazon Lumberyard Bistro FBX files into GNXEngine assets. The original camera track plays at one-fifth speed and holds on its last frame.
+The desktop `bistro` target bakes the original Amazon Lumberyard Bistro FBX files into GNXEngine assets. By default the demo plays the exterior and then the interior at the original camera speed, holding on the final frame.
 
 Run these commands from the repository root on Windows.
 
@@ -22,9 +22,19 @@ The same command converts the source textures to `.texture` and bakes the bundle
 
 If the scene was baked before the lighting fix, rerun `bistro --bake <Bistro directory>` once. The FBX directional light supplies direct sunlight. For the bundled HDR, the IBL bake scales RGB together when the largest linear component exceeds 32, so samples hitting the solar disk no longer create bright spots in the diffuse and specular maps. The skybox keeps the original HDR. The bake records the limit in `env_ibl.settings` to detect older cached maps.
 
-Run without arguments to open the exterior. A baked scene name such as `BistroInterior_Wine` or a `.scene.json` path selects another scene. Use `--static` before the scene name for manual camera controls and the exterior café entrance view. Append `eyeX eyeY eyeZ targetX targetY targetZ` to select a custom manual view. Rebake scenes created before camera playback was added.
+Pass a baked scene name or a `.scene.json` path to play just that scene. Use `--static` before the scene name for manual camera controls. Append `eyeX eyeY eyeZ targetX targetY targetZ` to select a custom view. Rebake scenes created before camera playback was added.
 
-Foliage uses alpha masking. Translucent materials (glass, water, ice and the wine variant) are rendered with Weighted Blended Order-Independent Transparency (McGuire & Bavoil 2013) and forward PBR shading. Bistro's wine volume absorption is approximated by base-color transmission tints; refraction is not simulated.
+### Interior drinks
+
+ORCA supplies two interiors with different glass placements. When both manifests are present, `BistroInterior` uses the complete geometry and materials from `BistroInterior_Wine` in the original interior's coordinate system, keeping its camera track and four point lights. Selecting `BistroInterior_Wine` directly preserves the variant's own scale, camera and lighting. Existing bakes with both scenes work without reimporting the FBX files. If the wine manifest is missing, the demo loads the original interior with empty glasses. Run `--bake` on the full Bistro directory to include the drinks.
+
+Use this view to inspect the red and white wine and the water glasses at the table.
+
+```powershell
+.\build\Release\bistro.exe --static BistroInterior 4.13 1.465 -0.88 4.65 1.362 -0.855
+```
+
+Foliage uses alpha masking. Glass and drinks use forward PBR shading with Weighted Blended Order-Independent Transparency (McGuire & Bavoil 2013). The indices of refraction and RGB absorption coefficients come from `BistroInterior_Wine.pyscene`. Absorption uses the distance between entry and exit faces for closed liquids and an estimated 8 mm per surface for open bottle meshes. Screen-space refraction offsets the opaque background using estimated travel distances. It approximates overlapping glass, liquid and ice without tracing nested interfaces.
 
 FXAA is enabled by default. Press `F2` to toggle it during camera playback or in a manual view.
 The ImGui overlay shows the active RHI backend, FPS, and average frame time.
