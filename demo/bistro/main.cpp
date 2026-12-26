@@ -14,6 +14,7 @@
 #include "Runtime/RenderSystem/include/mesh/MeshRenderer.h"
 #include "Runtime/BaseLib/include/LogService.h"
 #include "Runtime/BaseLib/include/DateTime.h"
+#include "Runtime/MathUtil/include/AABB.h"
 #include <cstring>
 
 #include <array>
@@ -51,7 +52,7 @@ constexpr double kCameraPlaybackSpeed = 1.0;
 // FBX 灯光强度为 Falcor 物理单位（太阳 ≈110，室内点光 ≈280）。
 // 引擎延迟光照输出经 ACES 直接色调映射、无独立曝光项，这里用统一曝光系数
 // 把物理强度映射到 ACES 舒适的亮度区间，并以当前太阳观感为锚点（2.6 / 110.1）。
-// 对所有灯光一视同仁，保证相对亮度与源数据一致。
+// Wine 的 HDR 自发光使用同一曝光，灯具补光则采用曝光后的强度。
 constexpr float kLightExposure = 2.6f / 110.1f;
 
 const char* GetBackendName(RenderDeviceType type)
@@ -77,12 +78,152 @@ struct SceneMesh
     MaterialPtr material;
 };
 
+// Bistro batches several same-color bulbs and some spotlight panels into one mesh.
+// They are less than 0.6 m across and separated by more than a metre.
+std::vector<std::vector<Vector3f>> FixtureParts(const Mesh& mesh, const Matrix4x4f& world)
+{
+    std::vector<std::vector<Vector3f>> parts;
+    const auto positions = mesh.GetPositionBegin();
+    // Use triangle order so the first three points give the panel's emitting normal.
+    for (auto index : mesh.GetIndices())
+    {
+        const auto point = world * positions[index];
+        const auto part = std::find_if(parts.begin(), parts.end(), [&](const auto& vertices) {
+            return vertices.front().DistanceSquared(point) < 0.6f * 0.6f;
+        });
+        if (part != parts.end())
+            part->push_back(point);
+        else
+            parts.push_back({point});
+    }
+    return parts;
+}
+
+void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float scale)
+{
+    const auto name = entry.material->GetName();
+    const auto& mesh = *entry.mesh;
+    auto& scene = *SceneManager::GetInstance();
+    std::string sourceName;
+    const auto add = [&](const Vector3f& position, const Vector3f& color, float strength, float range,
+                         float spotPower = 0.0f, Vector3f direction = {0, -1, 0}) {
+        const auto id = sourceName.empty() ? name + " " + std::to_string(scene.GetAllLights().size()) : sourceName;
+        auto* light = scene.CreateLight(id, spotPower > 0 ? Light::SpotLight : Light::PointLight);
+        light->setPosition(position);
+        light->setColor(color);
+        light->setStrength(Vector3f(strength, strength, strength));
+        light->setFalloffStart(0);
+        light->setFalloffEnd(range * scale);
+        if (spotPower > 0)
+        {
+            auto* spot = static_cast<SpotLight*>(light);
+            spot->setDirection(direction.Normalize());
+            spot->setSpotPower(spotPower);
+        }
+    };
+
+    // Linear RGB sampled from the six uniform ORCA string-light DDS maps.
+    static const std::unordered_map<std::string, Vector3f> stringColors = {
+        {"Paris_StringLights_01_Orange_Color_Emissive", {1, 0.178f, 0.0065f}},
+        {"Paris_StringLights_01_Blue_Color_Emissive", {0, 0.017f, 1}},
+        {"Paris_StringLights_01_White_Color_Emissive", {1, 1, 1}},
+        {"Paris_StringLights_01_Pink_Color_Emissive", {1, 0.0006f, 0.565f}},
+        {"Paris_StringLights_01_Red_Color_Emissive", {1, 0.0003f, 0}},
+        {"Paris_StringLights_01_Green_Color_Emissive", {0, 1, 0.0015f}},
+    };
+    if (const auto color = stringColors.find(name); color != stringColors.end())
+    {
+        for (const auto& part : FixtureParts(mesh, world))
+            add(AxisAlignedBoxf::FromPositions(part).center, color->second, 0.55f, 2.5f);
+        return;
+    }
+    if (name == "Spotlight_Glass_Emissive")
+    {
+        for (const auto& panel : FixtureParts(mesh, world))
+        {
+            if (panel.size() < 3)
+                continue;
+            const auto normal = Vector3f::CrossProduct(panel[1] - panel[0], panel[2] - panel[0]);
+            if (normal.LengthSq() > 1e-10f)
+                add(AxisAlignedBoxf::FromPositions(panel).center, {1, 1, 1}, 1.5f, 3.2f, 5.0f, normal);
+        }
+        return;
+    }
+
+    const bool bar = name.starts_with("MASTER_Interior_01_Paris_Lantern");
+    if (!bar && name != "Emissive_StreetLight" && name != "Paris_Ceiling_Lamp" &&
+        name != "Paris_CeilingFan" && name != "Paris_Wall_Bulb_Light" && name != "Lightbulb")
+        return;
+
+    // A rotated local box overestimates the height of the recessed light panels.
+    std::vector<Vector3f> vertices;
+    vertices.reserve(mesh.GetVertexCount());
+    for (auto it = mesh.GetPositionBegin(); it != mesh.GetPositionEnd(); ++it)
+        vertices.push_back(world * *it);
+    const auto bounds = AxisAlignedBoxf::FromPositions(vertices);
+    auto center = bounds.center;
+    const float height = bounds.Height();
+    if (name == "Emissive_StreetLight")
+    {
+        // The amber map is shared by street lanterns, globes under the awnings and downlights.
+        const Vector3f amber(1, 0.283f, 0.063f);
+        if (height > 0.5f)
+            add(center, amber, 1.4f, 9.5f, 2.0f);
+        else if (height > 0.1f)
+            add(center, amber, 1.6f, 4.2f);
+        else
+            add(center, amber, 1.6f, 5.0f, 3.0f);
+    }
+    else if (name == "Paris_Ceiling_Lamp")
+    {
+        // Use the authored bulb positions when available. Standalone Wine only has the shades.
+        center.y = bounds.minimum.y;
+        Vector3f tint(1, 0.807f, 0.442f);
+        float strength = 280.8f * kLightExposure;
+        float range = 7.07f;
+        for (auto* light : scene.GetAllLights())
+        {
+            if (light->getLightType() == Light::PointLight && light->getPosition().Distance(center) < 0.15f * scale)
+            {
+                sourceName = light->getName();
+                center = light->getPosition();
+                tint = light->getColor();
+                strength = light->getStrength().x;
+                range = light->getFalloffEnd() / scale;
+                scene.DestroyLight(light);
+                break;
+            }
+        }
+        // Approximate the white diffuser and the broad downward lobe of the metal shade.
+        add(center, tint * 0.4f + Vector3f(0.6f, 0.6f, 0.6f), strength * 0.75f, range, 1.2f);
+    }
+    else if (name == "Paris_CeilingFan" && height > 0.2f * scale) // exclude the blades
+    {
+        center.y -= height * 0.47f;
+        add(center, {1, 0.71f, 0.3f}, 0.6f, 4.0f);
+    }
+    else if (bar)
+    {
+        center.y -= height * 0.36f;
+        add(center, {1, 0.96f, 0.9f}, 5.2f, 3.2f);
+    }
+    else if (name == "Lightbulb")
+    {
+        const auto& c = entry.material->GetEmissiveFactor();
+        add(center, Vector3f(c.x, c.y, c.z) / std::max({c.x, c.y, c.z, 1e-6f}), 3.5f, 1.25f, 2.0f);
+    }
+    else if (name == "Paris_Wall_Bulb_Light")
+        add(center, {1, 0.94f, 0.83f}, 1.2f, 2.35f);
+}
+
 void AddNodes(SceneNode& parent, const json& data, const std::vector<SceneMesh>& meshes,
-              size_t& nodeCount, size_t& triangleCount)
+              size_t& nodeCount, size_t& triangleCount, float lightScale = 1.0f)
 {
     auto* node = parent.CreateChildSceneNode(data.at("name").get<std::string>());
     auto matrix = data.at("localMatrix").get<std::array<float, 16>>();
     node->SetLocalTransformMatrix(Matrix4x4f(matrix.data()));
+    if (data.at("name") == "BistroInterior")
+        lightScale = matrix[0] / 0.01f; // standalone Wine has an extra scale on the interior
     ++nodeCount;
     const auto& references = data.at("meshes");
     for (const auto& id : references)
@@ -95,13 +236,14 @@ void AddNodes(SceneNode& parent, const json& data, const std::vector<SceneMesh>&
         auto* renderer = attachment->AddComponent<MeshRenderer>();
         renderer->SetSharedMesh(entry.mesh);
         renderer->AddMaterial(entry.material);
+        AddFixtureLights(entry, node->GetWorldTransform(), lightScale);
         // 街道/路面是纯接收面，不参与投射阴影，避免大面积地面自阴影和阴影贴图浪费。
         const bool groundReceiver = data.at("name").get<std::string>().find("Paris_Street_") != std::string::npos;
         renderer->SetCastShadow(!groundReceiver);
         triangleCount += entry.mesh->GetIndices().size() / 3;
     }
     for (const auto& child : data.at("children"))
-        AddNodes(*node, child, meshes, nodeCount, triangleCount);
+        AddNodes(*node, child, meshes, nodeCount, triangleCount, lightScale);
 }
 
 MeshPtr LoadMesh(const fs::path& path)
@@ -265,6 +407,7 @@ public:
         size_t nodeCount = 0;
         size_t triangleCount = 0;
         AddNodes(*scene->GetRootNode(), source.at("root"), meshes, nodeCount, triangleCount);
+        LOG_INFO("Bistro lights: %zu total including fixtures", scene->GetAllLights().size());
         LOG_INFO("Bistro loaded %zu FBX nodes, %zu engine mesh assets and %zu placed triangles",
                  nodeCount, meshes.size(), triangleCount);
         LOG_INFO("Bistro scene ready: %s", model.string().c_str());
@@ -488,9 +631,20 @@ private:
                 }
             }
             const auto textures = imported.at("textures").get<std::array<std::string, 4>>();
+            if (imported.contains("emissiveColor"))
+            {
+                // Wine's script scales scene-linear emission before the same exposure as lights.
+                // Other ORCA maps already carry their display tint (neutral FBX multiplier 0.5).
+                const float gain = imported.contains("emissiveFactor")
+                    ? imported.at("emissiveFactor").get<float>() * kLightExposure
+                    : (textures[3].empty() ? 1.0f : 2.0f);
+                material->SetEmissiveFactor(ReadVector(imported.at("emissiveColor")) * gain);
+            }
             for (size_t slot = 0; slot < slots.size(); ++slot)
             {
-                const auto texture = textures[slot].empty() ? nullptr : LoadTexture(textures[slot]);
+                auto texture = textures[slot].empty() ? nullptr : LoadTexture(textures[slot]);
+                if (slot == 3 && textures[slot].empty() && imported.contains("emissiveColor"))
+                    texture = opaqueWhite;
                 if (!transparent && slot == 0 && texture && texture->GetTextureFormat() == kTexFormatDXT5_SRGB)
                     material->SetValue("alphaMask", 1.0f);
                 material->SetTexture(slots[slot], texture ? texture : fallback[slot], sampler);

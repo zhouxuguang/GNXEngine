@@ -252,6 +252,18 @@ void ApplyWineMaterials(json& scene)
     };
     for (auto& material : scene.at("materials"))
     {
+        // v1 manifests predating emissive color kept only the texture paths.
+        // The Wine FBX uses a neutral 0.5 tint on maps and a solid warm menu bulb.
+        if (!material.contains("emissiveColor"))
+        {
+            if (material.at("name") == "Lightbulb")
+                material["emissiveColor"] = {1.0f, 0.7754594f, 0.583f};
+            else if (material.at("textures").at(3) != "")
+                material["emissiveColor"] = {0.5f, 0.5f, 0.5f};
+        }
+        if (material.contains("emissiveColor") && !material.contains("emissiveFactor"))
+            material["emissiveFactor"] = 1000.0f; // BistroInterior_Wine.pyscene, applied once
+
         if (material.contains("transmission"))
             continue;
         const auto found = media.find(material.at("name").get<std::string>());
@@ -300,6 +312,10 @@ json BakeMaterial(const aiMaterial& material, const fs::path& assets)
         textures.push_back(bakedPath);
     }
     json result = {{"name", material.GetName().C_Str()}, {"textures", std::move(textures)}};
+    aiColor3D emission;
+    if (material.Get(AI_MATKEY_COLOR_EMISSIVE, emission) == AI_SUCCESS &&
+        (emission.r > 0 || emission.g > 0 || emission.b > 0))
+        result["emissiveColor"] = {emission.r, emission.g, emission.b};
 
     // FBX 的 Opacity 是材料的覆盖率（1 为不透明），半透明材质进入 WBOIT 前向路径。
     float opacity = 1.0f;

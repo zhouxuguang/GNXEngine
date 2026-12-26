@@ -24,9 +24,15 @@ If the scene was baked before the lighting fix, rerun `bistro --bake <Bistro dir
 
 Pass a baked scene name or a `.scene.json` path to play just that scene. Use `--static` before the scene name for manual camera controls. Append `eyeX eyeY eyeZ targetX targetY targetZ` to select a custom view. Rebake scenes created before camera playback was added.
 
+### Fixture lighting
+
+The demo locates bulbs and panels on the transformed meshes. The exterior has 64 colored string bulbs, 37 amber lanterns, globes and downlights, 27 white spotlights and the FBX sun. Both interiors have 17 local lights. The four dining pendants use the original FBX light positions when available, with wide downward cones to approximate their shades. The other lights follow the bar pendants, ceiling fans, wall lamps and menu bulb. Local ranges and brightness are tuned to the ORCA images. Only the sun casts shadow maps.
+
+Wine bakes preserve the FBX emission color, including the untextured `Lightbulb`. The demo applies the `BistroInterior_Wine.pyscene` multiplier of 1000 once, before scene exposure. Older Wine manifests use the original material colors as defaults.
+
 ### Interior drinks
 
-ORCA supplies two interiors with different glass placements. When both manifests are present, `BistroInterior` uses the complete geometry and materials from `BistroInterior_Wine` in the original interior's coordinate system, keeping its camera track and four point lights. Selecting `BistroInterior_Wine` directly preserves the variant's own scale, camera and lighting. Existing bakes with both scenes work without reimporting the FBX files. If the wine manifest is missing, the demo loads the original interior with empty glasses. Run `--bake` on the full Bistro directory to include the drinks.
+ORCA supplies two interiors with different glass placements. When both manifests are present, `BistroInterior` uses the complete geometry and materials from `BistroInterior_Wine` in the original interior's coordinate system, keeping its camera track and four pendant light positions. Selecting `BistroInterior_Wine` directly preserves the variant's own scale and camera. Existing bakes with both scenes work without reimporting the FBX files. If the wine manifest is missing, the demo loads the original interior with empty glasses. Run `--bake` on the full Bistro directory to include the drinks.
 
 Use this view to inspect the red and white wine and the water glasses at the table.
 
