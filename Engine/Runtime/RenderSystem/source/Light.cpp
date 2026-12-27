@@ -6,6 +6,7 @@
 //
 
 #include "Light.h"
+#include <cmath>
 
 NS_RENDERSYSTEM_BEGIN
 
@@ -121,6 +122,13 @@ float SpotLight::getSpotPower() const
 void SpotLight::setSpotPower(float spotPower)
 {
     mSpotPower = spotPower;
+}
+
+float SpotLight::getShadowConeCos() const
+{
+    // 光强降到轴心的 1% 时截断。宽光束限制在 70° 半角，避免透视投影接近 180°。
+    constexpr float cos70 = 0.34202014f;
+    return std::clamp(std::pow(0.01f, 1.0f / std::max(1.0f, mSpotPower)), cos70, 0.99999f);
 }
 
 const Vector3f& SpotLight::getDirection() const

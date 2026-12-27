@@ -231,8 +231,8 @@ FrameGraphResource DepthRenderer::Render(
                 }
             }
 
-            // 渲染蒙皮网格，每个mesh使用自己的objectUBO
-            if (!data.meshes.skinnedMeshes.empty() && data.uniforms.skinnedMatrixUBO)
+            // 不同角色的阴影必须使用各自的骨骼姿势。
+            if (!data.meshes.skinnedMeshes.empty())
             {
                 for (const auto& meshItem : data.meshes.skinnedMeshes)
                 {
@@ -243,7 +243,11 @@ FrameGraphResource DepthRenderer::Render(
                     renderInfo.renderEncoder = renderEncoder;
                     renderInfo.cameraUBO = data.uniforms.cameraUBO;
                     renderInfo.objectUBO = meshItem.objectUBO;
-                    renderInfo.skinnedMatrixUBO = data.uniforms.skinnedMatrixUBO;
+                    renderInfo.skinnedMatrixUBO = meshItem.mesh->GetSkinnedMatrixBuffer();
+                    if (!renderInfo.skinnedMatrixUBO)
+                        renderInfo.skinnedMatrixUBO = data.uniforms.skinnedMatrixUBO;
+                    if (!renderInfo.skinnedMatrixUBO)
+                        continue;
 
                     MeshDrawUtil::DrawSkinnedMeshDepthOnly(*meshItem.mesh, renderInfo, mSkinnedDepthOnlyPipeline);
                 }

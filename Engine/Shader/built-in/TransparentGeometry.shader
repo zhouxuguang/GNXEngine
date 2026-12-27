@@ -19,19 +19,8 @@ Texture2D gMetalRoughMap;
 Texture2D gAmbientMap;
 Texture2D gEmissiveMap;
 
-Texture2D gShadowMap;
-SamplerState gShadowMapSam;
-
-cbuffer cbShadow
-{
-    float4x4 _LightV;
-    float4x4 _LightP;
-    float4 _ShadowMapSize;
-    float4 _ShadowParams;
-    float4 _ShadowFlags;
-};
-
 #include "SceneLights.hlsl"
+#include "ShadowSampling.hlsl"
 
 // 半透明材质参数（每个材质一份 UBO）
 cbuffer cbMaterial
@@ -71,103 +60,6 @@ VertexOutput VS(VertexInput input)
     output.tangent = float4(tangent, input.tangent.w);
     output.texCoord = input.texCoord;
     return output;
-}
-
-float ShadowRand(float2 co)
-{
-    return frac(sin(dot(co, float2(12.9898, 78.233))) * 43758.5453);
-}
-
-float3 WorldToShadowUV(float3 worldPos)
-{
-    float4 lightClip = mul(float4(worldPos, 1.0), _LightV);
-    lightClip = mul(lightClip, _LightP);
-    float2 shadowUV = lightClip.xy * 0.5 + 0.5;
-    float reverseZ = lightClip.z;
-    if (any(shadowUV < 0.0) || any(shadowUV > 1.0))
-        return float3(shadowUV, -1.0);
-    return float3(shadowUV, 1.0 - reverseZ);
-}
-
-float SampleShadowForwardDepth(float2 uv)
-{
-    return 1.0 - gShadowMap.Sample(gShadowMapSam, uv).r;
-}
-
-float FindBlockerDepth(float2 uv, float receiverDepth, float searchRadius, float bias)
-{
-    const int kBlockerSamples = 16;
-    const float PI2 = 6.28318530718;
-    float blockerSum = 0.0;
-    int blockerCount = 0;
-    float angleOffset = ShadowRand(uv * 7.13 + 1.7);
-    float radiusOffset = ShadowRand(uv * 3.71 + 0.5);
-    for (int i = 0; i < kBlockerSamples; i++)
-    {
-        float angle = angleOffset + (float)i * (PI2 / (float)kBlockerSamples);
-        float r = (radiusOffset + (float)i / (float)kBlockerSamples) * searchRadius;
-        float2 offset = float2(cos(angle), sin(angle)) * r;
-        float2 sampleUV = uv + offset * _ShadowMapSize.zw;
-        float sampleDepth = SampleShadowForwardDepth(sampleUV);
-        if (sampleDepth < receiverDepth - bias)
-        {
-            blockerSum += sampleDepth;
-            blockerCount++;
-        }
-    }
-    return blockerCount > 0 ? blockerSum / (float)blockerCount : -1.0;
-}
-
-float ComputePCSSShadow(float3 worldPos, float3 normal, float3 lightDir)
-{
-    float3 shadowData = WorldToShadowUV(worldPos);
-    float2 uv = shadowData.xy;
-    float receiverDepth = shadowData.z;
-    if (receiverDepth < 0.0)
-        return 1.0;
-
-    float bias = _ShadowParams.x;
-    float normalBias = _ShadowParams.y;
-    float lightSize = _ShadowParams.z;
-    float baseRadius = _ShadowParams.w;
-
-    float nDotL = saturate(dot(normal, lightDir));
-    float biasScale = lerp(2.0f, 1.0f, nDotL);
-    float3 worldPosBias = worldPos + normal * (normalBias * biasScale);
-    float3 shadowDataBias = WorldToShadowUV(worldPosBias);
-    uv = shadowDataBias.xy;
-    receiverDepth = shadowDataBias.z;
-    if (receiverDepth < 0.0)
-        return 1.0;
-
-    float blockerSearchRadius = baseRadius * (0.5 + lightSize * 50.0);
-    float avgBlockerDepth = FindBlockerDepth(uv, receiverDepth, blockerSearchRadius, bias);
-    if (avgBlockerDepth < 0.0)
-        return 1.0;
-
-    float penumbra = lightSize * (receiverDepth - avgBlockerDepth) / max(avgBlockerDepth, 1e-4);
-    float pcfRadius = clamp(baseRadius * (0.3 + penumbra * 40.0), 0.5, baseRadius * 2.0);
-
-    const int kPCFSamples = 24;
-    const float PI2 = 6.28318530718;
-    float shadow = 0.0;
-    float angleOffset = ShadowRand(uv * 11.31 + 2.9);
-    float radiusOffset = ShadowRand(uv * 5.17 + 0.3);
-    for (int i = 0; i < kPCFSamples; i++)
-    {
-        float angle = angleOffset + (float)i * (PI2 / (float)kPCFSamples);
-        float r = (radiusOffset + (float)i / (float)kPCFSamples) * pcfRadius;
-        float2 offset = float2(cos(angle), sin(angle)) * r;
-        float2 sampleUV = uv + offset * _ShadowMapSize.zw;
-        if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0)
-        {
-            shadow += 1.0;
-            continue;
-        }
-        float sampleDepth = SampleShadowForwardDepth(sampleUV);
-        shadow += (sampleDepth < receiverDepth - bias) ? 0.0 : 1.0;
-    }
-    return shadow / (float)kPCFSamples;
 }
 
 float3 ComputeDirectLighting(float3 worldPos, float3 N, float3 albedo, float metallic,
@@ -340,10 +232,10 @@ FragmentOutput PS(VertexOutput input, bool frontFace : SV_IsFrontFace)
         LightEntry L = gLights[lightIndex];
         float3 lightDir;
         float attenuation = LightAttenuation(L, input.worldPos, lightDir);
-        if (attenuation <= 0.0)
+        if (attenuation <= 0.0 || dot(N, lightDir) <= 0.0)
             continue;
-        if (L.params.w > 0.5 && _ShadowFlags.x > 0.5)
-            attenuation *= ComputePCSSShadow(input.worldPos, N, lightDir);
+        if (L.params.w > 0.5)
+            attenuation *= ComputePCSSShadow(input.worldPos, N, lightDir, int(L.params.w + 0.5) - 1);
 
         Lo += ComputeDirectLighting(input.worldPos, N, albedo, metallic, directRoughness,
                                     lightDir, L.color.rgb, L.params.x, dielectricF0) * attenuation;

@@ -91,6 +91,7 @@ TEST_CASE("Directional lights, spot data and gaps in a Z-bin mask", "[cluster]")
     InitLight(sun, 1, {}, 0);
     InitLight(fill, 2, {}, 0);
     sun.setDirection({0, 1, 0});
+    sun.setCastShadow(true);
     fill.setDirection({1, 0, 0});
     PointLight inside, gap, behind;
     InitLight(inside, 3, {0, 0, 0.1f}, 1.5f);
@@ -119,6 +120,68 @@ TEST_CASE("Directional lights, spot data and gaps in a Z-bin mask", "[cluster]")
     grid.Build({}, &camera);
     CHECK_FALSE(grid.GetLights().empty());
     CHECK(Query(grid, 0, 0, 1).empty());
+}
+
+TEST_CASE("Shadow slots survive depth sorting, overflow and disabling lights", "[cluster][shadow]")
+{
+    Camera camera(METAL, "shadow slots");
+    camera.SetLens(75, 320, 180, 0.1f, 100);
+    DirectionLight sun;
+    InitLight(sun, 1, {}, 0);
+    sun.setDirection({0, 1, 0});
+    sun.setCastShadow(true);
+    PointLight point;
+    InitLight(point, 2, {0, 0, -7}, 1);
+    point.setCastShadow(true);
+    SpotLight spots[4];
+    for (int i = 0; i < 4; ++i)
+    {
+        InitLight(spots[i], float(i + 3), {0, 0, float(i - 6)}, 1);
+        spots[i].setDirection({0, -1, 0});
+        spots[i].setSpotPower(i == 0 ? 1.5f : 32.0f);
+        spots[i].setCastShadow(true);
+    }
+    const std::vector<Light*> lights{&spots[0], nullptr, &point, &spots[1], &sun, &spots[2], &spots[3]};
+    Grid grid;
+    for (bool clustered : {true, false})
+    {
+        grid.Build(lights, &camera, clustered);
+        const auto& entries = grid.GetLights();
+        REQUIRE(entries.size() == 6);
+        // Directionals first, then local lights in reverse declaration order by depth.
+        CHECK(entries[0].params.w == 1);
+        CHECK(entries[1].params.w == 0);
+        CHECK(entries[2].params.w == 4);
+        CHECK(entries[3].params.w == 3);
+        CHECK(entries[4].params.w == 2);
+        CHECK(entries[5].params.w == 0);
+        CHECK(entries[4].direction.w == spots[0].getShadowConeCos());
+        CHECK(entries[4].direction.w > 0.0f);
+        CHECK(entries[4].direction.w < entries[3].direction.w);
+        CHECK(std::abs(std::pow(entries[3].direction.w, 32.0f) - 0.01f) < 1e-5f);
+    }
+
+    sun.setCastShadow(false);
+    spots[0].setCastShadow(false);
+    spots[1].setDirection({0, 0, 0});
+    grid.Build(lights, &camera);
+    CHECK(sun.getShadowSlot() == -1);
+    CHECK(spots[0].getShadowSlot() == -1);
+    CHECK(spots[1].getShadowSlot() == -1);
+    CHECK(spots[2].getShadowSlot() == 0);
+    CHECK(spots[3].getShadowSlot() == 1);
+    CHECK(point.getShadowSlot() == -1);
+    CHECK(grid.GetLights()[4].direction.w == 0.0f);
+    CHECK(ShadowSlotParams{}.uniforms.ShadowFlags.x == 0.0f);
+
+    spots[1].setDirection({0, -1, 0});
+    spots[1].setFalloffEnd(0);
+    spots[2].setShadowSoftness(-1.0f);
+    grid.Build(lights, &camera);
+    CHECK(spots[1].getShadowSlot() == -1);
+    CHECK(spots[2].getShadowSoftness() == 0.0f);
+    CHECK(spots[2].getShadowSlot() == -1);
+    CHECK(spots[3].getShadowSlot() == 0);
 }
 
 TEST_CASE("Cluster bitsets span whole words and shrink without stale lights", "[cluster]")

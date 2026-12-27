@@ -68,14 +68,18 @@ struct cbLighting
     float SpotPower;    // spot light only
 };
 
+// 阴影槽位上限，须与 DeferredLighting.shader / TransparentGeometry.shader 的 GNX_MAX_SHADOWS 一致。
+constexpr uint32_t kMaxShadowLights = 4;
+
 // 与 SceneLights.hlsl 的 LightEntry 对齐。方向光、点光、聚光共用一张表。
 struct cbLightEntry
 {
     // xyz: 方向光为“表面→光源”方向，点/聚光为世界坐标；w: 类型 0=方向光 1=点光 2=聚光
     mathutil::simd_float4 positionType;
-    mathutil::simd_float4 direction;  // xyz: 聚光前向方向（其余类型为 0）
+    mathutil::simd_float4 direction;  // xyz: 聚光前向方向，w: 投影聚光灯外锥余弦（其余为 0）
     mathutil::simd_float4 color;      // rgb: 归一化颜色；w: 聚光指数 spotPower
-    mathutil::simd_float4 params;     // x: 强度, y: falloffStart, z: falloffEnd, w: 主方向光
+    // x: 强度, y: falloffStart, z: falloffEnd, w: 阴影槽位+1（0=不投影，1..kMaxShadowLights）
+    mathutil::simd_float4 params;
 };
 static_assert(sizeof(cbLightEntry) == 4 * sizeof(float) * 4);
 
@@ -92,15 +96,32 @@ struct SceneLightGrid
     }
 };
 
-// 阴影相关 UBO（与 DeferredLighting.shader 中的 cbuffer cbShadow 一一对应）
-// 用于延迟光照阶段对 ShadowMap 做 PCSS 采样
-struct cbShadow
+// 单个阴影槽位：方向光（正交）或聚光灯（透视）共用同一套矩阵/参数
+struct cbShadowSlot
 {
     mathutil::Matrix4x4f LightView;   // 光源视图矩阵（世界 → 光源视图空间）
-    mathutil::Matrix4x4f LightProj;   // 光源投影矩阵（Reverse-Z 正交，视图 → 裁剪/NDC）
+    mathutil::Matrix4x4f LightProj;   // 光源投影矩阵（Reverse-Z 正交或透视）
     mathutil::simd_float4 ShadowMapSize;  // (width, height, 1/width, 1/height)
     mathutil::simd_float4 ShadowParams;   // (depthBias, normalBias, lightSize, filterRadius)
-    mathutil::simd_float4 ShadowFlags;    // (enable=1, 0, 0, 0)
+    mathutil::simd_float4 ShadowFlags{};  // (enable, perspective, shadow weight, unused)
+    mathutil::simd_float4 ShadowDepth;    // (zNear, zFar, 1/(zFar-zNear), 单位深度处纹素宽度)
+};
+
+// 阴影相关 UBO（与 DeferredLighting.shader / TransparentGeometry.shader 的 cbuffer cbShadow 对齐）
+// 多个投影光源按槽位数组打包，延迟光照阶段按 cbLightEntry.params.w 索引对应槽位做 PCSS 采样。
+struct cbShadow
+{
+    cbShadowSlot Slots[kMaxShadowLights];
+};
+
+static_assert(sizeof(cbShadowSlot) == 12 * sizeof(mathutil::simd_float4));
+static_assert(sizeof(cbShadow) == kMaxShadowLights * sizeof(cbShadowSlot));
+
+// 两条光照路径直接使用阴影 Pass 生成的同一组参数，空槽位的 ShadowFlags.x 必须为 0。
+struct ShadowSlotParams
+{
+    int32_t shadowMap = -1;
+    cbShadowSlot uniforms{};
 };
 
 //每一个物体的结构

@@ -11,6 +11,7 @@
 #include "RSDefine.h"
 #include "Runtime/MathUtil/include/Vector3.h"
 #include "SceneObject.h"
+#include <algorithm>
 
 NS_RENDERSYSTEM_BEGIN
 
@@ -57,16 +58,27 @@ public:
     const std::string& getName() const;
     
     virtual LightType getLightType() const = 0;
+
+    // 是否投射阴影（当前仅方向光与聚光灯支持）；光源在阴影数组中的槽位，-1 表示无阴影
+    bool getCastShadow() const { return mCastShadow; }
+    void setCastShadow(bool castShadow) { mCastShadow = castShadow; }
+    int getShadowSlot() const { return mShadowSlot; }
+    void setShadowSlot(int slot) { mShadowSlot = slot; }
+    float getShadowSoftness() const { return mShadowSoftness; }
+    void setShadowSoftness(float softness) { mShadowSoftness = std::clamp(softness, 0.0f, 1.0f); }
     
 private:
     Vector3f mPosition;
     Vector3f mColor;
     Vector3f mStrength;
     
-    float mFalloffStart;   //线性衰减的起点
-    float mFalloffEnd;    //线性衰减的终点
+    float mFalloffStart = 0.0f; // 线性衰减的起点
+    float mFalloffEnd = 0.0f;   // 尚未设置有效半径时不参与局部光照和阴影
     
     std::string mName;
+    bool mCastShadow = false;
+    int mShadowSlot = -1;
+    float mShadowSoftness = 1.0f; // 阴影混合权重，半影宽度由 PCSS 决定
 };
 
 //点光源
@@ -97,6 +109,9 @@ public:
     float getSpotPower() const;
     
     void setSpotPower(float spotPower);
+
+    // 投影聚光灯的外锥边界，同时用于光照衰减和阴影相机。
+    float getShadowConeCos() const;
     
     const Vector3f& getDirection() const;
     
@@ -105,7 +120,7 @@ public:
     LightType getLightType() const;
     
 private:
-    float mSpotPower;
+    float mSpotPower = 1.0f;
     Vector3f mDirection;
 };
 

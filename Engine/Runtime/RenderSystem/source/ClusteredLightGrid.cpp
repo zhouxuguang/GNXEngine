@@ -12,7 +12,7 @@ namespace
 constexpr uint32_t kTileShift = 4; // 16×16 像素
 constexpr uint32_t kBinsPerOctave = 16;
 
-cbLightEntry PackLight(const Light& light, bool primarySun)
+cbLightEntry PackLight(const Light& light)
 {
     const bool sun = light.getLightType() == Light::DirectionLight;
     const bool spot = light.getLightType() == Light::SpotLight;
@@ -21,13 +21,14 @@ cbLightEntry PackLight(const Light& light, bool primarySun)
     cbLightEntry entry{};
     entry.positionType = make_simd_float4(position.x, position.y, position.z, sun ? 0.0f : (spot ? 2.0f : 1.0f));
     entry.color = make_simd_float4(color.x, color.y, color.z, 0.0f);
+    const int shadowSlot = (light.getCastShadow() && light.getShadowSlot() >= 0) ? light.getShadowSlot() : -1;
     entry.params = make_simd_float4(light.getStrength().x, sun ? 0.0f : light.getFalloffStart(),
-                                    sun ? 0.0f : light.getFalloffEnd(), primarySun ? 1.0f : 0.0f);
+                                    sun ? 0.0f : light.getFalloffEnd(), float(shadowSlot + 1));
     if (spot)
     {
         const auto& cone = static_cast<const SpotLight&>(light);
         const auto& dir = cone.getDirection();
-        entry.direction = make_simd_float4(dir.x, dir.y, dir.z, 0.0f);
+        entry.direction = make_simd_float4(dir.x, dir.y, dir.z, cone.getCastShadow() ? cone.getShadowConeCos() : 0.0f);
         entry.color.w = cone.getSpotPower();
     }
     return entry;
@@ -64,6 +65,30 @@ bool ProjectSphereAxis(double axis, double depth, double radius, double nearZ,
 
 void ClusteredLightGrid::Build(const std::vector<Light*>& lights, const Camera* camera, bool clustered)
 {
+    // 在局部灯按视深排序之前分配槽位，避免转动相机时切换阴影图。
+    for (Light* light : lights)
+        if (light)
+            light->setShadowSlot(-1);
+    int slot = 0;
+    for (const auto type : {Light::DirectionLight, Light::SpotLight})
+    {
+        for (Light* light : lights)
+        {
+            if (slot >= static_cast<int>(kMaxShadowLights))
+                break;
+            if (!light || light->getLightType() != type || !light->getCastShadow() || light->getShadowSoftness() <= 0.0f)
+                continue;
+            const auto& dir = type == Light::DirectionLight ? static_cast<DirectionLight*>(light)->getDirection()
+                                                           : static_cast<SpotLight*>(light)->getDirection();
+            const float lengthSq = dir.LengthSq();
+            if (lengthSq <= 1e-8f || !std::isfinite(lengthSq))
+                continue;
+            if (type == Light::SpotLight && (light->getFalloffEnd() <= 0.0f || !std::isfinite(light->getFalloffEnd())))
+                continue;
+            light->setShadowSlot(slot++);
+        }
+    }
+
     mLights.clear();
     mLights.reserve(lights.size());
     mLocalLights.clear();
@@ -91,8 +116,8 @@ void ClusteredLightGrid::Build(const std::vector<Light*>& lights, const Camera* 
             continue;
         if (light->getLightType() == Light::DirectionLight)
         {
-            // 方向光放在前缀，不拉宽每个 Z-bin 的扫描范围。第一盏对应 ShadowMap。
-            mLights.push_back(PackLight(*light, mLights.empty()));
+            // 方向光放在前缀，不拉宽每个 Z-bin 的扫描范围。
+            mLights.push_back(PackLight(*light));
             continue;
         }
 
@@ -134,7 +159,7 @@ void ClusteredLightGrid::Build(const std::vector<Light*>& lights, const Camera* 
     }
     const uint32_t globalCount = static_cast<uint32_t>(mLights.size());
     for (const auto& local : mLocalLights)
-        mLights.push_back(PackLight(*lights[local.index], false));
+        mLights.push_back(PackLight(*lights[local.index]));
 
     if (!clustered || mLocalLights.empty())
     {

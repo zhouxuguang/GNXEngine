@@ -18,6 +18,7 @@
 #include "FrameGraph/FrameGraph.h"
 #include "FrameGraph/FrameGraphTexture.h"
 #include <algorithm>
+#include <array>
 #include <tracy/Tracy.hpp>
 
 USING_NS_MATHUTIL
@@ -164,31 +165,6 @@ void TransparentRenderer::CreateFallbackTextures()
     }
 }
 
-namespace
-{
-cbShadow BuildShadowData(const TransparentRenderParams& params)
-{
-    cbShadow shadowData{};
-    if (params.enableShadow && params.shadowMap != -1)
-    {
-        shadowData.LightView = params.shadowLightView;
-        shadowData.LightProj = params.shadowLightProj;
-        shadowData.ShadowMapSize = params.shadowMapSize;
-        shadowData.ShadowParams = params.shadowParams;
-        shadowData.ShadowFlags = make_simd_float4(1.0f, 0.0f, 0.0f, 0.0f);
-    }
-    else
-    {
-        shadowData.LightView = Matrix4x4f::ZERO;
-        shadowData.LightProj = Matrix4x4f::ZERO;
-        shadowData.ShadowMapSize = make_simd_float4(0, 0, 0, 0);
-        shadowData.ShadowParams = make_simd_float4(0, 0, 0, 0);
-        shadowData.ShadowFlags = make_simd_float4(0, 0, 0, 0);
-    }
-    return shadowData;
-}
-}
-
 UniformBufferPtr TransparentRenderer::GetOrCreateDrawUBO(size_t index, const cbMaterial& data)
 {
     // 同一材质的多个网格有不同的体积中心，不能在同一帧内覆盖先前绘制的常量。
@@ -218,7 +194,7 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
         FrameGraphResource revealage = -1;
         FrameGraphResource refraction = -1;
         FrameGraphResource depthTexture = -1;
-        FrameGraphResource shadowMap = -1;
+        std::array<FrameGraphResource, kMaxShadowLights> shadowMaps;
 
         uint32_t width = 1;
         uint32_t height = 1;
@@ -263,11 +239,15 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
             data.depthTexture = builder.Read(params.depthTexture,
                 (uint32_t)ResourceAccessType::DepthStencilReadOnly);
 
-            data.enableShadow = params.enableShadow && params.shadowMap != -1;
-            if (data.enableShadow)
+            data.enableShadow = params.enableShadow;
+            for (size_t i = 0; i < kMaxShadowLights; ++i)
             {
-                data.shadowMap = builder.Read(params.shadowMap,
-                    (uint32_t)ResourceAccessType::ShaderRead);
+                const auto& slot = params.shadowSlots[i];
+                const bool enabled = data.enableShadow && slot.shadowMap != -1;
+                data.shadowData.Slots[i] = enabled ? slot.uniforms : cbShadowSlot{};
+                data.shadowMaps[i] = enabled
+                    ? builder.Read(slot.shadowMap, (uint32_t)ResourceAccessType::ShaderRead)
+                    : -1;
             }
 
             data.width = params.width;
@@ -276,7 +256,6 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
             data.cameraUBO = params.cameraUBO;
             // RenderTransparentPass 返回后 params 已销毁，执行阶段只读取 Pass 自有的常量。
             data.lightGrid = params.lightGrid;
-            data.shadowData = BuildShadowData(params);
             data.enableIBL = params.enableIBL;
             data.irradianceMap = params.irradianceMap;
             data.prefilteredMap = params.prefilteredMap;
@@ -322,12 +301,16 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
             if (!renderEncoder)
                 return;
 
-            RCTexturePtr shadowTexture = mFallbackBlack2D;
-            if (data.enableShadow)
+            std::array<RCTexturePtr, kMaxShadowLights> shadowTextures;
+            for (size_t i = 0; i < kMaxShadowLights; ++i)
             {
-                FrameGraphTexture& shadowFG = resources.Get<FrameGraphTexture>(data.shadowMap);
-                if (shadowFG.texture)
-                    shadowTexture = shadowFG.texture;
+                shadowTextures[i] = mFallbackBlack2D;
+                if (data.enableShadow && data.shadowMaps[i] != -1)
+                {
+                    FrameGraphTexture& shadowFG = resources.Get<FrameGraphTexture>(data.shadowMaps[i]);
+                    if (shadowFG.texture)
+                        shadowTextures[i] = shadowFG.texture;
+                }
             }
 
             RCTexturePtr irradiance = mFallbackBlackCube;
@@ -416,7 +399,9 @@ FrameGraphResource TransparentRenderer::AddToFrameGraph(
                     bindMaterialTexture("gAmbientMap", "ambientTexture", mFallbackWhite);
                     bindMaterialTexture("gEmissiveMap", "emissiveTexture", mFallbackBlack2D);
 
-                    renderEncoder->SetFragmentTextureAndSampler("gShadowMap", shadowTexture, mShadowSampler);
+                    for (size_t i = 0; i < kMaxShadowLights; ++i)
+                        renderEncoder->SetFragmentTextureAndSampler(
+                            "gShadowMap" + std::to_string(i), shadowTextures[i], mShadowSampler);
                     renderEncoder->SetFragmentTextureAndSampler("texEnvMapIrradiance", irradiance, mLinearClampSampler);
                     renderEncoder->SetFragmentTextureAndSampler("texEnvMap", prefiltered, mIBLCubeSampler);
                     renderEncoder->SetFragmentTextureAndSampler("texBRDF_LUT", brdfLUT, mLinearClampSampler);

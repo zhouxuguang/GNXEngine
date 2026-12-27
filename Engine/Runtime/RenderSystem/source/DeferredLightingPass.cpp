@@ -149,40 +149,6 @@ void DeferredLightingPass::CreateFallbackTextures()
 }
 
 //=============================================================================
-// 更新阴影数据
-//=============================================================================
-
-void DeferredLightingPass::UpdateShadowData(const DeferredLightingParams& params)
-{
-    if (!mShadowUBO)
-    {
-        return;
-    }
-
-    cbShadow shadowData;
-    memset(&shadowData, 0, sizeof(shadowData));
-
-    if (params.enableShadow)
-    {
-        shadowData.LightView = params.shadowLightView;
-        shadowData.LightProj = params.shadowLightProj;
-        shadowData.ShadowMapSize = params.shadowMapSize;
-        shadowData.ShadowParams  = params.shadowParams;
-        shadowData.ShadowFlags   = mathutil::make_simd_float4(1.0f, 0.0f, 0.0f, 0.0f);
-    }
-    else
-    {
-        shadowData.LightView = mathutil::Matrix4x4f::ZERO;
-        shadowData.LightProj = mathutil::Matrix4x4f::ZERO;
-        shadowData.ShadowMapSize = mathutil::make_simd_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        shadowData.ShadowParams  = mathutil::make_simd_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        shadowData.ShadowFlags   = mathutil::make_simd_float4(0.0f, 0.0f, 0.0f, 0.0f);
-    }
-
-    mShadowUBO->SetData(&shadowData, 0, sizeof(shadowData));
-}
-
-//=============================================================================
 // 添加到FrameGraph
 //=============================================================================
 
@@ -212,14 +178,15 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
         FrameGraphResource ssaoTexture;
         bool hasSSAO;
         
-        // ShadowMap（FrameGraph 资源）
-        FrameGraphResource shadowMap;
+        // ShadowMap（FrameGraph 资源），按槽位索引
+        std::array<FrameGraphResource, kMaxShadowLights> shadowMaps;
         bool enableShadow;
 
         // Uniform Buffers
         UniformBufferPtr cameraUBO;
         SceneLightGrid lightGrid;
         UniformBufferPtr shadowUBO;
+        cbShadow shadowData;
         
         // IBL资源
         bool enableIBL;
@@ -257,15 +224,16 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
                 data.ssaoTexture = builder.Read(params.ssaoTexture, (uint32_t)RenderCore::ResourceAccessType::ShaderRead);
             }
 
-            // ShadowMap 深度纹理（作为只读采样）
-            data.enableShadow = params.enableShadow && (params.shadowMap != -1);
-            if (data.enableShadow)
+            // ShadowMap 深度纹理（作为只读采样），按槽位注册
+            data.enableShadow = params.enableShadow;
+            for (size_t i = 0; i < kMaxShadowLights; ++i)
             {
-                data.shadowMap = builder.Read(params.shadowMap, (uint32_t)RenderCore::ResourceAccessType::ShaderRead);
-            }
-            else
-            {
-                data.shadowMap = -1;
+                const auto& slot = params.shadowSlots[i];
+                const bool enabled = data.enableShadow && slot.shadowMap != -1;
+                data.shadowData.Slots[i] = enabled ? slot.uniforms : cbShadowSlot{};
+                data.shadowMaps[i] = enabled
+                    ? builder.Read(slot.shadowMap, (uint32_t)RenderCore::ResourceAccessType::ShaderRead)
+                    : -1;
             }
             
             // 保存Uniform Buffers
@@ -279,11 +247,12 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
             data.prefilteredMap = params.prefilteredMap;
             data.brdfLUT = params.brdfLUT;
         },
-        [=](const LightingPassData& data, FrameGraphPassResources& resources, void* context)
+        [this, commandBuffer](const LightingPassData& data, FrameGraphPassResources& resources, void* context)
         {
             ZoneScopedN("DeferredLightingPass");
-            // 更新阴影数据
-            UpdateShadowData(params);
+            // 更新阴影数据（setup 阶段已按槽位打包）
+            if (data.shadowUBO)
+                data.shadowUBO->SetData(&data.shadowData, 0, sizeof(data.shadowData));
             
             // 获取纹理资源
             FrameGraphTexture& gSceneColor = resources.Get<FrameGraphTexture>(data.gSceneColor);
@@ -344,10 +313,7 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
             data.lightGrid.Bind(renderEncoder);
 
             // 绑定阴影UBO - 使用名称绑定匹配cbShadow
-            // 无论是否启用阴影都始终绑定：UpdateShadowData 在未启用时写入 flags=0 的
-            // 全零数据，shader 中 _ShadowFlags.x<=0.5 不会进入 PCSS 分支。
-            // （若只在启用时绑定，未绑定的 cbuffer 在 Metal/Vulkan 上是未初始化内存，
-            //   _ShadowFlags.x 可能读到垃圾值 >0.5 而错误触发 PCSS。）
+            // 空槽位同样绑定 UBO，ShadowFlags.x 为 0 时两条光照路径均跳过采样。
             if (data.shadowUBO)
             {
                 renderEncoder->SetFragmentUniformBuffer("cbShadow", data.shadowUBO);
@@ -364,22 +330,23 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
             // SSAO 关闭时采样 1.0，保持原有环境光。
             renderEncoder->SetFragmentTextureAndSampler("gSSAO", ssaoTexture, mGBufferSampler);
 
-            // Shader 始终声明 gShadowMap。即使 flags=0 不执行采样，Metal 仍要求
-            // 对应的 texture/sampler 槽位有效，因此关闭阴影时绑定占位纹理。
-            RCTexturePtr shadowTexture = mFallbackTexture2D;
-            if (data.enableShadow)
+            // Shader 始终声明 gShadowMap0..N。即使 flags=0 不执行采样，Metal 仍要求
+            // 对应的 texture/sampler 槽位有效，因此无有效阴影图时绑定占位纹理。
+            for (size_t i = 0; i < kMaxShadowLights; ++i)
             {
-                FrameGraphTexture& shadowMapTex = resources.Get<FrameGraphTexture>(data.shadowMap);
-                if (shadowMapTex.texture)
+                RCTexturePtr shadowTexture = mFallbackTexture2D;
+                if (data.enableShadow && data.shadowMaps[i] != -1)
                 {
-                    shadowTexture = shadowMapTex.texture;
+                    FrameGraphTexture& shadowMapTex = resources.Get<FrameGraphTexture>(data.shadowMaps[i]);
+                    if (shadowMapTex.texture)
+                        shadowTexture = shadowMapTex.texture;
                 }
-            }
-            if (shadowTexture)
-            {
-                renderEncoder->SetFragmentTextureAndSampler(
-                    "gShadowMap", shadowTexture,
-                    mShadowSampler ? mShadowSampler : mGBufferSampler);
+                if (shadowTexture)
+                {
+                    renderEncoder->SetFragmentTextureAndSampler(
+                        "gShadowMap" + std::to_string(i), shadowTexture,
+                        mShadowSampler ? mShadowSampler : mGBufferSampler);
+                }
             }
             
             // Shader 始终声明三张 IBL 纹理。未启用或某张资源缺失时绑定黑色

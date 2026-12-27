@@ -158,6 +158,10 @@ Light * SceneManager::CreateLight(const std::string &name, Light::LightType type
             
         case Light::DirectionLight:
             light = new DirectionLight(name);
+            // 保留原有场景首盏太阳光的默认阴影，调用方仍可显式关闭。
+            light->setCastShadow(std::none_of(mLights.begin(), mLights.end(), [](const Light* other) {
+                return other && other->getLightType() == Light::DirectionLight;
+            }));
             break;
             
         default:

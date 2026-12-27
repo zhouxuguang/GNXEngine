@@ -599,17 +599,8 @@ FrameGraphResource DeferredSceneRenderer::RenderTransparentPass(FrameGraph& fram
         transparentParams.prefilteredMap = mIBLPrefilteredMap;
         transparentParams.brdfLUT = mIBLBRDFLUT;
     }
-    if (shadowOutput.valid && shadowOutput.shadowMap != -1)
-    {
-        transparentParams.enableShadow = true;
-        transparentParams.shadowMap = shadowOutput.shadowMap;
-        transparentParams.shadowLightView = shadowOutput.lightView;
-        transparentParams.shadowLightProj = shadowOutput.lightProj;
-        transparentParams.shadowMapSize = shadowOutput.shadowMapSize;
-        transparentParams.shadowParams = mathutil::make_simd_float4(
-            shadowOutput.depthBias, shadowOutput.normalBias,
-            shadowOutput.lightSize, shadowOutput.filterRadius);
-    }
+    transparentParams.enableShadow = shadowOutput.valid;
+    transparentParams.shadowSlots = shadowOutput.slots;
 
     result = mTransparentRenderer->AddToFrameGraph(
         "TransparentPass", frameGraph, commandBuffer, transparentParams);
@@ -965,24 +956,8 @@ FrameGraphResource DeferredSceneRenderer::RenderDeferredLightingPass(
     }
 
     // 传递阴影资源到延迟光照 Pass（PCSS）
-    if (shadowOutput.valid && shadowOutput.shadowMap != -1)
-    {
-        params.enableShadow = true;
-        params.shadowMap = shadowOutput.shadowMap;
-        params.shadowLightView = shadowOutput.lightView;
-        params.shadowLightProj = shadowOutput.lightProj;
-        params.shadowMapSize = shadowOutput.shadowMapSize;
-        params.shadowParams = mathutil::make_simd_float4(
-            shadowOutput.depthBias,
-            shadowOutput.normalBias,
-            shadowOutput.lightSize,
-            shadowOutput.filterRadius);
-    }
-    else
-    {
-        params.enableShadow = false;
-        params.shadowMap = -1;
-    }
+    params.enableShadow = shadowOutput.valid;
+    params.shadowSlots = shadowOutput.slots;
 
     // 传递Hi-Z资源（如果可用）
     // 注意：这里需要在DeferredLightingParams中添加hiZTexture字段
@@ -1121,27 +1096,25 @@ ShadowMapModuleOutput DeferredSceneRenderer::RenderShadowMapPass(
         return output;
     }
 
-    // 取主方向光（平行光是当前阴影系统支持的光源类型）
     SceneManager* sceneManager = SceneManager::GetInstance();
     if (!sceneManager)
     {
         return output;
     }
 
-    DirectionLight* dirLight = nullptr;
-    const std::vector<Light*>& allLights = sceneManager->GetAllLights();
-    for (Light* light : allLights)
+    ShadowMapRenderParams params;
+    bool hasSun = false;
+    for (Light* light : sceneManager->GetAllLights())
     {
-        if (light && light->getLightType() == Light::LightType::DirectionLight)
-        {
-            dirLight = static_cast<DirectionLight*>(light);
-            break;
-        }
+        if (!light || light->getShadowSlot() < 0)
+            continue;
+        const bool sun = light->getLightType() == Light::DirectionLight;
+        const uint32_t size = sun ? 2048u : 1024u;
+        params.casters.push_back({light, light->getShadowSlot(), size, size, light->getShadowSoftness()});
+        hasSun |= sun;
     }
-    if (!dirLight)
-    {
+    if (params.casters.empty())
         return output;
-    }
 
     // 固定世界空间阴影范围：用所有不透明网格的世界 AABB，保证整个场景
     // （投射体 + 接收面）都在阴影贴图覆盖内，且阴影矩阵不随主相机变化。
@@ -1162,72 +1135,43 @@ ShadowMapModuleOutput DeferredSceneRenderer::RenderShadowMapPass(
         boundsMax.z = std::max(boundsMax.z, p.z);
         hasWorldBounds = true;
     };
-    for (const auto& item : meshItems)
+    if (hasSun)
     {
-        if (!item.mesh)
-            continue;
-        const int subMeshCount = item.mesh->GetSubMeshCount();
-        for (int sub = 0; sub < subMeshCount; ++sub)
+        for (const auto& item : meshItems)
         {
-            mathutil::Vector3f localMin;
-            mathutil::Vector3f localMax;
-            if (!item.mesh->GetSubMeshBounds(sub, localMin, localMax))
+            if (!item.mesh)
                 continue;
-            for (int ix = 0; ix < 2; ++ix)
+            const int subMeshCount = item.mesh->GetSubMeshCount();
+            for (int sub = 0; sub < subMeshCount; ++sub)
             {
-                for (int iy = 0; iy < 2; ++iy)
+                mathutil::Vector3f localMin;
+                mathutil::Vector3f localMax;
+                if (!item.mesh->GetSubMeshBounds(sub, localMin, localMax))
+                    continue;
+                for (int ix = 0; ix < 2; ++ix)
                 {
-                    for (int iz = 0; iz < 2; ++iz)
+                    for (int iy = 0; iy < 2; ++iy)
                     {
-                        const mathutil::Vector3f corner(
-                            ix ? localMax.x : localMin.x,
-                            iy ? localMax.y : localMin.y,
-                            iz ? localMax.z : localMin.z);
-                        includePoint(item.worldMatrix * corner);
+                        for (int iz = 0; iz < 2; ++iz)
+                        {
+                            const mathutil::Vector3f corner(
+                                ix ? localMax.x : localMin.x,
+                                iy ? localMax.y : localMin.y,
+                                iz ? localMax.z : localMin.z);
+                            includePoint(item.worldMatrix * corner);
+                        }
                     }
                 }
             }
         }
     }
 
-    // 蒙皮网格骨骼矩阵 UBO
-    UniformBufferPtr skinnedMatrixUBO = nullptr;
-    if (!skinnedMeshItems.empty())
-    {
-        skinnedMatrixUBO = skinnedMeshItems[0].mesh->GetSkinnedMatrixBuffer();
-    }
-
-    // 组装阴影渲染参数
-    // 只把 castShadow=true 的网格作为投射体（caster）画进 ShadowMap。
-    // 地面/墙体等纯接收者（castShadow=false）不应进入 ShadowMap，
-    // 否则会作为大平面 caster 造成大面积自阴影痤疮/伪影。
-    ShadowMapRenderParams params;
-    params.width = 2048;
-    params.height = 2048;
-    params.light = dirLight;
-    params.skinnedMatrixUBO = skinnedMatrixUBO;
     params.useWorldBounds = hasWorldBounds;
     params.worldBoundsMin = boundsMin;
     params.worldBoundsMax = boundsMax;
-    for (const auto& item : meshItems)
-    {
-        if (item.castShadow)
-        {
-            params.staticMeshes.push_back(item);
-        }
-    }
-    for (const auto& item : skinnedMeshItems)
-    {
-        if (item.castShadow)
-        {
-            params.skinnedMeshes.push_back(item);
-        }
-    }
-
-    // 渲染阴影深度
-    output = mShadowMapModule->Render("ShadowMapPass", frameGraph, commandBuffer, std::move(params));
-
-    return output;
+    params.staticMeshes = meshItems;
+    params.skinnedMeshes = skinnedMeshItems;
+    return mShadowMapModule->Render("ShadowMapPass", frameGraph, commandBuffer, std::move(params));
 }
 
 bool DeferredSceneRenderer::UpdateLightGrid(SceneManager& scene, const CameraPtr& camera)

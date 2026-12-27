@@ -5,9 +5,9 @@
 struct LightEntry
 {
     float4 positionType; // xyz: surface-to-sun or position, w: directional / point / spot
-    float4 direction;    // spotlight emission direction
+    float4 direction;    // xyz: emission direction, w: shadow cone outer cosine (0 = unbounded)
     float4 color;        // rgb: color, w: spot power
-    float4 params;       // strength, falloff start, range, primary sun
+    float4 params;       // strength, falloff start, range, shadow slot + 1 (0 = none)
 };
 
 StructuredBuffer<LightEntry> gLights;
@@ -99,6 +99,10 @@ float LightAttenuation(LightEntry light, float3 worldPos, out float3 lightDir)
     {
         float spot = saturate(dot(-lightDir, normalize(light.direction.xyz)));
         attenuation *= pow(spot, max(light.color.w, 1.0));
+        // Fade to zero inside the circular cone, before reaching the square shadow map edge.
+        float outer = light.direction.w;
+        if (outer > 0.0)
+            attenuation *= smoothstep(outer, lerp(outer, 1.0, 0.16), spot);
     }
     return attenuation;
 }

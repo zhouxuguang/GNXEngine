@@ -15,6 +15,7 @@
 #include "Runtime/RenderCore/include/GraphicsPipeline.h"
 #include "Runtime/MathUtil/include/Matrix4x4.h"
 #include "Runtime/MathUtil/include/SimdMath.h"
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -58,14 +59,8 @@ struct DeferredLightingParams
     RCTexturePtr brdfLUT = nullptr;
 
     // ========== 阴影（PCSS） ==========
-    // ShadowMap 深度纹理（FrameGraph 资源，-1 表示无阴影）
-    FrameGraphResource shadowMap = -1;
-
-    // 阴影数据（光源视图/投影矩阵 + 参数），供 shader 端 PCSS 采样
-    mathutil::Matrix4x4f shadowLightView;                  // 光源视图矩阵
-    mathutil::Matrix4x4f shadowLightProj;                  // 光源投影矩阵（Reverse-Z 正交）
-    mathutil::simd_float4 shadowMapSize = mathutil::make_simd_float4(0, 0, 0, 0); // (w, h, 1/w, 1/h)
-    mathutil::simd_float4 shadowParams = mathutil::make_simd_float4(0.0005f, 0.02f, 0.02f, 3.0f); // (bias, normalBias, lightSize, filterRadius)
+    // 最多 kMaxShadowLights 个投影光源槽位，按光源的 shadowSlot 索引
+    std::array<ShadowSlotParams, kMaxShadowLights> shadowSlots;
     bool enableShadow = false;
 };
 
@@ -146,11 +141,6 @@ private:
      * @brief 创建未启用 IBL/Shadow 时使用的占位纹理
      */
     void CreateFallbackTextures();
-
-    /**
-     * @brief 更新阴影数据到UBO
-     */
-    void UpdateShadowData(const DeferredLightingParams& params);
 
 private:
     DeferredLightingConfig mConfig;

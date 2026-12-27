@@ -22,6 +22,7 @@
 #include "Runtime/RenderCore/include/TextureSampler.h"
 #include "Runtime/MathUtil/include/Matrix4x4.h"
 #include "Runtime/MathUtil/include/SimdMath.h"
+#include <array>
 #include <vector>
 
 NS_RENDERSYSTEM_BEGIN
@@ -42,11 +43,7 @@ struct TransparentRenderParams
     RCTexturePtr brdfLUT = nullptr;
 
     bool enableShadow = false;
-    FrameGraphResource shadowMap = -1;
-    mathutil::Matrix4x4f shadowLightView;
-    mathutil::Matrix4x4f shadowLightProj;
-    mathutil::simd_float4 shadowMapSize = mathutil::make_simd_float4(0, 0, 0, 0);
-    mathutil::simd_float4 shadowParams = mathutil::make_simd_float4(0.0005f, 0.02f, 0.02f, 3.0f);
+    std::array<ShadowSlotParams, kMaxShadowLights> shadowSlots;
 
     // 不透明深度（只读深度测试）与不透明场景颜色（合成背景）
     FrameGraphResource depthTexture = -1;
