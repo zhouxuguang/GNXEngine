@@ -1,6 +1,10 @@
 # Bistro Demo
 
-The desktop `bistro` target bakes the original Amazon Lumberyard Bistro FBX files into GNXEngine assets. By default the demo plays the exterior and then the interior at the original camera speed, holding on the final frame.
+The desktop `bistro` target bakes the original Amazon Lumberyard Bistro FBX files into GNXEngine assets. By default the demo plays a night camera tour of the exterior first, then runs the original exterior → interior camera flow at the original camera speed, holding on the final frame.
+
+### Exterior night view
+
+`BistroExteriorNight` reuses the baked exterior geometry with a night lighting setup modeled after the ORCA Bistro Night reference: the analytic sun and HDR environment map are removed, leaving emissive windows, lanterns, warm storefront/awning fill lights and colored string bulbs as the only illumination over a dark night sky. A 24-second Catmull-Rom camera tour opens on the reference view of the Bistro corner and Vespa, then dollies and arcs around the terrace before returning to the opening shot. Pass `BistroExteriorNight` to play only the night exterior, or `--static BistroExteriorNight ...` to inspect a custom view at night.
 
 Run these commands from the repository root on Windows.
 
@@ -26,7 +30,7 @@ Pass a baked scene name or a `.scene.json` path to play just that scene. Use `--
 
 ### Fixture lighting
 
-The demo locates bulbs and panels on the transformed meshes. The exterior has 64 colored string bulbs, 37 amber lanterns, globes and downlights, 27 white spotlights and the FBX sun. Both interiors have 17 local lights. The four dining pendants use the original FBX light positions when available, with wide downward cones to approximate their shades. The other lights follow the bar pendants, ceiling fans, wall lamps and menu bulb. Local ranges and brightness are tuned to the ORCA images. Only the sun casts shadow maps.
+The demo locates bulbs and panels on the transformed meshes. The exterior has 64 colored string bulbs, 37 amber lanterns, globes and downlights, 27 white spotlights and the FBX sun (plus awning and wall-lantern fill lights at night, when the sun is omitted). Both interiors have 17 local lights. The four dining pendants use the original FBX light positions when available, with wide downward cones to approximate their shades. The other lights follow the bar pendants, ceiling fans, wall lamps and menu bulb. Local ranges and brightness are tuned to the ORCA images. Only the sun casts shadow maps.
 
 Opaque surfaces and transparent glass share the [clustered light grid](../../doc/RenderingPipeline.md#67-分簇延迟光照clustered-deferred-lighting). Each fragment selects lights using its screen tile and its own view depth. Starting at the near plane, each doubling of view depth spans 16 slices. Set `GNX_CLUSTERED_LIGHTING=0` before launch to check the same scene with all lights evaluated per fragment. Rebuilding the `bistro` target updates both shaders without rebaking the scene.
 

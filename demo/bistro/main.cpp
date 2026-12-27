@@ -55,6 +55,22 @@ constexpr double kCameraPlaybackSpeed = 1.0;
 // Wine 的 HDR 自发光使用同一曝光，灯具补光则采用曝光后的强度。
 constexpr float kLightExposure = 2.6f / 110.1f;
 
+// 夜景按 ORCA 的 Bistro Night 方案打光：移除太阳与 HDR 环境贴图，
+// 仅保留发光材质与灯具实光。为接近参考图的暖色橱窗/路灯/彩灯氛围，
+// 相对日景提升实光与自发光的强度及照射范围。
+constexpr float kNightEmissiveGain = 3.2f;
+constexpr float kNightBulbGain = 3.2f;
+constexpr float kNightRangeGain = 1.4f;
+constexpr float kNightFovY = 55.0f;
+constexpr double kNightCameraDuration = 24.0;
+
+struct SceneEntry
+{
+    fs::path path;
+    bool night = false;
+    bool nightCameraTour = false;
+};
+
 const char* GetBackendName(RenderDeviceType type)
 {
     switch (type)
@@ -99,11 +115,13 @@ std::vector<std::vector<Vector3f>> FixtureParts(const Mesh& mesh, const Matrix4x
     return parts;
 }
 
-void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float scale)
+void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float scale, bool night = false)
 {
     const auto name = entry.material->GetName();
     const auto& mesh = *entry.mesh;
     auto& scene = *SceneManager::GetInstance();
+    const float gain = night ? kNightBulbGain : 1.0f;
+    const float rangeGain = night ? kNightRangeGain : 1.0f;
     std::string sourceName;
     const auto add = [&](const Vector3f& position, const Vector3f& color, float strength, float range,
                          float spotPower = 0.0f, Vector3f direction = {0, -1, 0}) {
@@ -111,9 +129,10 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
         auto* light = scene.CreateLight(id, spotPower > 0 ? Light::SpotLight : Light::PointLight);
         light->setPosition(position);
         light->setColor(color);
-        light->setStrength(Vector3f(strength, strength, strength));
+        const float power = strength * (sourceName.empty() ? gain : 1.0f);
+        light->setStrength(Vector3f(power, power, power));
         light->setFalloffStart(0);
-        light->setFalloffEnd(range * scale);
+        light->setFalloffEnd(range * rangeGain * scale);
         if (spotPower > 0)
         {
             auto* spot = static_cast<SpotLight*>(light);
@@ -134,7 +153,8 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
     if (const auto color = stringColors.find(name); color != stringColors.end())
     {
         for (const auto& part : FixtureParts(mesh, world))
-            add(AxisAlignedBoxf::FromPositions(part).center, color->second, 0.55f, 2.5f);
+            add(AxisAlignedBoxf::FromPositions(part).center, color->second,
+                night ? 0.42f : 0.55f, night ? 2.2f : 2.5f);
         return;
     }
     if (name == "Spotlight_Glass_Emissive")
@@ -145,7 +165,41 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
                 continue;
             const auto normal = Vector3f::CrossProduct(panel[1] - panel[0], panel[2] - panel[0]);
             if (normal.LengthSq() > 1e-10f)
-                add(AxisAlignedBoxf::FromPositions(panel).center, {1, 1, 1}, 1.5f, 3.2f, 5.0f, normal);
+                add(AxisAlignedBoxf::FromPositions(panel).center,
+                    night ? Vector3f(1, 0.68f, 0.40f) : Vector3f(1, 1, 1),
+                    night ? 2.4f : 1.5f, night ? 5.2f : 3.2f, night ? 2.5f : 5.0f, normal);
+        }
+        return;
+    }
+    if (name == "LanternEmissive")
+    {
+        if (night)
+        {
+            std::vector<Vector3f> lanternVertices;
+            lanternVertices.reserve(mesh.GetVertexCount());
+            for (auto it = mesh.GetPositionBegin(); it != mesh.GetPositionEnd(); ++it)
+                lanternVertices.push_back(world * *it);
+            const auto center = AxisAlignedBoxf::FromPositions(lanternVertices).center;
+            add(center, {1, 0.38f, 0.14f}, 2.2f, 6.0f);
+        }
+        return;
+    }
+    if (name == "Awnings_Fabric")
+    {
+        if (night)
+        {
+            std::vector<Vector3f> awningVertices;
+            awningVertices.reserve(mesh.GetVertexCount());
+            for (auto it = mesh.GetPositionBegin(); it != mesh.GetPositionEnd(); ++it)
+                awningVertices.push_back(world * *it);
+            const auto center = AxisAlignedBoxf::FromPositions(awningVertices).center;
+            Vector3f outward(center.x, 0, center.z);
+            if (outward.LengthSq() > 1e-4f)
+                outward.Normalize();
+            else
+                outward = Vector3f(0, 0, 1);
+            add(center + Vector3f(outward.x * 1.4f, -0.3f, outward.z * 1.4f),
+                {1, 0.35f, 0.10f}, 2.0f, 5.5f);
         }
         return;
     }
@@ -166,13 +220,14 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
     if (name == "Emissive_StreetLight")
     {
         // The amber map is shared by street lanterns, globes under the awnings and downlights.
-        const Vector3f amber(1, 0.283f, 0.063f);
+        // Night uses a warmer, less saturated golden tint to match the Bistro Night reference.
+        const Vector3f amber = night ? Vector3f(1, 0.38f, 0.14f) : Vector3f(1, 0.283f, 0.063f);
         if (height > 0.5f)
-            add(center, amber, 1.4f, 9.5f, 2.0f);
+            add(center, amber, night ? 2.2f : 1.4f, night ? 11.0f : 9.5f, 2.0f);
         else if (height > 0.1f)
-            add(center, amber, 1.6f, 4.2f);
+            add(center, amber, night ? 2.0f : 1.6f, night ? 5.5f : 4.2f);
         else
-            add(center, amber, 1.6f, 5.0f, 3.0f);
+            add(center, amber, night ? 2.2f : 1.6f, night ? 6.0f : 5.0f, 3.0f);
     }
     else if (name == "Paris_Ceiling_Lamp")
     {
@@ -217,8 +272,17 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
 }
 
 void AddNodes(SceneNode& parent, const json& data, const std::vector<SceneMesh>& meshes,
-              size_t& nodeCount, size_t& triangleCount, float lightScale = 1.0f)
+              size_t& nodeCount, size_t& triangleCount, bool night, float lightScale = 1.0f)
 {
+    // 夜景中央双开门玻璃保持暗色，复用场景中已有的暗绿色门材质，与两侧明亮橱窗区分。
+    MaterialPtr doorGlass;
+    if (night)
+        for (const auto& candidate : meshes)
+            if (candidate.material->GetName() == "MASTER_Doors")
+            {
+                doorGlass = candidate.material;
+                break;
+            }
     auto* node = parent.CreateChildSceneNode(data.at("name").get<std::string>());
     auto matrix = data.at("localMatrix").get<std::array<float, 16>>();
     node->SetLocalTransformMatrix(Matrix4x4f(matrix.data()));
@@ -235,15 +299,27 @@ void AddNodes(SceneNode& parent, const json& data, const std::vector<SceneMesh>&
             : node->CreateChildSceneNode("Mesh " + std::to_string(index));
         auto* renderer = attachment->AddComponent<MeshRenderer>();
         renderer->SetSharedMesh(entry.mesh);
-        renderer->AddMaterial(entry.material);
-        AddFixtureLights(entry, node->GetWorldTransform(), lightScale);
+        MaterialPtr material = entry.material;
+        if (doorGlass && entry.material->GetName() == "MASTER_Glass_Exterior")
+        {
+            std::vector<Vector3f> points;
+            points.reserve(entry.mesh->GetVertexCount());
+            for (auto it = entry.mesh->GetPositionBegin(); it != entry.mesh->GetPositionEnd(); ++it)
+                points.push_back(node->GetWorldTransform() * *it);
+            const auto center = AxisAlignedBoxf::FromPositions(points).center;
+            if (std::abs(center.x + 1.26f) < 0.8f && std::abs(center.y - 3.13f) < 0.8f &&
+                std::abs(center.z + 1.53f) < 0.8f)
+                material = doorGlass;
+        }
+        renderer->AddMaterial(material);
+        AddFixtureLights(entry, node->GetWorldTransform(), lightScale, night);
         // 街道/路面是纯接收面，不参与投射阴影，避免大面积地面自阴影和阴影贴图浪费。
         const bool groundReceiver = data.at("name").get<std::string>().find("Paris_Street_") != std::string::npos;
         renderer->SetCastShadow(!groundReceiver);
         triangleCount += entry.mesh->GetIndices().size() / 3;
     }
     for (const auto& child : data.at("children"))
-        AddNodes(*node, child, meshes, nodeCount, triangleCount, lightScale);
+        AddNodes(*node, child, meshes, nodeCount, triangleCount, night, lightScale);
 }
 
 MeshPtr LoadMesh(const fs::path& path)
@@ -273,10 +349,22 @@ RCTexture2DPtr CreateSolidTexture(uint32_t rgba)
     return texture;
 }
 
+RCTextureCubePtr CreateSolidCube(uint8_t r, uint8_t g, uint8_t b)
+{
+    auto cube = GetRenderDevice()->CreateTextureCube(kTexFormatRGBA8, TextureUsage::TextureUsageShaderRead, 1, 1, 1);
+    if (!cube)
+        return nullptr;
+    const uint8_t pixel[] = {r, g, b, 255};
+    const Rect2D region(0, 0, 1, 1);
+    for (uint32_t face = 0; face < 6; ++face)
+        cube->ReplaceRegion(region, 0, face, pixel, sizeof(pixel), sizeof(pixel));
+    return cube;
+}
+
 class BistroDemo : public GNXEngine::AppFrameWork
 {
 public:
-    BistroDemo(std::vector<fs::path> scenes, fs::path assets, std::optional<View> view, bool playCamera)
+    BistroDemo(std::vector<SceneEntry> scenes, fs::path assets, std::optional<View> view, bool playCamera)
         : AppFrameWork(GNXEngine::WindowProps("GNXEngine_Bistro", 1280, 720)),
           mScenes(std::move(scenes)), mAssets(std::move(assets)), mView(view), mPlayCamera(playCamera)
     {
@@ -290,18 +378,17 @@ public:
         {
             return ImageTextureUtil::LoadTextureAssetCube((mAssets / name).string());
         };
-        auto sky = loadEnv("sky.texture");
-        auto irradiance = loadEnv("env_irradiance.texture");
-        auto prefilter = loadEnv("env_prefilter.texture");
-        auto brdf = LoadTexture("env_brdfLUT.texture");
-        if (!sky || !irradiance || !prefilter || !brdf)
+        mDaySky = loadEnv("sky.texture");
+        mDayIrradiance = loadEnv("env_irradiance.texture");
+        mDayPrefilter = loadEnv("env_prefilter.texture");
+        mNightSky = CreateSolidCube(8, 6, 9);
+        mBRDF = LoadTexture("env_brdfLUT.texture");
+        if (!mDaySky || !mDayIrradiance || !mDayPrefilter || !mNightSky || !mBRDF)
         {
             LOG_ERROR("Bistro environment assets are missing. Run bistro --bake <Bistro directory>.");
             GNXEngine::GetRenderWindow()->RequestClose();
             return;
         }
-        scene->GetSkyBox()->AttachSkyBoxObject(SkyBox::createFromTexture(GetRenderDevice(), sky));
-        scene->SetIBLTextures(irradiance, prefilter, brdf);
         scene->SetSSREnabled(true);
         scene->SetFXAAEnabled(true);
 
@@ -316,22 +403,46 @@ public:
     }
 
     // 加载并切换到指定场景：清空当前场景，重新解析相机动画 / 灯光 / 网格 / 节点。
-    bool LoadScene(const fs::path& model)
+    bool LoadScene(const SceneEntry& entry)
     {
+        const fs::path& model = entry.path;
+        const bool night = entry.night;
         auto* scene = SceneManager::GetInstance();
         scene->ClearScene();
+
+        // 夜景无太阳与 HDR 环境光，使用暗紫灰的夜空与极弱环境漫反射。
+        if (night)
+        {
+            scene->GetSkyBox()->AttachSkyBoxObject(SkyBox::createFromTexture(GetRenderDevice(), mNightSky));
+            scene->SetIBLTextures(mNightSky, mNightSky, mBRDF);
+        }
+        else
+        {
+            scene->GetSkyBox()->AttachSkyBoxObject(SkyBox::createFromTexture(GetRenderDevice(), mDaySky));
+            scene->SetIBLTextures(mDayIrradiance, mDayPrefilter, mBRDF);
+        }
+        scene->SetSSREnabled(true);
 
         const json source = LoadBistroScene(model);
 
         mCameraFrames.clear();
         mCameraDuration = 0.0;
         mCameraTime = 0.0;
+        mFovY = 55.0f;
         mLastFrame = 0; // 场景加载耗时不计入下一段相机动画，保留开场的餐桌镜头。
 
         View view{Vector3f(0, 2, 8), Vector3f(0, 1.5f, 0)};
         Vector3f up(0, 1, 0);
         const auto& cameras = source.at("cameras");
-        if (mPlayCamera && !mView && !cameras.empty())
+        if (mPlayCamera && !mView && entry.nightCameraTour)
+        {
+            BuildNightCameraTour(mCameraFrames);
+            mCameraDuration = kNightCameraDuration;
+            mFovY = kNightFovY;
+            scene->DestroyCameraController();
+            LOG_INFO("Bistro night camera tour: %.1f seconds", mCameraDuration);
+        }
+        else if (mPlayCamera && !mView && !cameras.empty())
         {
             const auto& cameraAsset = cameras.front();
             if (cameraAsset.contains("motion"))
@@ -396,22 +507,22 @@ public:
         if (viewSize.x > 0 && viewSize.y > 0)
             camera->SetLens(mFovY, viewSize.x, viewSize.y, 0.1f, 500.0f);
 
-        CreateLights(*scene, source.at("lights"));
+        CreateLights(*scene, source.at("lights"), night);
 
-        const auto materials = LoadMaterials(source.at("materials"));
+        const auto materials = LoadMaterials(source.at("materials"), night);
         std::vector<SceneMesh> meshes;
-        for (const auto& entry : source.at("meshes"))
+        for (const auto& entryMesh : source.at("meshes"))
         {
-            meshes.push_back({LoadMesh(model.parent_path() / entry.at("asset").get<std::string>()),
-                              materials.at(entry.at("material").get<size_t>())});
+            meshes.push_back({LoadMesh(model.parent_path() / entryMesh.at("asset").get<std::string>()),
+                              materials.at(entryMesh.at("material").get<size_t>())});
         }
         size_t nodeCount = 0;
         size_t triangleCount = 0;
-        AddNodes(*scene->GetRootNode(), source.at("root"), meshes, nodeCount, triangleCount);
+        AddNodes(*scene->GetRootNode(), source.at("root"), meshes, nodeCount, triangleCount, night);
         LOG_INFO("Bistro lights: %zu total including fixtures", scene->GetAllLights().size());
         LOG_INFO("Bistro loaded %zu FBX nodes, %zu engine mesh assets and %zu placed triangles",
                  nodeCount, meshes.size(), triangleCount);
-        LOG_INFO("Bistro scene ready: %s", model.string().c_str());
+        LOG_INFO("Bistro scene ready: %s (%s)", model.string().c_str(), night ? "night" : "day");
         return true;
     }
 
@@ -443,7 +554,7 @@ public:
                 {
                     ++mSceneIndex;
                     LOG_INFO("Bistro switching to scene %zu/%zu: %s", mSceneIndex + 1,
-                             mScenes.size(), mScenes[mSceneIndex].string().c_str());
+                             mScenes.size(), mScenes[mSceneIndex].path.string().c_str());
                     LoadScene(mScenes[mSceneIndex]);
                 }
             }
@@ -512,7 +623,51 @@ private:
         camera.LookAt(eye, eye + direction, up);
     }
 
-    void CreateLights(SceneManager& scene, const json& lights)
+    // 围绕 Bistro 街角与 Vespa 的夜景相机动画：以参考图构图开场，
+    // 缓慢推近并横移展示暖色橱窗、彩灯与拱门，最后回到开场视角。
+    void BuildNightCameraTour(std::vector<CameraFrame>& frames) const
+    {
+        struct Pose
+        {
+            Vector3f eye;
+            Vector3f target;
+        };
+        const std::array<Pose, 6> keys = {{
+            {{-15.0f, 3.0f, 2.8f}, {-4.0f, 2.2f, -0.8f}},
+            {{-15.0f, 3.0f, 2.8f}, {-4.0f, 2.2f, -0.8f}},
+            {{-12.8f, 2.8f, 3.6f}, {-3.8f, 2.1f, -0.6f}},
+            {{-13.5f, 3.1f, 7.8f}, {-3.0f, 2.2f, 1.0f}},
+            {{-14.8f, 3.0f, 9.2f}, {-4.5f, 2.2f, 0.0f}},
+            {{-15.0f, 3.0f, 2.8f}, {-4.0f, 2.2f, -0.8f}},
+        }};
+        const auto spline = [](const Vector3f& p0, const Vector3f& p1, const Vector3f& p2,
+                               const Vector3f& p3, float t)
+        {
+            const float t2 = t * t;
+            const float t3 = t2 * t;
+            return 0.5f * (2.0f * p1 + (-p0 + p2) * t +
+                           (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 +
+                           (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+        };
+        constexpr size_t kSampleCount = 241;
+        frames.reserve(kSampleCount);
+        for (size_t i = 0; i < kSampleCount; ++i)
+        {
+            const float u = static_cast<float>(i) / (kSampleCount - 1);
+            const float scaled = u * (keys.size() - 1);
+            const size_t segment = std::min(static_cast<size_t>(scaled), keys.size() - 2);
+            const float t = scaled - segment;
+            const Pose& p0 = keys[segment > 0 ? segment - 1 : 0];
+            const Pose& p1 = keys[segment];
+            const Pose& p2 = keys[segment + 1];
+            const Pose& p3 = keys[segment + 2 < keys.size() ? segment + 2 : keys.size() - 1];
+            const Vector3f eye = spline(p0.eye, p1.eye, p2.eye, p3.eye, t);
+            const Vector3f target = spline(p0.target, p1.target, p2.target, p3.target, t);
+            frames.push_back({eye, (target - eye).Normalize(), Vector3f(0, 1, 0)});
+        }
+    }
+
+    void CreateLights(SceneManager& scene, const json& lights, bool night)
     {
         // 从 FBX 二次衰减系数推导线性衰减终点：距离 falloffEnd 处物理衰减
         // 1/(q*d^2) 降到约 1%（q 为二次衰减系数，Bistro 点光 q=2 → falloffEnd≈7）。
@@ -541,6 +696,8 @@ private:
         {
             const auto& light = lights.at(i);
             const std::string type = light.at("type").get<std::string>();
+            if (night && type == "directional")
+                continue; // 夜景按 ORCA Night 方案移除太阳直射光
             const Vector3f radiance = ReadVector(light.at("color"));
             const float maxComponent = std::max({radiance.x, radiance.y, radiance.z, 1e-6f});
             const Vector3f color = radiance / maxComponent;
@@ -590,7 +747,7 @@ private:
         return it->second;
     }
 
-    std::vector<MaterialPtr> LoadMaterials(const json& source)
+    std::vector<MaterialPtr> LoadMaterials(const json& source, bool night)
     {
         const auto white = ImageTextureUtil::CreateAOTexture();
         // 无贴图材质作为不透明或半透明介质的 fallback：alpha 必须为 1，
@@ -605,8 +762,7 @@ private:
         // SamplerDesc 默认 maxLod=0 会把采样钳制在 mip 0，这里放开到完整 mip 链。
         sampler.maxLod = 16;
         std::vector<MaterialPtr> materials;
-        for (const auto& imported : source)
-        {
+        const auto buildMaterial = [&](const json& imported) {
             auto material = std::make_shared<Material>();
             material->SetName(imported.at("name").get<std::string>());
             const bool transparent = imported.value("alphaMode", std::string()) == "BLEND";
@@ -632,6 +788,9 @@ private:
                 }
             }
             const auto textures = imported.at("textures").get<std::array<std::string, 4>>();
+            const auto& materialName = imported.at("name").get_ref<const std::string&>();
+            // 夜景中橱窗玻璃透出室内暖光，与参考图中明亮的金色窗格一致。
+            const bool windowGlow = night && materialName == "MASTER_Glass_Exterior";
             if (imported.contains("emissiveColor"))
             {
                 // Wine's script scales scene-linear emission before the same exposure as lights.
@@ -639,12 +798,17 @@ private:
                 const float gain = imported.contains("emissiveFactor")
                     ? imported.at("emissiveFactor").get<float>() * kLightExposure
                     : (textures[3].empty() ? 1.0f : 2.0f);
-                material->SetEmissiveFactor(ReadVector(imported.at("emissiveColor")) * gain);
+                material->SetEmissiveFactor(ReadVector(imported.at("emissiveColor")) *
+                                            gain * (night ? kNightEmissiveGain : 1.0f));
+            }
+            else if (windowGlow)
+            {
+                material->SetEmissiveFactor(Vector3f(0.62f, 0.25f, 0.07f));
             }
             for (size_t slot = 0; slot < slots.size(); ++slot)
             {
                 auto texture = textures[slot].empty() ? nullptr : LoadTexture(textures[slot]);
-                if (slot == 3 && textures[slot].empty() && imported.contains("emissiveColor"))
+                if (slot == 3 && textures[slot].empty() && (imported.contains("emissiveColor") || windowGlow))
                     texture = opaqueWhite;
                 if (!transparent && slot == 0 && texture && texture->GetTextureFormat() == kTexFormatDXT5_SRGB)
                     material->SetValue("alphaMask", 1.0f);
@@ -653,14 +817,21 @@ private:
             // Bistro's packed specular maps store zero in R (no occlusion).
             // The deferred AO slot expects one where environment light is unobstructed.
             material->SetTexture("ambientTexture", white, sampler);
-            materials.push_back(std::move(material));
-        }
+            return material;
+        };
+        for (const auto& imported : source)
+            materials.push_back(buildMaterial(imported));
         LOG_INFO("Bistro materials: %zu, texture assets requested: %zu", materials.size(), mTextures.size());
         return materials;
     }
 
-    std::vector<fs::path> mScenes;   // 场景队列（按顺序依次浏览）
+    std::vector<SceneEntry> mScenes; // 场景队列（按顺序依次浏览）
     size_t mSceneIndex = 0;          // 当前场景索引
+    RCTextureCubePtr mDaySky;
+    RCTextureCubePtr mDayIrradiance;
+    RCTextureCubePtr mDayPrefilter;
+    RCTextureCubePtr mNightSky;
+    RCTexture2DPtr mBRDF;
     fs::path mAssets;
     std::optional<View> mView;
     bool mPlayCamera;
@@ -704,34 +875,37 @@ int main(int argc, char** argv)
             view = View{Vector3f(std::stof(args[0]), std::stof(args[1]), std::stof(args[2])),
                         Vector3f(std::stof(args[3]), std::stof(args[4]), std::stof(args[5]))};
         }
-        // 将场景名/路径解析为烘焙后的 .scene.json 路径
-        const auto resolveScene = [&](const fs::path& name) -> fs::path
+        // 将场景名/路径解析为烘焙后的 .scene.json 路径；BistroExteriorNight
+        // 复用同一份室外几何，仅切换夜景打光和夜景相机动画。
+        const auto makeEntry = [&](const fs::path& name) -> SceneEntry
         {
-            fs::path scene = name;
+            const bool night = name.stem() == "BistroExteriorNight";
+            fs::path scene = night ? fs::path("BistroExterior") : name;
             if (fs::is_directory(scene))
                 scene = "BistroExterior";
             if (scene.extension() != ".json")
                 scene = assets / "Scenes" / (scene.stem().string() + ".scene.json");
-            return scene;
+            return {scene, night, night && playCamera && !view};
         };
 
-        std::vector<fs::path> scenes;
+        std::vector<SceneEntry> scenes;
         if (arguments > 0)
         {
             // 命令行指定场景：只浏览该场景
-            scenes.push_back(resolveScene(fs::path(argv[sceneArg])));
+            scenes.push_back(makeEntry(fs::path(argv[sceneArg])));
         }
         else
         {
-            // 默认：室外浏览完自动切换到室内继续浏览
-            scenes.push_back(resolveScene("BistroExterior"));
-            scenes.push_back(resolveScene("BistroInterior"));
+            // 默认：先按夜景相机动画浏览室外夜景，再运行原有的室外→室内相机流程。
+            scenes.push_back(makeEntry("BistroExteriorNight"));
+            scenes.push_back(makeEntry("BistroExterior"));
+            scenes.push_back(makeEntry("BistroInterior"));
         }
         for (const auto& scene : scenes)
         {
-            if (!fs::is_regular_file(scene))
+            if (!fs::is_regular_file(scene.path))
             {
-                std::cerr << "Baked Bistro scene not found: " << scene
+                std::cerr << "Baked Bistro scene not found: " << scene.path
                           << ". Run bistro --bake <Bistro directory>.\n";
                 return 1;
             }
