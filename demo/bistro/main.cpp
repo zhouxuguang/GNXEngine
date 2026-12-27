@@ -302,6 +302,7 @@ public:
         }
         scene->GetSkyBox()->AttachSkyBoxObject(SkyBox::createFromTexture(GetRenderDevice(), sky));
         scene->SetIBLTextures(irradiance, prefilter, brdf);
+        scene->SetSSREnabled(true);
         scene->SetFXAAEnabled(true);
 
         if (!LoadScene(mScenes[0]))
