@@ -9,6 +9,7 @@
 - **自主数学库**：向量、矩阵、四元数等 3D 数学运算
 - **资源导入**：使用 Assimp 导入静态网格、蒙皮网格及动画资源；支持 PNG/JPEG/TGA/KTX1 纹理格式
 - **PBR/IBL 渲染**：基于物理的渲染与基于图像的光照
+- **[分簇延迟光照](doc/RenderingPipeline.md#67-分簇延迟光照clustered-deferred-lighting)** 结合屏幕分块与对数深度分层筛选点光源和聚光灯，半透明物体共用光源表。
 - **动画系统**：动画姿态插值、CPU/GPU 蒙皮，优化了局部到全局变换的转换
 - **HLSL Shader 管线**：DXC → SPIR-V → Spirv-Cross → 各后端 Shader 语言
 - **Mesh Shader**：支持 Task + Mesh Shader 管线（Metal / Vulkan）
@@ -236,6 +237,7 @@ cd build && ctest
 编译后在 `build/Debug/` 目录下可直接运行各 Demo：
 
 - `pbr` — PBR 渲染示例
+- [`bistro`](demo/bistro/README.md) — 室内外多光源、分簇延迟光照和半透明材质
 - `terrain` — 地形渲染
 - `meshshader` — Mesh Shader 示例
 - `ssao` — 屏幕空间环境光遮蔽

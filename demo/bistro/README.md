@@ -28,6 +28,8 @@ Pass a baked scene name or a `.scene.json` path to play just that scene. Use `--
 
 The demo locates bulbs and panels on the transformed meshes. The exterior has 64 colored string bulbs, 37 amber lanterns, globes and downlights, 27 white spotlights and the FBX sun. Both interiors have 17 local lights. The four dining pendants use the original FBX light positions when available, with wide downward cones to approximate their shades. The other lights follow the bar pendants, ceiling fans, wall lamps and menu bulb. Local ranges and brightness are tuned to the ORCA images. Only the sun casts shadow maps.
 
+Opaque surfaces and transparent glass share the [clustered light grid](../../doc/RenderingPipeline.md#67-分簇延迟光照clustered-deferred-lighting). Each fragment selects lights using its screen tile and its own view depth. Starting at the near plane, each doubling of view depth spans 16 slices. Set `GNX_CLUSTERED_LIGHTING=0` before launch to check the same scene with all lights evaluated per fragment. Rebuilding the `bistro` target updates both shaders without rebaking the scene.
+
 Wine bakes preserve the FBX emission color, including the untextured `Lightbulb`. The demo applies the `BistroInterior_Wine.pyscene` multiplier of 1000 once, before scene exposure. Older Wine manifests use the original material colors as defaults.
 
 ### Interior drinks

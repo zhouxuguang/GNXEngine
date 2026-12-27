@@ -93,8 +93,9 @@ sequenceDiagram
     Demo->>SM: Update(deltaTime)
     SM->>SM: 相机与光源更新 · 节点动画 · VT Manager Tick
     Demo->>SM: Render(nullptr)
-    SM->>DSR: Render(sceneManager, 0.0)
+    SM->>DSR: Render(sceneManager, mLastDeltaTime)
     DSR->>CB: graphicsQueue->CreateCommandBuffer()
+    DSR->>DSR: UpdateLightGrid 生成光源表、XY 位掩码和对数深度分层
     DSR->>DSR: 收集场景物体 · 构造视锥 · 准备 UBO
     opt 场景含可用 AtmosphereComponent
         DSR->>CB: 首帧 Precompute LUT · 每帧 UpdateDynamicLuts
@@ -189,7 +190,7 @@ flowchart TB
 | 6 | `BasePass`（`GBufferRenderer`） | Graphics（MRT） | 网格 + 材质 + PreDepth 深度 | `SceneColor(RT0)`、`GBufferA/B/C/D` | RT0 RGBA16Float · A R10G10B10A2 · B RGBA8 · C SRGB8_ALPHA8 · D RGBA16Float | 始终执行（核心） |
 | 7 | `SSAOPass_SSAO` | Graphics 全屏 | `GBufferA`、深度 | `SSAO_Result` | 默认 `(w+1)/2 × (h+1)/2` `R32Float`；`GNX_SSAO_REFERENCE=1` 时全分辨率（64 采样） | `mEnableOptionalPasses` && 深度有效 && GBufferA 有效 |
 | 8 | `SSAOPass_Blur` | Graphics 全屏 | `SSAO_Result`、深度（双边模糊） | `SSAO_BlurResult` | 同 SSAO 尺寸 `R32Float` | `SSAOConfig.enableBlur`（默认开） |
-| 9 | `DeferredLightingPass` | Graphics 全屏 | G-Buffer A/B/C/D、RT0(emissive)、深度、SSAO、ShadowMap、IBL×3、UBO | 新的 `SceneColor`（HDR） | 全分辨率 `RGBA16Float` | 始终执行（核心） |
+| 9 | `DeferredLightingPass` | Graphics 全屏 | G-Buffer A/B/C/D、RT0(emissive)、深度、光源及分簇 SSBO、SSAO、ShadowMap、IBL×3、UBO | 新的 `SceneColor`（HDR） | 全分辨率 `RGBA16Float` | 始终执行（核心） |
 | 10 | `Skybox_Pass` | Graphics | 光照结果、深度 | 原地写入当前颜色（版本重命名） | 全分辨率 HDR | 场景存在 `SkyBoxNode`（`SceneManager` 默认持有） |
 | 11 | `Atmosphere_Pass` / `PlanetAtmosphere_Pass` | Graphics | 当前颜色、深度 | 原地覆盖颜色 / 新输出 | 同当前颜色 | 场景存在已初始化且 `IsReadyForRendering()` 的 `AtmosphereComponent` |
 | 12 | `SSRPass_Trace` | Graphics 全屏 | SceneColor、GBufferA/B、深度、Hi-Z tiles（可选） | `SSR_Reflection` | 全分辨率 `RGBA16Float` | `mEnableOptionalPasses` && `SetSSREnabled(true)` && 深度/GBufferA 有效 |
@@ -349,7 +350,27 @@ flowchart TB
 - 可选 `SSAOBlur` 双边模糊：读 SSAO 与深度，同时输出 `R32Float`。
 - 输出作为 `gSSAO` 传入延迟光照（缺失时绑定 1×1 白色占位纹理）。
 
-### 6.7 延迟光照（Deferred Lighting）
+### 6.7 分簇延迟光照（Clustered Deferred Lighting）
+
+每帧由 CPU 构建两张表。第一张记录每个屏幕块覆盖哪些光源，第二张记录每个深度层覆盖哪些光源。片元取两张表的交集，再计算实际距离、聚光衰减和 BRDF。相同屏幕位置上的前景与背景可以选中不同的灯。
+
+1. `ClusteredLightGrid::Build` 把所有方向光放在 `gLights` 开头，保留场景顺序。点光和聚光以 `falloffEnd` 为影响球半径，按球心的正视深度 `d = -viewPos.z` 从近到远排列。
+2. XY 默认每块 16×16 像素。用球的切线求投影边界，切点被近平面裁掉时改用球与近平面的交点。投影包含当前帧的 TAA 抖动，最右和最下方不足一块的区域也参与计算。
+3. Z 从相机近平面 `n` 开始，视距每翻倍分 16 层。层号为 `floor(16 × log₂(d / n))`，第 `i` 层的起点为 `n × 2^(i/16)`。例如 `n = 0.1 m` 时，首层约厚 4.43 mm，距相机 102.4 m 处的一层约厚 4.53 m。将影响球从 `max(n, d - r)` 到 `d + r` 覆盖的所有层置位。考虑到无限远 Reverse-Z，表只分配到最远可见光源的影响边界，之后用一个空层接收更远的片元。
+4. `gLightGrid` 依次存放表头、Z 层和 XY 块。每个掩码需要 `W = ceil(局部灯数 / 32)` 个 32 位字。每层额外保存起止字索引，片元只扫描这一段，对两张表逐字按位与，再用 `firstbitlow` 遍历置位的灯。各灯半径不同时，深度掩码还能排除索引区间内未覆盖该层的灯。
+
+延迟光照从当前像素读取深度，通过 `LinearEyeDepth` 还原线性视深。半透明物体使用自身片元的视深。两条路径共用 `SceneLights.hlsl` 和同一帧的两个 SSBO。屏幕有 `T` 个块、深度有 `B` 层时，网格占用 `4 × (8 + (T + B) × W + 2 × B)` 字节。没有可见局部光源时只上传 8 个字的表头。
+
+启动 [Bistro](../demo/bistro/README.md) 时设置 `GNX_CLUSTERED_LIGHTING=0` 可关闭剔除，逐像素遍历全部灯。对照画面时应保持相机、TAA 抖动和 SSAO 随机采样一致。在启用 `-DENABLE_TESTING=ON` 的构建目录中，可以单独验证光源排序、掩码跨字、分层边界、近平面裁剪及大规模灯光索引。
+
+```sh
+cmake --build build --config Release --target test_clustered_lighting
+ctest --test-dir build -C Release -R '^test_clustered_lighting$' --output-on-failure
+```
+
+实现参考第 7 章的 [CPU 分组](https://github.com/PacktPublishing/Mastering-Graphics-Programming-With-Vulkan-2nd-Edition/blob/main/source/raptor/graphics/frame_renderer.cpp#L2316-L2664)、[片元光源遍历](https://github.com/PacktPublishing/Mastering-Graphics-Programming-With-Vulkan-2nd-Edition/blob/main/source/shaders/glsl/lighting.h#L506-L603) 和 Michal Drobot 的 [SIGGRAPH 2017 演讲第 29–33 页](https://advances.realtimerendering.com/s2017/2017_Sig_Improved_Culling_final.pptx)。这里将等距 Z 分组改为对数分层，直接按排序后的顺序上传光源，并按可见灯数动态确定掩码宽度。
+
+#### 光照合成
 
 - 全屏三角形绘制；输出新的 HDR `SceneColor`（`RGBA16Float`，清除后覆盖写）。
 - 深度以**只读深度附件**方式传入（同时绑定为 `gDepth` 纹理用于世界坐标重建）。
@@ -359,7 +380,6 @@ flowchart TB
   - IBL：`irradianceMap`（漫反射）、`prefilteredMap`（按 perceptual roughness 映射 mip lod）、`brdfLUT`（N·V 与 roughness 查表），统一强度 0.8，并乘 AO。
   - 环境遮蔽：SSAO 影响 IBL 漫反射项；RT3.a 的 AO 乘入 IBL。
 - `unlit` 直通：检测到 `GBufferB.a > 0.99` 时直接返回 `float4(emissive, 0.0)`，alpha=0 作为 `TonemapSceneColor` 的标记（只做 gamma，不走 ACES）。
-- 光源限制：当前 `DeferredLightingPass::UpdateLightData` 只向 `cbLighting` 写入**一个光源**（优先级：第一个方向光 > 第一个点光 > 第一个聚光）；`enableTiledLighting` 仅保留配置字段，尚未实现多光源循环/Tile 光照。
 - IBL 资源由外部通过 `DeferredSceneRenderer::SetIBLTextures`（`SceneManager::SetIBLTextures` 透传）设置；未设置或缺失时绑定黑色占位纹理。
 
 ### 6.8 Skybox 与大气散射
@@ -565,6 +585,7 @@ flowchart LR
 | 能力 | 默认 | 开启 / 关闭方式 | 备注 |
 |------|------|-----------------|------|
 | 延迟渲染核心链路 | 开 | 固定（`SceneManager` 默认 `RenderPath::Deferred`） | PreDepth / BasePass / Lighting / Present |
+| 分簇光照 | 开 | `GNX_CLUSTERED_LIGHTING=0` 关闭 | 延迟光照和半透明都改为遍历全部光源，便于对照 |
 | 可选 Pass 总开关 | 开 | `SceneManager::SetDeferredOptionalPassesEnabled(bool)` | 关闭后跳过 ShadowMap / Hi-Z / SSAO / SSR / MotionBlur 等可选 Pass |
 | 阴影 ShadowMap + PCSS | 开 | 环境变量 `GNX_DISABLE_SHADOW=1` 关闭 | 受可选 Pass 总开关控制；仅主方向光 |
 | SSAO | 开（随可选 Pass） | 无单独开关；关闭可选 Pass 即关闭 | 默认半分辨率 24 采样；`GNX_SSAO_REFERENCE=1` 全分辨率 64 采样 |
@@ -587,7 +608,7 @@ flowchart LR
 
 1. **仅延迟路径完整可用**：`SceneManager::Render` 的 `RenderPath::Deferred` 是默认且实际使用的路径；另一分支保留旧的递归前向渲染逻辑，但未接入 G-Buffer/后处理链。
 2. **半透明通道已接入**：半透明（`alphaMode=BLEND`）物体在延迟管线之后通过 `TransparentRenderer` 的 WBOIT（加权混合有序无关透明）前向渲染，支持 IBL 与阴影；玻璃/水/酒等材质已能正确显示。
-3. **延迟光照单光源**：`DeferredLightingPass::UpdateLightData` 只取一个光源（方向光 > 点光 > 聚光），`enableTiledLighting` 配置尚未实现；多光源场景需要扩展多 Pass 或 Tile/Cluster 光照。
+3. **分簇光照的开销** 随可见灯数、屏幕块数和深度层数增长。XY 掩码超过 32 MiB 时，分块边长逐次翻倍，保留所有光源。大量影响球同时覆盖同一片元时，仍需逐灯计算。更新引擎时需同步重新编译 `DeferredLighting` 和 `TransparentGeometry`，桌面端构建 `bistro` 目标即可生成对应资源。
 4. **阴影限制**：仅主方向光；正交覆盖范围为中心半径 6.0 的固定盒（以主相机目标点为中心）；ShadowMap 固定 2048×2048。
 5. **SSAO 无独立开关**：目前只受 `mEnableOptionalPasses` 总开关控制；默认半分辨率，需要全分辨率时设置 `GNX_SSAO_REFERENCE=1`（64 采样，开销明显更高）。
 6. **Hi-Z 全金字塔始终有侧效应**：关闭 SSR 时仍会构建 R32Float 全金字塔；开启 SSR（默认 Hi-Z 加速）时改为输出 16×16 tile 深度范围供 SSR 使用。
@@ -614,6 +635,7 @@ flowchart LR
 | G-Buffer 渲染器 | `Engine/Runtime/RenderSystem/source/GBufferRenderer.cpp` |
 | 阴影模块 | `Engine/Runtime/RenderSystem/source/ShadowMapModule.cpp` |
 | 延迟光照 | `Engine/Runtime/RenderSystem/source/DeferredLightingPass.cpp` |
+| 多光源分簇 | `Engine/Runtime/RenderSystem/source/ClusteredLightGrid.cpp`、`Engine/Shader/built-in/SceneLights.hlsl` |
 | SSAO | `Engine/Runtime/RenderSystem/source/SSAOPass.cpp` |
 | Hi-Z | `Engine/Runtime/RenderSystem/source/HiZPass.cpp` |
 | SSR | `Engine/Runtime/RenderSystem/source/SSRPass.cpp` |
