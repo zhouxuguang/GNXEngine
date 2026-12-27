@@ -138,6 +138,13 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
             spot->setDirection(direction.Normalize());
             spot->setSpotPower(spotPower);
         }
+        return light;
+    };
+    const auto addShadowSpot = [&](const Vector3f& position, const Vector3f& target, const Vector3f& color,
+                                   float strength, float range, float spotPower) {
+        auto* light = add(position, color, strength, range, spotPower, target - position);
+        light->setCastShadow(true);
+        light->setShadowSoftness(0.9f);
     };
 
     // Linear RGB sampled from the six uniform ORCA string-light DDS maps.
@@ -207,13 +214,16 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
             if (center.z < -9.0f)
                 add({0, 5.3f, -20}, {1, 0.60f, 0.51f}, 1.42f, 7.95f);
             else if (center.z < 0)
-                add({-4.75f, 3.5f, 0}, {1, 0.58f, 0.46f}, 1.10f, 3.7f);
+                addShadowSpot({-4.35f, 3.7f, -0.55f}, {-3.0f, 1.1f, -1.0f},
+                              {1, 0.58f, 0.46f}, 1.48f, 4.5f, 1.25f);
             else if (center.x < 5.0f)
                 add({11.5f, 8, 13}, {1, 0.39f, 0.25f}, 0.73f, 7.65f);
             else if (center.x < 10.0f)
                 add({16, 7.7f, 19.5f}, {1, 0.36f, 0.14f}, 1.0f, 8.15f);
             else
-                add({-9.1f, 4.1f, -2.0f}, {1, 0.75f, 0.59f}, 0.50f, 3.43f);
+                // 从雨棚前方向街面投射车影，保留红棚上方照亮招牌和阳台的点光。
+                addShadowSpot({-6.45f, 5.4f, -0.2f}, {-7.9f, 0.4f, 0.6f},
+                              {1, 0.75f, 0.59f}, 1.45f, 5.0f, 3.4f);
         }
         return;
     }
@@ -264,6 +274,12 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
         const Vector3f amber = night ? Vector3f(1, 0.38f, 0.14f) : Vector3f(1, 0.283f, 0.063f);
         if (night && height > 0.5f)
             add(center, {1, 0.47f, 0.286f}, center.z > 4 ? 1.42f : 1.5f, 11.0f, 2.32f);
+        else if (night && height > 0.1f && center.z < 0 && center.z > -9.0f)
+        {
+            // 球形灯罩是不透明的发光网格，光源必须在罩底外，避免灯罩遮住整张阴影图。
+            center.y = bounds.minimum.y - 0.03f * scale;
+            addShadowSpot(center, {-0.45f, 1.0f, -7.55f}, {1, 0.443f, 0.130f}, 9.75f, 3.0f, 1.35f);
+        }
         else if (night && height > 0.1f)
             add(center, {1, 0.443f, 0.130f}, center.z < 0 ? 8.6f : 4.5f, center.z < 0 ? 2.55f : 3.53f);
         else if (height > 0.5f)
@@ -563,6 +579,14 @@ public:
         size_t nodeCount = 0;
         size_t triangleCount = 0;
         AddNodes(*scene->GetRootNode(), source.at("root"), meshes, nodeCount, triangleCount, night);
+        if (night)
+        {
+            const auto& lights = scene->GetAllLights();
+            const auto count = std::count_if(lights.begin(), lights.end(), [](const Light* light) {
+                return light->getLightType() == Light::SpotLight && light->getCastShadow();
+            });
+            LOG_INFO("Bistro night shadow spotlights: %zu", static_cast<size_t>(count));
+        }
         LOG_INFO("Bistro lights: %zu total including fixtures", scene->GetAllLights().size());
         LOG_INFO("Bistro loaded %zu FBX nodes, %zu engine mesh assets and %zu placed triangles",
                  nodeCount, meshes.size(), triangleCount);
@@ -760,6 +784,7 @@ private:
                 sun->setDirection(-ReadVector(light.at("direction")).Normalize());
                 sun->setColor(color);
                 sun->setStrength(strength);
+                sun->setCastShadow(true);
             }
             else if (type == "point")
             {
