@@ -4,7 +4,7 @@ The desktop `bistro` target bakes the original Amazon Lumberyard Bistro FBX file
 
 ### Exterior night view
 
-`BistroExteriorNight` reuses the baked exterior geometry with a night lighting setup modeled after the ORCA Bistro Night reference: the analytic sun and HDR environment map are removed, leaving emissive windows, lanterns, warm storefront/awning fill lights and colored string bulbs as the only illumination over a dark night sky. A 24-second Catmull-Rom camera tour opens on the reference view of the Bistro corner and Vespa, then dollies and arcs around the terrace before returning to the opening shot. Pass `BistroExteriorNight` to play only the night exterior, or `--static BistroExteriorNight ...` to inspect a custom view at night.
+`BistroExteriorNight` reuses the baked exterior geometry with lighting tuned against the ORCA Bistro Night reference. The scene uses warm local lights and dim ambient fill. Near-white lamp cores, tighter sign lighting, subtle window emission and fill above the awnings preserve the storefront's contrast. A 24-second Catmull-Rom camera tour opens on the Bistro corner and Vespa, then dollies and arcs around the terrace before returning to the opening shot. Pass `BistroExteriorNight` to play only the night exterior, or `--static BistroExteriorNight ...` to inspect a custom view at night.
 
 Run these commands from the repository root on Windows.
 

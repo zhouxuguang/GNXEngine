@@ -55,9 +55,8 @@ constexpr double kCameraPlaybackSpeed = 1.0;
 // Wine 的 HDR 自发光使用同一曝光，灯具补光则采用曝光后的强度。
 constexpr float kLightExposure = 2.6f / 110.1f;
 
-// 夜景按 ORCA 的 Bistro Night 方案打光：移除太阳与 HDR 环境贴图，
-// 仅保留发光材质与灯具实光。为接近参考图的暖色橱窗/路灯/彩灯氛围，
-// 相对日景提升实光与自发光的强度及照射范围。
+// 夜景移除太阳和 HDR 环境贴图。各组灯在下方独立调节，
+// 强度与范围参数仍沿用这一场景倍率。
 constexpr float kNightEmissiveGain = 3.2f;
 constexpr float kNightBulbGain = 3.2f;
 constexpr float kNightRangeGain = 1.4f;
@@ -152,9 +151,9 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
     };
     if (const auto color = stringColors.find(name); color != stringColors.end())
     {
+        const float strength = night ? (color->second.y > 0.95f ? 0.32f : 0.48f) : 0.55f;
         for (const auto& part : FixtureParts(mesh, world))
-            add(AxisAlignedBoxf::FromPositions(part).center, color->second,
-                night ? 0.42f : 0.55f, night ? 2.2f : 2.5f);
+            add(AxisAlignedBoxf::FromPositions(part).center, color->second, strength, night ? 2.45f : 2.5f);
         return;
     }
     if (name == "Spotlight_Glass_Emissive")
@@ -164,10 +163,33 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
             if (panel.size() < 3)
                 continue;
             const auto normal = Vector3f::CrossProduct(panel[1] - panel[0], panel[2] - panel[0]);
-            if (normal.LengthSq() > 1e-10f)
-                add(AxisAlignedBoxf::FromPositions(panel).center,
-                    night ? Vector3f(1, 0.68f, 0.40f) : Vector3f(1, 1, 1),
+            if (normal.LengthSq() <= 1e-10f)
+                continue;
+            const auto center = AxisAlignedBoxf::FromPositions(panel).center;
+            // 店招上方的射灯退离立面，照向各自的招牌。
+            if (night && std::abs(center.y - 6.59f) < 0.05f)
+            {
+                auto direction = normal;
+                direction.Normalize();
+                const Vector3f horizontal(direction.x, 0, direction.z);
+                add(center + horizontal * 0.48f, {0.78f, 0.91f, 1}, 5.5f, 1.9f, 5.2f,
+                    {-direction.x * 0.6f, -1, -direction.z * 0.6f});
+            }
+            // 左灯照亮菜单牌上沿。右灯在红棚下，只保留较弱的局部照明。
+            else if (night && center.x < 0 && center.y < 4.4f)
+            {
+                const bool leftOfEntrance = center.z < 0;
+                const Vector3f position = center + Vector3f(-0.24f, 0.03f, 0.11f);
+                if (leftOfEntrance)
+                    add(position, {0.94f, 1, 1}, 32.0f, 0.77f, 8.0f, {1.18f, -1, -0.54f});
+                else
+                    add(position, {0.94f, 1, 1}, 5.0f, 0.77f, 8.0f, {1.18f, -1, -0.22f});
+            }
+            else
+            {
+                add(center, night ? Vector3f(1, 0.68f, 0.40f) : Vector3f(1, 1, 1),
                     night ? 2.4f : 1.5f, night ? 5.2f : 3.2f, night ? 2.5f : 5.0f, normal);
+            }
         }
         return;
     }
@@ -180,7 +202,18 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
             for (auto it = mesh.GetPositionBegin(); it != mesh.GetPositionEnd(); ++it)
                 lanternVertices.push_back(world * *it);
             const auto center = AxisAlignedBoxf::FromPositions(lanternVertices).center;
-            add(center, {1, 0.38f, 0.14f}, 2.2f, 6.0f);
+            // 按外景中灯笼的位置分配补光，减少和下方球灯叠加。
+            // 目标光位依次覆盖左侧街巷、正门、右侧外墙、拱门和 Vespa。
+            if (center.z < -9.0f)
+                add({0, 5.3f, -20}, {1, 0.60f, 0.51f}, 1.42f, 7.95f);
+            else if (center.z < 0)
+                add({-4.75f, 3.5f, 0}, {1, 0.58f, 0.46f}, 1.10f, 3.7f);
+            else if (center.x < 5.0f)
+                add({11.5f, 8, 13}, {1, 0.39f, 0.25f}, 0.73f, 7.65f);
+            else if (center.x < 10.0f)
+                add({16, 7.7f, 19.5f}, {1, 0.36f, 0.14f}, 1.0f, 8.15f);
+            else
+                add({-9.1f, 4.1f, -2.0f}, {1, 0.75f, 0.59f}, 0.50f, 3.43f);
         }
         return;
     }
@@ -193,13 +226,20 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
             for (auto it = mesh.GetPositionBegin(); it != mesh.GetPositionEnd(); ++it)
                 awningVertices.push_back(world * *it);
             const auto center = AxisAlignedBoxf::FromPositions(awningVertices).center;
+            // 保留向街道伸出的水平偏移，把两侧补光提到布面上方。
+            // 中央红棚使用单独的光位。
             Vector3f outward(center.x, 0, center.z);
             if (outward.LengthSq() > 1e-4f)
                 outward.Normalize();
             else
                 outward = Vector3f(0, 0, 1);
-            add(center + Vector3f(outward.x * 1.4f, -0.3f, outward.z * 1.4f),
-                {1, 0.35f, 0.10f}, 2.0f, 5.5f);
+            const auto streetEdge = center + outward * 1.4f;
+            if (streetEdge.x < -4.0f)
+                add({-6.5f, 7.6f, 0.1f}, {1, 0.6f, 0.36f}, 2.09f, 4.72f);
+            else if (streetEdge.z < 0)
+                add(streetEdge + Vector3f(-2.1f, 3.1f, 0.2f), {1, 0.32f, 0.25f}, 1.04f, 4.83f);
+            else
+                add(streetEdge + Vector3f(0, 3.6f, 0.25f), {1, 0.38f, 0.19f}, 0.87f, 4.93f);
         }
         return;
     }
@@ -219,13 +259,17 @@ void AddFixtureLights(const SceneMesh& entry, const Matrix4x4f& world, float sca
     const float height = bounds.Height();
     if (name == "Emissive_StreetLight")
     {
-        // The amber map is shared by street lanterns, globes under the awnings and downlights.
-        // Night uses a warmer, less saturated golden tint to match the Bistro Night reference.
+        // The emissive map is shared by street lanterns, globes under the awnings and downlights.
+        // Tune the night street lanterns and globes separately from their visible emission.
         const Vector3f amber = night ? Vector3f(1, 0.38f, 0.14f) : Vector3f(1, 0.283f, 0.063f);
-        if (height > 0.5f)
-            add(center, amber, night ? 2.2f : 1.4f, night ? 11.0f : 9.5f, 2.0f);
+        if (night && height > 0.5f)
+            add(center, {1, 0.47f, 0.286f}, center.z > 4 ? 1.42f : 1.5f, 11.0f, 2.32f);
+        else if (night && height > 0.1f)
+            add(center, {1, 0.443f, 0.130f}, center.z < 0 ? 8.6f : 4.5f, center.z < 0 ? 2.55f : 3.53f);
+        else if (height > 0.5f)
+            add(center, amber, 1.4f, 9.5f, 2.0f);
         else if (height > 0.1f)
-            add(center, amber, night ? 2.0f : 1.6f, night ? 5.5f : 4.2f);
+            add(center, amber, 1.6f, 4.2f);
         else
             add(center, amber, night ? 2.2f : 1.6f, night ? 6.0f : 5.0f, 3.0f);
     }
@@ -381,7 +425,7 @@ public:
         mDaySky = loadEnv("sky.texture");
         mDayIrradiance = loadEnv("env_irradiance.texture");
         mDayPrefilter = loadEnv("env_prefilter.texture");
-        mNightSky = CreateSolidCube(8, 6, 9);
+        mNightSky = CreateSolidCube(23, 15, 12);
         mBRDF = LoadTexture("env_brdfLUT.texture");
         if (!mDaySky || !mDayIrradiance || !mDayPrefilter || !mNightSky || !mBRDF)
         {
@@ -410,7 +454,7 @@ public:
         auto* scene = SceneManager::GetInstance();
         scene->ClearScene();
 
-        // 夜景无太阳与 HDR 环境光，使用暗紫灰的夜空与极弱环境漫反射。
+        // 夜景使用低亮度暖色环境光，补充街巷和立面的暗部。
         if (night)
         {
             scene->GetSkyBox()->AttachSkyBoxObject(SkyBox::createFromTexture(GetRenderDevice(), mNightSky));
@@ -789,9 +833,18 @@ private:
             }
             const auto textures = imported.at("textures").get<std::array<std::string, 4>>();
             const auto& materialName = imported.at("name").get_ref<const std::string&>();
-            // 夜景中橱窗玻璃透出室内暖光，与参考图中明亮的金色窗格一致。
+            // 让橱窗保留少量暖色透光，并保留直接光照下的窗格细节。
             const bool windowGlow = night && materialName == "MASTER_Glass_Exterior";
-            if (imported.contains("emissiveColor"))
+            if (windowGlow)
+            {
+                material->SetEmissiveFactor({0.025f, 0.006f, 0.002f});
+            }
+            else if (night && materialName == "Emissive_StreetLight")
+            {
+                // 用发光贴图的通道倍率将灯芯调至近白，灯具仍投出暖光。
+                material->SetEmissiveFactor({4.7f, 16.0f, 61.0f});
+            }
+            else if (imported.contains("emissiveColor"))
             {
                 // Wine's script scales scene-linear emission before the same exposure as lights.
                 // Other ORCA maps already carry their display tint (neutral FBX multiplier 0.5).
@@ -800,10 +853,6 @@ private:
                     : (textures[3].empty() ? 1.0f : 2.0f);
                 material->SetEmissiveFactor(ReadVector(imported.at("emissiveColor")) *
                                             gain * (night ? kNightEmissiveGain : 1.0f));
-            }
-            else if (windowGlow)
-            {
-                material->SetEmissiveFactor(Vector3f(0.62f, 0.25f, 0.07f));
             }
             for (size_t slot = 0; slot < slots.size(); ++slot)
             {
