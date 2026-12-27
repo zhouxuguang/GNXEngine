@@ -61,7 +61,7 @@ constexpr float kNightEmissiveGain = 3.2f;
 constexpr float kNightBulbGain = 3.2f;
 constexpr float kNightRangeGain = 1.4f;
 constexpr float kNightFovY = 55.0f;
-constexpr double kNightCameraDuration = 24.0;
+constexpr double kNightCameraDuration = 60.0;
 
 struct SceneEntry
 {
@@ -667,8 +667,8 @@ private:
         camera.LookAt(eye, eye + direction, up);
     }
 
-    // 围绕 Bistro 街角与 Vespa 的夜景相机动画：以参考图构图开场，
-    // 缓慢推近并横移展示暖色橱窗、彩灯与拱门，最后回到开场视角。
+    // 围绕 Bistro 街角与 Vespa 的 60 秒夜景相机动画：以参考图构图开场，
+    // 先沿右侧露台展开并推近正门，再绕到左翼展示橱窗、灯笼与彩灯纵深感，最后回到开场。
     void BuildNightCameraTour(std::vector<CameraFrame>& frames) const
     {
         struct Pose
@@ -676,12 +676,17 @@ private:
             Vector3f eye;
             Vector3f target;
         };
-        const std::array<Pose, 6> keys = {{
+        const std::array<Pose, 11> keys = {{
             {{-15.0f, 3.0f, 2.8f}, {-4.0f, 2.2f, -0.8f}},
             {{-15.0f, 3.0f, 2.8f}, {-4.0f, 2.2f, -0.8f}},
-            {{-12.8f, 2.8f, 3.6f}, {-3.8f, 2.1f, -0.6f}},
-            {{-13.5f, 3.1f, 7.8f}, {-3.0f, 2.2f, 1.0f}},
-            {{-14.8f, 3.0f, 9.2f}, {-4.5f, 2.2f, 0.0f}},
+            {{-13.5f, 3.2f, 11.0f}, {-4.0f, 3.0f, 1.5f}},
+            {{-11.0f, 2.9f, 8.5f}, {-3.0f, 2.6f, 2.0f}},
+            {{-9.8f, 2.6f, 4.2f}, {-2.5f, 2.3f, -0.4f}},
+            {{-12.5f, 2.8f, 3.4f}, {-3.8f, 2.1f, -0.6f}},
+            {{-13.5f, 3.2f, -3.5f}, {-3.5f, 2.6f, -3.5f}},
+            {{-14.5f, 3.0f, -8.0f}, {-2.5f, 2.6f, -8.0f}},
+            {{-14.0f, 3.1f, -4.0f}, {-3.0f, 2.4f, -1.5f}},
+            {{-15.0f, 3.3f, 5.5f}, {-4.5f, 3.0f, 0.3f}},
             {{-15.0f, 3.0f, 2.8f}, {-4.0f, 2.2f, -0.8f}},
         }};
         const auto spline = [](const Vector3f& p0, const Vector3f& p1, const Vector3f& p2,
@@ -693,7 +698,7 @@ private:
                            (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 +
                            (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
         };
-        constexpr size_t kSampleCount = 241;
+        constexpr size_t kSampleCount = 601;
         frames.reserve(kSampleCount);
         for (size_t i = 0; i < kSampleCount; ++i)
         {
