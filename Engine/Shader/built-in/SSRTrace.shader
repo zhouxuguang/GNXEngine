@@ -60,8 +60,11 @@ float4 PS(VertexOut input) : SV_Target0
 #endif
 
     float4 packedNormal = gGBufferA.Sample(gGBufferASam, uv);
-    // BasePass stores perceptual roughness in GBufferB.b.
-    float roughness = gGBufferB.Sample(gGBufferBSam, uv).b;
+    // BasePass stores perceptual roughness in GBufferB.b, unlit flag in GBufferB.a.
+    float4 packedMR = gGBufferB.Sample(gGBufferBSam, uv);
+    if (packedMR.a > 0.99)
+        return 0.0;
+    float roughness = packedMR.b;
     if (roughness >= FadeParams.y)
         return 0.0;
 
