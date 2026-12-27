@@ -512,11 +512,13 @@ FrameGraphResource DeferredSceneRenderer::RenderSSRPass(FrameGraph& frameGraph, 
     if (!mSSRPass->IsInitialized())
     {
         SSRConfig config;
-        config.maxRayDistance = 80.0f;
+        const char* reference = std::getenv("GNX_SSR_REFERENCE");
+        config.halfResolutionTrace = !reference || reference[0] != '1';
+        config.maxRayDistance = config.halfResolutionTrace ? 16.8f : 80.0f;
         config.stepLength = 0.35f;
         config.thickness = 0.4f;
-        config.maxSteps = 128;
-        config.binarySearchSteps = 5;
+        config.maxSteps = config.halfResolutionTrace ? 48 : 128;
+        config.binarySearchSteps = config.halfResolutionTrace ? 3 : 5;
         config.edgeFade = 0.12f;
         config.maxRoughness = 0.8f;
         config.intensity = 1.0f;

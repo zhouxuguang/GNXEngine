@@ -27,6 +27,7 @@ struct SSRConfig
     float edgeFade = 0.12f;
     float maxRoughness = 0.8f;
     float intensity = 1.0f;
+    bool halfResolutionTrace = false;
 };
 
 struct SSRParams

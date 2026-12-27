@@ -100,6 +100,8 @@ SSROutput SSRPass::AddToFrameGraph(
 {
     mWidth = params.width;
     mHeight = params.height;
+    const auto traceWidth = mConfig.halfResolutionTrace ? (params.width + 1) / 2 : params.width;
+    const auto traceHeight = mConfig.halfResolutionTrace ? (params.height + 1) / 2 : params.height;
 
     cbSSRParams shaderParams;
     shaderParams.traceParams = mathutil::make_simd_float4(
@@ -137,7 +139,7 @@ SSROutput SSRPass::AddToFrameGraph(
         {
             FrameGraphTexture::Desc desc;
             desc.SetName("SSR_Reflection");
-            desc.extent = Rect2D{0, 0, static_cast<int>(params.width), static_cast<int>(params.height)};
+            desc.extent = Rect2D{0, 0, static_cast<int>(traceWidth), static_cast<int>(traceHeight)};
             desc.depth = 1;
             desc.format = kTexFormatRGBA16Float;
             data.reflection = builder.Create<FrameGraphTexture>(desc.name, desc);
@@ -164,7 +166,7 @@ SSROutput SSRPass::AddToFrameGraph(
             SCOPED_DEBUGMARKER_EVENT(commandBuffer, resources.GetPassName().c_str(), marker);
 
             RenderPass renderPass;
-            renderPass.renderRegion = Rect2D(0, 0, static_cast<int>(mWidth), static_cast<int>(mHeight));
+            renderPass.renderRegion = Rect2D(0, 0, static_cast<int>(traceWidth), static_cast<int>(traceHeight));
             auto color = std::make_shared<RenderPassColorAttachment>();
             color->texture = reflection.texture;
             color->clearColor = {0.0f, 0.0f, 0.0f, 0.0f};

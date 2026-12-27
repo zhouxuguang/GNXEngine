@@ -54,15 +54,15 @@ float4 PS(VertexOut input) : SV_Target0
         return scene;
 #endif
 
-    float4 reflection = gReflection.Sample(gReflectionSam, uv);
-    if (reflection.a <= 0.0001)
+    float4 metallicSpecularRoughness = gGBufferB.Sample(gGBufferBSam, uv);
+    if (metallicSpecularRoughness.a > 0.99 || scene.a < 0.5 ||
+        metallicSpecularRoughness.b >= FadeParams.y)
         return scene;
 
-    float4 metallicSpecularRoughness = gGBufferB.Sample(gGBufferBSam, uv);
-    // unlit 几何体以及已标记为 unlit 的像素不做反射合成，并保留 alpha 标记
-    // （alpha < 0.5 供 TonemapSceneColor 只做伽马编码，避免重复 ACES 色调映射）。
-    if (metallicSpecularRoughness.a > 0.99 || scene.a < 0.5)
+    float4 reflection = gReflection.SampleLevel(gReflectionSam, uv, 0);
+    if (reflection.a <= 0.0001)
         return scene;
+    reflection.rgb /= reflection.a;
 
     float4 normalRoughness = gGBufferA.Sample(gGBufferASam, uv);
     float4 baseColorAO = gGBufferC.Sample(gGBufferCSam, uv);

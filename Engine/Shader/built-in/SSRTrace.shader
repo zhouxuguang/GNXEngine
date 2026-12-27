@@ -207,5 +207,6 @@ float4 PS(VertexOut input) : SV_Target0
     float roughnessFade = 1.0 - saturate(roughness / FadeParams.y);
     float confidence = edgeFade * distanceFade * angleFade * roughnessFade;
     float3 reflection = gSceneColor.SampleLevel(gSceneColorSam, hitUV, 0).rgb;
-    return float4(reflection, confidence);
+    // Filter hit color and confidence together so misses do not darken nearby hits.
+    return float4(reflection * confidence, confidence);
 }

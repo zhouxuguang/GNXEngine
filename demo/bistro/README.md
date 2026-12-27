@@ -45,6 +45,7 @@ Use this view to inspect the red and white wine and the water glasses at the tab
 Foliage uses alpha masking. Glass and drinks use forward PBR shading with Weighted Blended Order-Independent Transparency (McGuire & Bavoil 2013). The indices of refraction and RGB absorption coefficients come from `BistroInterior_Wine.pyscene`. Absorption uses the distance between entry and exit faces for closed liquids and an estimated 8 mm per surface for open bottle meshes. Screen-space refraction offsets the opaque background using estimated travel distances. It approximates overlapping glass, liquid and ice without tracing nested interfaces.
 
 FXAA is enabled by default. Press `F2` to toggle it during camera playback or in a manual view.
+Screen-space reflections (SSR) use half-resolution tracing and bilinear upsampling for full-resolution composition. Set `GNX_SSR_REFERENCE=1` to compare with full-resolution tracing and a longer ray budget.
 The ImGui overlay shows the active RHI backend, FPS, and average frame time.
 
 Amazon Lumberyard Bistro © 2017 Amazon Lumberyard, distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [NVIDIA ORCA asset and visual reference](https://developer.nvidia.com/orca/amazon-lumberyard-bistro).

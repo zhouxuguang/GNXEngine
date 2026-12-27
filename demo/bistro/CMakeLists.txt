@@ -12,7 +12,7 @@ elseif(APPLE)
     list(APPEND BISTRO_SHADER_FORMATS msl_macos)
 endif()
 
-foreach(shader IN ITEMS BasePass DeferredLighting DepthGenerateMasked FXAA ImGui SSAOBlur TAA TransparentGeometry TransparentComposite)
+foreach(shader IN ITEMS BasePass DeferredLighting DepthGenerateMasked FXAA ImGui SSAOBlur SSRTrace SSRComposite TAA TransparentGeometry TransparentComposite)
     set(shader_dependencies)
     if(shader STREQUAL "DeferredLighting")
         list(APPEND shader_dependencies
@@ -20,7 +20,7 @@ foreach(shader IN ITEMS BasePass DeferredLighting DepthGenerateMasked FXAA ImGui
             "${BISTRO_SHADER_DIR}/Lighting.hlsl"
             "${BISTRO_SHADER_DIR}/StandardBRDF.hlsl"
             "${BISTRO_SHADER_DIR}/FullscreenTriangle.hlsl")
-    elseif(shader STREQUAL "TAA")
+    elseif(shader STREQUAL "TAA" OR shader STREQUAL "SSRTrace" OR shader STREQUAL "SSRComposite")
         list(APPEND shader_dependencies
             "${BISTRO_SHADER_DIR}/FullscreenTriangle.hlsl")
     elseif(shader STREQUAL "TransparentGeometry")
