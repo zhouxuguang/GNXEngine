@@ -74,9 +74,9 @@ float4 PS(VertexOut input) : SV_Target0
     float3 incident = normalize(viewPosition);
     float3 rayDirection = normalize(reflect(incident, viewNormal));
 
-    // A ray travelling towards or parallel to the camera cannot hit visible geometry.
-    if (rayDirection.z >= -0.001)
-        return 0.0;
+    // In view space visible geometry has z < 0, so a front-facing mirror reflects
+    // toward the camera (rayDirection.z > 0). Those rays can hit visible geometry
+    // that is closer to the camera; near-plane clipping below guards the projection.
 
     float maxDistance = TraceParams.x;
     float stepLength = max(TraceParams.y, 0.01);
@@ -101,6 +101,8 @@ float4 PS(VertexOut input) : SV_Target0
     {
         int last = min(first + blockSize - 1, stepCount);
         float4 firstClip = clipStart + clipStep * first;
+        if (firstClip.w <= 0.0)
+            break;
         float2 firstUV = fsScreenUVFlipY(firstClip.xy / firstClip.w * 0.5 + 0.5);
         if (IsOutside(firstUV))
             break;
@@ -108,23 +110,25 @@ float4 PS(VertexOut input) : SV_Target0
         if (HiZParams.z > 0.0 && last > first)
         {
             float4 lastClip = clipStart + clipStep * last;
-            float2 lastUV = fsScreenUVFlipY(lastClip.xy / lastClip.w * 0.5 + 0.5);
-            int2 tile = int2(firstUV * HiZParams.xy) / 16;
-            // The projected segment stays in the tile when both endpoints do.
-            if (all(tile == int2(lastUV * HiZParams.xy) / 16) &&
-                firstClip.w > 0.0 && lastClip.w > 0.0 && !IsOutside(lastUV))
+            if (lastClip.w > 0.0)
             {
-                float2 range = gDepthRangeTiles.Load(int3(tile, 0));
-                float4 shiftedFirst = firstClip + clipThickness;
+                float2 lastUV = fsScreenUVFlipY(lastClip.xy / lastClip.w * 0.5 + 0.5);
+                int2 tile = int2(firstUV * HiZParams.xy) / 16;
+                // The projected segment stays in the tile when both endpoints do.
+                if (all(tile == int2(lastUV * HiZParams.xy) / 16) && !IsOutside(lastUV))
+                {
+                    float2 range = gDepthRangeTiles.Load(int3(tile, 0));
+                    float4 shiftedFirst = firstClip + clipThickness;
 #ifdef USE_REVERSE_Z
-                bool misses = range.x < range.y || lastClip.z > (range.x + 1e-6) * lastClip.w ||
-                    (shiftedFirst.w > 0.0 && shiftedFirst.z < (range.y - 1e-6) * shiftedFirst.w);
+                    bool misses = range.x < range.y || lastClip.z > (range.x + 1e-6) * lastClip.w ||
+                        (shiftedFirst.w > 0.0 && shiftedFirst.z < (range.y - 1e-6) * shiftedFirst.w);
 #else
-                bool misses = range.x > range.y || lastClip.z < (range.x - 1e-6) * lastClip.w ||
-                    (shiftedFirst.w > 0.0 && shiftedFirst.z > (range.y + 1e-6) * shiftedFirst.w);
+                    bool misses = range.x > range.y || lastClip.z < (range.x - 1e-6) * lastClip.w ||
+                        (shiftedFirst.w > 0.0 && shiftedFirst.z > (range.y + 1e-6) * shiftedFirst.w);
 #endif
-                if (misses)
-                    continue;
+                    if (misses)
+                        continue;
+                }
             }
         }
 
@@ -132,6 +136,8 @@ float4 PS(VertexOut input) : SV_Target0
         for (int i = first; i <= last; ++i)
         {
             float4 rayClip = clipStart + clipStep * i;
+            if (rayClip.w <= 0.0)
+                return 0.0;
             float2 sampleUV = fsScreenUVFlipY(rayClip.xy / rayClip.w * 0.5 + 0.5);
             if (IsOutside(sampleUV))
                 return 0.0;
@@ -196,7 +202,8 @@ float4 PS(VertexOut input) : SV_Target0
     float2 edgeDistance = min(hitUV, 1.0 - hitUV);
     float edgeFade = saturate(min(edgeDistance.x, edgeDistance.y) / max(FadeParams.x, 0.001));
     float distanceFade = 1.0 - saturate(travelled / maxDistance);
-    float angleFade = saturate(-rayDirection.z * 4.0);
+    // 掠射射线深度差较小、命中判定更不稳定，按与视线轴向的夹角对称衰减。
+    float angleFade = saturate(abs(rayDirection.z) * 4.0);
     float roughnessFade = 1.0 - saturate(roughness / FadeParams.y);
     float confidence = edgeFade * distanceFade * angleFade * roughnessFade;
     float3 reflection = gSceneColor.SampleLevel(gSceneColorSam, hitUV, 0).rgb;
