@@ -11,7 +11,7 @@
 
 ```mermaid
 flowchart LR
-    A["GPU Cull Phase 1<br/>(视锥 + 上一帧 Hi-Z)"] --> B["PreDepth"] --> C["Hi-Z"] --> D["GPU Cull Phase 2<br/>(当前帧 Hi-Z 复测)"] --> E["G-Buffer BasePass"] --> F["Deferred Lighting"] --> G["Skybox / Atmosphere"] --> H["SSR / MotionBlur (可选)"] --> I["Transparent WBOIT"] --> J["Present"]
+    A["GPU Cull Phase 1<br/>(视锥 + 上一帧 Hi-Z)"] --> B["PreDepth"] --> C["GPU Cull Phase 2<br/>(当前帧 Hi-Z 复测)"] --> D["G-Buffer BasePass"] --> E["Hi-Z / SSR tiles (可选)"] --> F["Deferred Lighting"] --> G["Skybox / Atmosphere"] --> H["SSR / MotionBlur (可选)"] --> I["Transparent WBOIT"] --> J["Present"]
     S["ShadowMap (PCSS)"] -.-> F
     O["SSAO (可选)"] -.-> F
     V["VT Feedback"] -.-> J
@@ -133,12 +133,12 @@ flowchart TB
     subgraph G1["几何 / 深度前置"]
         DEPTH["DepthPass<br/>PreDepth · Depth32Float 全分辨率<br/>只写深度 · Reverse-Z<br/>只画 Phase 1 可见（间接绘制）"]
         SHADOW["ShadowMapPass<br/>2048×2048 · 光源正交相机<br/>只画 castShadow 网格 (可选，默认开)"]
-        HIZ["HiZPass · Compute<br/>深度金字塔 或 SSR 深度范围 tiles<br/>(可选，默认开)"]
         CULL2["遮挡剔除 Phase 2 · Compute<br/>(可选，GNX_OCCLUSION_CULL=0 关闭)<br/>用当前帧 Hi-Z 复测 · 合并可见性"]
     end
 
     subgraph G2["G-Buffer 与光照"]
         BASE["BasePass · G-Buffer<br/>5 个颜色附件 + 只读深度<br/>RT0..RT4 · 深度测试 Equal<br/>Phase 2 新可见物体 GreaterEqual + 写深度补画"]
+        HIZ["HiZPass · Compute<br/>消费 BasePass 后的最终深度<br/>深度金字塔 或 SSR 深度范围 tiles<br/>(可选，默认开)"]
         SSAO["SSAOPass<br/>SSAO 计算 → 可选双边模糊<br/>(可选，默认开 · 默认半分辨率)"]
         LIGHT["DeferredLightingPass<br/>PBR 直接光 + IBL + PCSS + SSAO<br/>输出 HDR SceneColor (RGBA16Float)"]
     end
@@ -157,8 +157,8 @@ flowchart TB
     end
 
     START --> PREP --> CULL1 --> ATMOPRE --> TCULL --> DEPTH
-    DEPTH --> SHADOW --> HIZ --> CULL2 --> BASE
-    BASE --> SSAO --> LIGHT
+    DEPTH --> SHADOW --> CULL2 --> BASE
+    BASE --> HIZ --> SSAO --> LIGHT
     LIGHT --> SKY --> ATMPASS
     ATMPASS --> SSR --> MB --> TRANSP --> VTFB --> PRES
 
@@ -168,11 +168,11 @@ flowchart TB
 
 **一句话理解每条链路**：
 
-- `GPU Cull(Phase 1) → PreDepth → Hi-Z → GPU Cull(Phase 2) → BasePass`：两阶段 Hi-Z 遮挡剔除确定可见集，PreDepth 写深度，BasePass 用 `Equal` 测试只着色最终可见像素。
-- `ShadowMap + Hi-Z + SSAO`：为光照/SSR 准备辅助数据。
+- `GPU Cull(Phase 1) → PreDepth → GPU Cull(Phase 2) → BasePass`：两阶段 Hi-Z 遮挡剔除确定可见集，PreDepth 写深度，BasePass 用 `Equal` 测试只着色最终可见像素（Phase 2 新可见物体补画并写回深度）。
+- `ShadowMap + Hi-Z + SSAO`：Hi-Z 在 BasePass 之后基于最终深度生成，为 SSR 提供与 `gDepth` 一致的深度范围 tiles；SSAO 为光照准备辅助数据。
 - `DeferredLighting`：读 G-Buffer + 深度重建位置，算 PBR + IBL + 阴影，输出 HDR。
 - `Skybox / Atmosphere`：在光照后覆盖“没有几何体”的远平面像素。
-- `SSR → MotionBlur → Transparent(WBOIT) → VT Feedback`：逐级在 HDR 结果上做屏幕空间效果，再叠加半透明物体。
+- `SSR → MotionBlur → Transparent(WBOIT) → VT Feedback`：SSR 消费大气之后的最终 SceneColor，逐级在 HDR 结果上做屏幕空间效果，再叠加半透明物体。
 - `PresentPass`：色调映射（或 FXAA）→ UI → 呈现。
 
 ---
@@ -185,9 +185,9 @@ flowchart TB
 | 1 | `TerrainCull`（`TerrainCullPass`） | Compute | patch meta、相机、视锥 | IndirectArgs（FrameGraph 瞬态缓冲） | 按地形 patch | GPU-driven 地形且非 Mesh Shader 地形 |
 | 2 | `DepthPass`（`DepthRenderer`） | Graphics（仅深度） | 静态/蒙皮/地形/DeferredGeometry（Phase 1 可见） | `DepthTexture` | 全分辨率 `Depth32Float` | 始终执行（核心） |
 | 3 | `ShadowMapPass`（`ShadowMapModule`） | Graphics（仅深度） | `castShadow` 网格、主方向光、主相机 | `ShadowMap` | 2048×2048 `Depth32Float` | `mEnableOptionalPasses` && 有方向光 && `GNX_DISABLE_SHADOW != 1` |
-| 4 | `HiZPass` | Compute | `DepthTexture` | `Hi-Z` 纹理 | SSR 模式：`ceil(w/16)×ceil(h/16)` `RG32Float`（1 层 min/max 深度范围）；否则以 `w/2 × h/2` 为首层、逐级 2×2 降采样的 `R32Float` 深度金字塔（多 mip） | `mEnableOptionalPasses` |
-| 5 | `OcclusionHZBCull` Phase 2（`SceneCullingPass`） | Compute | Phase 1 深度、当前帧 Hi-Z | 更新间接命令（合并最终可见性） | 按 submesh | GPU 剔除 + 遮挡剔除开启且 Hi-Z 就绪 |
-| 6 | `BasePass`（`GBufferRenderer`） | Graphics（MRT） | 网格 + 材质 + PreDepth 深度 | `SceneColor(RT0)`、`GBufferA/B/C/D` | RT0 RGBA16Float · A R10G10B10A2 · B RGBA8 · C SRGB8_ALPHA8 · D RGBA16Float | 始终执行（核心） |
+| 4 | `OcclusionHZBCull` Phase 2（`SceneCullingPass`） | Compute | Phase 1 深度、当前帧 Hi-Z（`SceneCullingPass` 自生成） | 更新间接命令（合并最终可见性） | 按 submesh | GPU 剔除 + 遮挡剔除开启且 Hi-Z 就绪 |
+| 5 | `BasePass`（`GBufferRenderer`） | Graphics（MRT） | 网格 + 材质 + PreDepth 深度 | `SceneColor(RT0)`、`GBufferA/B/C/D` 与最终深度 | RT0 RGBA16Float · A R10G10B10A2 · B RGBA8 · C SRGB8_ALPHA8 · D RGBA16Float | 始终执行（核心） |
+| 6 | `HiZPass` | Compute | BasePass 后的最终深度 | `Hi-Z` 纹理 | SSR 模式：`ceil(w/16)×ceil(h/16)` `RG32Float`（1 层 min/max 深度范围）；否则以 `w/2 × h/2` 为首层、逐级 2×2 降采样的 `R32Float` 深度金字塔（多 mip） | `mEnableOptionalPasses` |
 | 7 | `SSAOPass_SSAO` | Graphics 全屏 | `GBufferA`、深度 | `SSAO_Result` | 默认 `(w+1)/2 × (h+1)/2` `R32Float`；`GNX_SSAO_REFERENCE=1` 时全分辨率（64 采样） | `mEnableOptionalPasses` && 深度有效 && GBufferA 有效 |
 | 8 | `SSAOPass_Blur` | Graphics 全屏 | `SSAO_Result`、深度（双边模糊） | `SSAO_BlurResult` | 同 SSAO 尺寸 `R32Float` | `SSAOConfig.enableBlur`（默认开） |
 | 9 | `DeferredLightingPass` | Graphics 全屏 | G-Buffer A/B/C/D、RT0(emissive)、深度、光源及分簇 SSBO、SSAO、ShadowMap、IBL×3、UBO | 新的 `SceneColor`（HDR） | 全分辨率 `RGBA16Float` | 始终执行（核心） |
@@ -285,7 +285,7 @@ flowchart LR
   - 使用 `MaterialType::VirtualTexturePBR` 的物体（供 VT Feedback）
 - 静态网格可见性由 GPU 两阶段 Hi-Z 遮挡剔除（`SceneCullingPass`）决定：
   - **Phase 1**（PreDepth 之前）：CPU 为每个 submesh 准备世界 AABB，Compute 用视锥 + 上一帧 Hi-Z 做剔除，结果写入间接命令的 `instanceCount`。
-  - **Phase 2**（Hi-Z 之后、BasePass 之前）：用当前帧 Hi-Z 复测 Phase 1 被遮挡的物体，合并最终可见性。
+  - **Phase 2**（BasePass 之前）：用 Phase 1 深度生成当前帧 Hi-Z 并复测 Phase 1 被遮挡的物体，合并最终可见性。
   - 最终可见性由当前帧 Hi-Z 复测决定，AABB 测试保守时不会误剔除。
   - `GNX_GPU_CULL=0` 关闭整体 GPU 剔除（回退全量提交）；`GNX_OCCLUSION_CULL=0` 只保留视锥剔除。
 - 阴影只取出 `castShadow=true` 的静态/蒙皮网格作为投射体。
@@ -323,12 +323,13 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    D["DepthTexture"] --> Q{"SSR 开启且 GNX_SSR_HIZ != 0 ?"}
+    D["BasePass 后的最终 DepthTexture"] --> Q{"SSR 开启且 GNX_SSR_HIZ != 0 ?"}
     Q -->|"是 (depthRangesForSSR)"| T["SSRHiZGeneration · Compute<br/>16×16 像素块 min/max 深度范围<br/>ceil(w/16)×ceil(h/16) RG32Float 1 层"]
     Q -->|"否"| P["HiZGeneration · Compute<br/>首层 w/2 × h/2 · 逐级 2×2 降采样金字塔<br/>R32Float 多 mip，含侧效应标记"]
     T --> S["SSR Trace 消费 gDepthRangeTiles"]
 ```
 
+- 必须在 BasePass 之后构建：Phase 2 新可见物体会在 BasePass 补画并写回深度，若取 PreDepth 深度则 tile 范围与 SSR 追踪用的 `gDepth` 不一致。
 - 金字塔模式每层单独 `Dispatch`，层间通过 `ResourceBarrier(ComputeShaderWrite)` 保证可见性。
 - SSR 模式下 tile 模式输出被 SSR 消费，非 SSR 模式设置 `SetSideEffect()` 因此始终执行（即使没有消费者）。
 
@@ -398,7 +399,7 @@ flowchart LR
     A["Trace Pass<br/>全屏 · 输出 SSR_Reflection RGBA16Float"] --> B["Composite Pass<br/>全屏 · 输出 SSR 合成结果 RGBA16Float"]
     G["GBufferA 法线 · GBufferB 粗糙度 · Depth"] --> A
     H["Hi-Z 深度范围 tiles (可选)"] --> A
-    SC["SceneColor"] --> A
+    SC["最终 SceneColor（大气之后）"] --> A
     SC --> B
     A --> B
     G --> B
@@ -408,7 +409,7 @@ flowchart LR
 - 触发条件：`mEnableOptionalPasses` && `SetSSREnabled(true)` && 深度与 GBufferA 有效。
 - Trace：视空间固定步长追踪 + 二分细化；`maxRayDistance=80`、`stepLength=0.35`、`thickness=0.4`、`maxSteps=128`、`binarySearchSteps=5`、`maxRoughness=0.8`（高于此粗糙度跳过）。
 - Hi-Z 加速：使用 `SSRHiZGeneration` 生成的 16×16 tile min/max 深度范围跳过无命中步进；`GNX_SSR_HIZ=0` 关闭加速（退化为直接采样深度）。
-- Composite：结合 SceneColor、反射纹理与 G-Buffer 做权重/深度融合，输出后续 Pass 使用的场景色。
+- Composite：结合 SceneColor、反射纹理与 G-Buffer 做权重/深度融合；跳过 unlit 表面并透传 SceneColor.alpha 标记，输出后续 Pass 使用的场景色。
 
 ### 6.10 Motion Blur
 
@@ -611,7 +612,7 @@ flowchart LR
 3. **分簇光照的开销** 随可见灯数、屏幕块数和深度层数增长。XY 掩码超过 32 MiB 时，分块边长逐次翻倍，保留所有光源。大量影响球同时覆盖同一片元时，仍需逐灯计算。更新引擎时需同步重新编译 `DeferredLighting` 和 `TransparentGeometry`，桌面端构建 `bistro` 目标即可生成对应资源。
 4. **阴影限制**：仅主方向光；正交覆盖范围为中心半径 6.0 的固定盒（以主相机目标点为中心）；ShadowMap 固定 2048×2048。
 5. **SSAO 无独立开关**：目前只受 `mEnableOptionalPasses` 总开关控制；默认半分辨率，需要全分辨率时设置 `GNX_SSAO_REFERENCE=1`（64 采样，开销明显更高）。
-6. **Hi-Z 全金字塔始终有侧效应**：关闭 SSR 时仍会构建 R32Float 全金字塔；开启 SSR（默认 Hi-Z 加速）时改为输出 16×16 tile 深度范围供 SSR 使用。
+6. **Hi-Z 全金字塔始终有侧效应**：在 BasePass 之后基于最终深度构建；关闭 SSR 时仍会构建 R32Float 全金字塔，开启 SSR（默认 Hi-Z 加速）时改为输出 16×16 tile 深度范围供 SSR 使用。
 7. **Motion Blur 数据来源**：使用深度重建 + `MATRIX_PrevVP` 计算速度，不读取 `GBufferD` 的运动矢量；配置项未通过 `SceneManager` 暴露。
 8. **未消费的 G-Buffer 通道**：`GBufferB.g` 固定写入 0.5；`GBufferD`（运动矢量）当前写入但无人读取。
 9. **FrameGraph 顺序执行**：Pass 按声明顺序执行，无自动拓扑重排与异步计算队列调度；`PassNode` 的 `mEnableAsyncCompute` 尚未接入执行器。
