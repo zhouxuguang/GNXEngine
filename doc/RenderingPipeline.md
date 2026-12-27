@@ -132,7 +132,7 @@ flowchart TB
 
     subgraph G1["几何 / 深度前置"]
         DEPTH["DepthPass<br/>PreDepth · Depth32Float 全分辨率<br/>只写深度 · Reverse-Z<br/>只画 Phase 1 可见（间接绘制）"]
-        SHADOW["ShadowMapPass<br/>2048×2048 · 光源正交相机<br/>只画 castShadow 网格 (可选，默认开)"]
+        SHADOW["ShadowMapPass<br/>最多 4 槽 · 方向光正交 2048 / 聚光灯透视 1024<br/>只画 castShadow 网格 (可选，默认开)"]
         CULL2["遮挡剔除 Phase 2 · Compute<br/>(可选，GNX_OCCLUSION_CULL=0 关闭)<br/>用当前帧 Hi-Z 复测 · 合并可见性"]
     end
 
@@ -184,7 +184,7 @@ flowchart TB
 | 0 | `SceneCull` Phase 1（`SceneCullingPass`） | Compute（FrameGraph 外直接录制） | 世界 AABB、视锥平面、上一帧 Hi-Z | 间接命令 `instanceCount` | 按 submesh | `GNX_GPU_CULL != 0`；在 PreDepth 前执行 |
 | 1 | `TerrainCull`（`TerrainCullPass`） | Compute | patch meta、相机、视锥 | IndirectArgs（FrameGraph 瞬态缓冲） | 按地形 patch | GPU-driven 地形且非 Mesh Shader 地形 |
 | 2 | `DepthPass`（`DepthRenderer`） | Graphics（仅深度） | 静态/蒙皮/地形/DeferredGeometry（Phase 1 可见） | `DepthTexture` | 全分辨率 `Depth32Float` | 始终执行（核心） |
-| 3 | `ShadowMapPass`（`ShadowMapModule`） | Graphics（仅深度） | `castShadow` 网格、主方向光、主相机 | `ShadowMap` | 2048×2048 `Depth32Float` | `mEnableOptionalPasses` && 有方向光 && `GNX_DISABLE_SHADOW != 1` |
+| 3 | `ShadowMapPass`（`ShadowMapModule`） | Graphics（仅深度） | `castShadow` 网格、标记投影的方向光/聚光灯（最多 4 盏） | 槽位 0..3 的 `ShadowMap` | 方向光 2048×2048 / 聚光灯 1024×1024 `Depth32Float` | `mEnableOptionalPasses` && 有投影灯 && `GNX_DISABLE_SHADOW != 1` |
 | 4 | `OcclusionHZBCull` Phase 2（`SceneCullingPass`） | Compute | Phase 1 深度、当前帧 Hi-Z（`SceneCullingPass` 自生成） | 更新间接命令（合并最终可见性） | 按 submesh | GPU 剔除 + 遮挡剔除开启且 Hi-Z 就绪 |
 | 5 | `BasePass`（`GBufferRenderer`） | Graphics（MRT） | 网格 + 材质 + PreDepth 深度 | `SceneColor(RT0)`、`GBufferA/B/C/D` 与最终深度 | RT0 RGBA16Float · A R10G10B10A2 · B RGBA8 · C SRGB8_ALPHA8 · D RGBA16Float | 始终执行（核心） |
 | 6 | `HiZPass` | Compute | BasePass 后的最终深度 | `Hi-Z` 纹理 | SSR 模式：`ceil(w/16)×ceil(h/16)` `RG32Float`（1 层 min/max 深度范围）；否则以 `w/2 × h/2` 为首层、逐级 2×2 降采样的 `R32Float` 深度金字塔（多 mip） | `mEnableOptionalPasses` |
@@ -239,7 +239,7 @@ flowchart LR
         L2["gGBufferB → metallic / roughness"]
         L3["gGBufferC → albedo / AO"]
         L4["gDepth → ReconstructWorldPosition"]
-        L5["gSSAO · gShadowMap · IBL 三张纹理"]
+        L5["gSSAO · gShadowMap0..3 · IBL 三张纹理"]
     end
 
     P0 --> L0
@@ -258,7 +258,7 @@ flowchart LR
 | `cbPerCamera` | `RenderParameter.h` | P/InvP/V/InvV/VP/InvVP、`MATRIX_PrevVP`、`MATRIX_PrevInvVP`、相机世界坐标、投影/屏幕/ZBuffer 参数、6 个视锥平面 | `cbPerCamera` |
 | `cbPerObject` | `RenderParameter.h` | `MATRIX_M`、`MATRIX_M_INV`、`MATRIX_Normal`（每节点缓存 UBO） | `cbPerObject` |
 | `cbLighting` | `RenderParameter.h` | `WorldSpaceLightPos`（w=0 方向光方向，w=1 点/聚光位置）、`Strength`、`LightColor`、`FalloffStart/End`、`SpotPower` | `cbLighting` |
-| `cbShadow` | `RenderParameter.h` | `LightView`、`LightProj`（Reverse-Z 正交）、`ShadowMapSize`、`ShadowParams`、`ShadowFlags` | `cbShadow` |
+| `cbShadow` | `RenderParameter.h` | `Slots[4]`：每槽 `LightView`、`LightProj`（Reverse-Z 正交/透视）、`ShadowMapSize`、`ShadowParams`、`ShadowFlags`（启用、投影类型、阴影权重）、`ShadowDepth`（近/远平面、深度范围倒数、单位深度纹素宽度） | `cbShadow` |
 | `cbSkinned` | `GNXEngineVariables.hlsl` | `pose[120]`（GPU 蒙皮） | `cbSkinned` |
 | `cbSSAOParams` | `SSAOPass.cpp` | `samples[64]`、噪声缩放、radius、bias、kernelSize | `cbSSAOParams` |
 | `cbSSRParams` | `SSRPass.cpp` | `traceParams`、`fadeParams`、`hiZParams` | `cbSSRParams` |
@@ -302,20 +302,20 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    A["主方向光方向 + 主相机目标点"] --> B["构造光源正交相机<br/>覆盖半径 6.0 · 距离 12"]
-    B --> C["ShadowMapPass<br/>2048×2048 Depth32Float<br/>仅 castShadow 网格"]
-    C --> D["DeferredLighting · ComputePCSSShadow"]
-    D --> E1["1. 世界坐标 → 光源 NDC<br/>法线/深度偏移"]
-    E1 --> E2["2. Blocker 搜索 16 taps<br/>求平均遮挡深度"]
-    E2 --> E3["3. 估算半影 → PCF 半径"]
-    E3 --> E4["4. PCF 24 taps<br/>输出可见度 0..1"]
+    A["ClusteredLightGrid::Build<br/>方向光优先，最多 4 盏"] --> B["正交太阳光 / 透视聚光灯"]
+    B --> C["每槽独立相机 UBO 和 Depth32Float<br/>聚光灯按自身视锥剔除静态投射体"]
+    C --> D["DeferredLighting 和 TransparentGeometry<br/>通过 params.w 选择阴影图"]
+    D --> E["ShadowSampling.hlsl<br/>裁剪范围检查和接收面偏移"]
+    E --> F["16 点搜索遮挡物<br/>无遮挡时直接返回"]
+    F --> G["按平均遮挡深度估算半影<br/>16 点 PCF，按权重混合可见度"]
 ```
 
-- 投影矩阵为手动构造的 Reverse-Z 正交矩阵，光源相机以主相机目标点为中心。
-- 阴影采样对 UV 做 Y 翻转（与全屏三角形模块的 `TEXCOORD_FLIP` 约定一致）；penumbra 按正交投影估算（与遮挡距离和阴影分辨率成正比，不除以 blocker 深度）。
-- 仅主方向光（场景中第一个 `DirectionLight`）参与阴影；点光/聚光当前无阴影。
-- 运行时可通过 `GNX_DISABLE_SHADOW=1` 关闭阴影渲染（光照阶段仍绑定占位纹理与 flags=0）。
-- 未启用时 `DeferredLightingPass` 绑定 1×1 占位纹理，避免 Metal 绑定校验失败。
+- 通过 `SceneManager::CreateLight` 创建的**第一盏方向光**默认投影，可用 `setCastShadow(false)` 关闭。聚光灯需要调用 `setCastShadow(true)`。无效方向、无效照射半径或零阴影权重的灯不占槽位。`ClusteredLightGrid::Build` 在按视深排序前分配槽位，方向光优先，同类型按声明顺序排列。`cbLightEntry.params.w` 保存槽位加一，0 表示无阴影。超出 4 个槽位的灯继续贡献直接光。
+- **方向光**按不透明网格的世界包围盒构造 2048×2048 的 Reverse-Z 正交投影，中心对齐纹素。接收面按归一化深度比较。
+- **聚光灯**使用 1024×1024 的 Reverse-Z 透视投影。投影与光照共用 `SpotLight::getShadowConeCos()`。外锥取轴心光强 1% 处，半角最大 70°。`SceneLights.hlsl` 在圆锥边缘平滑衰减至零，阴影图每边再留 8 个纹素。远平面取实际照射半径，近、远距离和单位深度的纹素宽度写入 `ShadowDepth`。
+- 仅把开启 `castShadow` 的网格作为**投射体**。聚光灯按灯光视锥测试静态网格，保留主相机外可能投影的物体。缺少有效包围盒或存在骨骼变形时保守保留。透明混合网格只接收阴影，镂空网格按 Alpha Mask 写入深度。
+- 延迟光照和半透明的**阴影采样**共享 `cbShadowSlot` 和 `ShadowSampling.hlsl`。透视偏移按接收面的世界纹素宽度换算，遮挡物深度线性化后按相似三角形求半影。搜索和过滤使用固定的单位圆盘，包含中心点，图外采样视为无遮挡。`setShadowSoftness` 只控制阴影混合权重，0 为全亮，1 为完整阴影。
+- 要**对比同一灯位的阴影效果**，启动时设置 `GNX_DISABLE_SHADOW=1` 可跳过阴影图生成并保持光锥和光照参数一致。两条路径均为关闭的槽位写入 `ShadowFlags.x = 0`，绑定占位纹理以满足 Metal 校验。
 
 ### 6.4 Hi-Z
 
@@ -377,7 +377,7 @@ ctest --test-dir build -C Release -R '^test_clustered_lighting$' --output-on-fai
 - 深度以**只读深度附件**方式传入（同时绑定为 `gDepth` 纹理用于世界坐标重建）。
 - 光照模型：
   - 直接光：Cook-Torrance GGX（电介质 F0=0.04，金属 F0=baseColor，按 metallic 混合漫反射/镜面）。
-  - 阴影：主方向光分支调用 PCSS（`_ShadowFlags.x > 0.5`）。
+  - 阴影：带阴影槽位的光源按 `L.params.w` 取对应槽位调用 PCSS（`_ShadowSlots[slot].ShadowFlags.x > 0.5`）。
   - IBL：`irradianceMap`（漫反射）、`prefilteredMap`（按 perceptual roughness 映射 mip lod）、`brdfLUT`（N·V 与 roughness 查表），统一强度 0.8，并乘 AO。
   - 环境遮蔽：SSAO 影响 IBL 漫反射项；RT3.a 的 AO 乘入 IBL。
 - `unlit` 直通：检测到 `GBufferB.a > 0.99` 时直接返回 `float4(emissive, 0.0)`，alpha=0 作为 `TonemapSceneColor` 的标记（只做 gamma，不走 ACES）。
@@ -425,7 +425,7 @@ flowchart LR
 - 算法：加权混合有序无关透明（McGuire & Bavoil 2013）：`TransparentGeometry`（累积 accum + 揭示 revealage）与 `TransparentComposite`（合成）两个 Pass。
 - 透射材质通过 `Material::SetTransmission` 设置折射率与 RGB 吸收系数。折射率大于 1 时，菲涅耳反射决定表面遮挡比例。第二个渲染目标的 A 通道保留透过率连乘，RGB 累加光学厚度 `τ`，合成时用 `exp(-τ)` 衰减背景。闭合网格按正反面距离差计算光程，开放薄片可指定 `sheetThickness`。
 - 仅当材质启用 `refractionDistance` 时，额外的 RG16F 目标累加折射方向在屏幕上的 UV 偏移。合成阶段用偏移采样不透明背景，无法还原多层介质之间的连续折射。
-- 前向 PBR：Cook-Torrance GGX 直接光 + 可选 IBL + 可选主方向光阴影，与延迟光照同一套 BRDF。
+- 前向 PBR：Cook-Torrance GGX 直接光 + 可选 IBL + 可选多槽位阴影，与延迟光照同一套 BRDF。
 - 深度：只读不透明深度（不写深度），保证半透明物体只绘制在不透明表面之前。
 - 触发条件：场景收集到半透明网格（`CollectMeshesRecursive` 按 `material->IsTransparent()` 分流到 `transparentItems`）。
 
@@ -589,7 +589,7 @@ flowchart LR
 | 延迟渲染核心链路 | 开 | 固定（`SceneManager` 默认 `RenderPath::Deferred`） | PreDepth / BasePass / Lighting / Present |
 | 分簇光照 | 开 | `GNX_CLUSTERED_LIGHTING=0` 关闭 | 延迟光照和半透明都改为遍历全部光源，便于对照 |
 | 可选 Pass 总开关 | 开 | `SceneManager::SetDeferredOptionalPassesEnabled(bool)` | 关闭后跳过 ShadowMap / Hi-Z / SSAO / SSR / MotionBlur 等可选 Pass |
-| 阴影 ShadowMap + PCSS | 开 | 环境变量 `GNX_DISABLE_SHADOW=1` 关闭 | 受可选 Pass 总开关控制；仅主方向光 |
+| 阴影 ShadowMap + PCSS | 开 | 环境变量 `GNX_DISABLE_SHADOW=1` 关闭 | 受可选 Pass 总开关控制；方向光 + 聚光灯，最多 4 槽 |
 | SSAO | 开（随可选 Pass） | 无单独开关；关闭可选 Pass 即关闭 | 默认半分辨率 24 采样；`GNX_SSAO_REFERENCE=1` 全分辨率 64 采样 |
 | Hi-Z | 开（随可选 Pass） | SSR 加速可用 `GNX_SSR_HIZ=0` 关闭 | 关闭后 SSR 直接采样深度，不做 tile 深度范围加速 |
 | SSR | 关 | `SceneManager::SetSSREnabled(true)` / `DeferredSceneRenderer::SetSSREnabled(true)` | 需可选 Pass 与深度/GBufferA 有效 |
@@ -611,7 +611,7 @@ flowchart LR
 1. **仅延迟路径完整可用**：`SceneManager::Render` 的 `RenderPath::Deferred` 是默认且实际使用的路径；另一分支保留旧的递归前向渲染逻辑，但未接入 G-Buffer/后处理链。
 2. **半透明通道已接入**：半透明（`alphaMode=BLEND`）物体在延迟管线之后通过 `TransparentRenderer` 的 WBOIT（加权混合有序无关透明）前向渲染，支持 IBL 与阴影；玻璃/水/酒等材质已能正确显示。
 3. **分簇光照的开销** 随可见灯数、屏幕块数和深度层数增长。XY 掩码超过 32 MiB 时，分块边长逐次翻倍，保留所有光源。大量影响球同时覆盖同一片元时，仍需逐灯计算。更新引擎时需同步重新编译 `DeferredLighting` 和 `TransparentGeometry`，桌面端构建 `bistro` 目标即可生成对应资源。
-4. **阴影限制**：仅主方向光；正交覆盖范围为中心半径 6.0 的固定盒（以主相机目标点为中心）；ShadowMap 固定 2048×2048。
+4. **阴影限制**：最多 4 个投影槽位（方向光优先、聚光灯其次，仅 `castShadow=true` 的灯）；方向光用固定世界 AABB 正交 2048×2048，聚光灯用透视 1024×1024；点光源与立方体阴影暂不支持。
 5. **SSAO 无独立开关**：目前只受 `mEnableOptionalPasses` 总开关控制；默认半分辨率，需要全分辨率时设置 `GNX_SSAO_REFERENCE=1`（64 采样，开销明显更高）。
 6. **Hi-Z 全金字塔始终有侧效应**：在 BasePass 之后基于最终深度构建；关闭 SSR 时仍会构建 R32Float 全金字塔，开启 SSR（默认 Hi-Z 加速）时改为输出 16×16 tile 深度范围供 SSR 使用。
 7. **Motion Blur 数据来源**：使用深度重建 + `MATRIX_PrevVP` 计算速度，不读取 `GBufferD` 的运动矢量；配置项未通过 `SceneManager` 暴露。
