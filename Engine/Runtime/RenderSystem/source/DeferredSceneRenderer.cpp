@@ -287,14 +287,6 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
             frameGraph, commandBuffer, meshItems, skinnedMeshItems);
     }
 
-    // Hi-Z Pass（在PreDepth之后、BasePass之前）
-    HiZOutput hiZOutput;
-    if (mEnableOptionalPasses && depthResource != -1)
-    {
-        hiZOutput = BuildHiZPass(frameGraph, commandBuffer, depthResource);
-        mLastHiZOutput = hiZOutput;
-    }
-
     // 两阶段 Hi-Z 遮挡剔除（Phase 2）：用 Phase 1 深度生成当前帧 Hi-Z 并复测被遮挡物体，
     // 合并后的可见列表供 PreDepth/BasePass 使用；Phase 2 新可见的不透明物体由 BasePass
     // 的 GreaterEqual + depth write PSO 直接补画并写回深度（省去独立的二次 PreDepth Pass）。
@@ -310,6 +302,16 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
         frameGraph, commandBuffer, meshItems, skinnedMeshItems, cameraUBO, depthResource, deferredGeometry, terrainItems, frustum);
     if (gbufferData.depthTexture != -1)
         depthResource = gbufferData.depthTexture;
+
+    // Hi-Z Pass（在 BasePass 之后，消费最终深度）
+    // SSR 开启时生成 16×16 tile min/max 深度范围，必须与 SSR 追踪所用的 gDepth 完全一致；
+    // 若提前到 PreDepth 之后，Phase 2 遮挡补画写回深度会导致 tile 范围与 gDepth 失配。
+    HiZOutput hiZOutput;
+    if (mEnableOptionalPasses && depthResource != -1)
+    {
+        hiZOutput = BuildHiZPass(frameGraph, commandBuffer, depthResource);
+        mLastHiZOutput = hiZOutput;
+    }
 
     // SSAO Pass（在G-Buffer之后、DeferredLighting之前）
     SSAOOutput ssaoOutput = RenderSSAOPass(frameGraph, commandBuffer, gbufferData, depthResource, cameraUBO);
@@ -341,9 +343,11 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
             : RenderAtmospherePass(frameGraph, commandBuffer, skyboxResult, depthResource, cameraUBO, mAtmosphere);
     }
 
-    // SSR Pass（在光照和天空盒之后、后处理之前）
+    // SSR Pass（在光照、天空盒和大气之后、后处理之前）
+    // 追踪采样与未启用时的直通都使用 atmosphereResult，避免读过期 skyboxResult
+    // 或丢弃大气散射结果。
     FrameGraphResource reflectedResult = RenderSSRPass(
-        frameGraph, commandBuffer, gbufferData, skyboxResult, atmosphereResult,
+        frameGraph, commandBuffer, gbufferData, atmosphereResult,
         depthResource, cameraUBO, hiZOutput);
 
     // Motion Blur Pass（在 SSR 之后、Present之前）
@@ -498,11 +502,10 @@ SSAOOutput DeferredSceneRenderer::RenderSSAOPass(FrameGraph& frameGraph, Command
 
 FrameGraphResource DeferredSceneRenderer::RenderSSRPass(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
                                                         const GBufferData& gbufferData, FrameGraphResource sceneColor,
-                                                        FrameGraphResource fallbackResult,
                                                         FrameGraphResource depthResource, UniformBufferPtr cameraUBO,
                                                         const HiZOutput& hiZOutput)
 {
-    FrameGraphResource result = fallbackResult;
+    FrameGraphResource result = sceneColor;
     if (!(mEnableOptionalPasses && mEnableSSR && mSSRPass && depthResource != -1 && gbufferData.gBufferA != -1))
         return result;
 

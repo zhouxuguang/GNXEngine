@@ -227,10 +227,9 @@ private:
                               UniformBufferPtr cameraUBO);
 
     /// 渲染 SSR Pass（可选）：惰性初始化配置并添加到 FrameGraph。
-    /// sceneColor 为 SSR 追踪输入；fallbackResult 为未启用时直接返回的颜色。
+    /// sceneColor 为大气之后的最终颜色，同时作为 SSR 追踪输入和未启用时的直通结果。
     FrameGraphResource RenderSSRPass(FrameGraph& frameGraph, CommandBufferPtr commandBuffer,
                                      const GBufferData& gbufferData, FrameGraphResource sceneColor,
-                                     FrameGraphResource fallbackResult,
                                      FrameGraphResource depthResource, UniformBufferPtr cameraUBO,
                                      const HiZOutput& hiZOutput);
 
