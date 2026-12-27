@@ -9,8 +9,31 @@
 #include "Runtime/BaseLib/include/LogService.h"
 #include <algorithm>
 #include <limits>
+#include <mutex>
 
 NS_RENDERSYSTEM_BEGIN
+
+namespace
+{
+// Bistro 室内的网格数已超过部分 Vulkan 设备的采样器上限。
+// 默认采样器不可变，可在同一设备上共享。弱引用不延长设备和采样器的生命周期。
+TextureSamplerPtr GetDefaultMeshSampler(const RenderDevicePtr& device)
+{
+    static std::mutex mutex;
+    static std::weak_ptr<RenderDevice> owner;
+    static std::weak_ptr<TextureSampler> cached;
+    std::lock_guard lock(mutex);
+    if (owner.lock() == device)
+    {
+        if (auto sampler = cached.lock())
+            return sampler;
+    }
+    auto sampler = device->CreateSamplerWithDescriptor(SamplerDesc{});
+    owner = device;
+    cached = sampler;
+    return sampler;
+}
+}
 
 Mesh::Mesh()
 {
@@ -91,23 +114,20 @@ void Mesh::ClearSubMeshInfos()
 
 void Mesh::SetUpBuffer()
 {
-    if (!GetRenderDevice())
+    const auto device = GetRenderDevice();
+    if (!device)
     {
         return;
     }
-    mVertexBuffer = GetRenderDevice()->CreateVertexBuffer(mVertexData.GetDataPtr(),
+    mVertexBuffer = device->CreateVertexBuffer(mVertexData.GetDataPtr(),
             (uint32_t)mVertexData.GetDataSize(), StorageModePrivate);
 
     if (!mIndices.empty())
     {
-        mIndexBuffer = GetRenderDevice()->CreateIndexBuffer(mIndices.data(),
+        mIndexBuffer = device->CreateIndexBuffer(mIndices.data(),
                 (uint32_t)mIndices.size() * sizeof(uint32_t));
     }
-    //mIndiceCount = (uint32_t)mIndices.size();
-
-    SamplerDesc samplerDescriptor;
-    samplerDescriptor.filterMip = MIN_LINEAR_MIPMAP_LINEAR;
-    mTextureSampler = GetRenderDevice()->CreateSamplerWithDescriptor(samplerDescriptor);
+    mTextureSampler = GetDefaultMeshSampler(device);
 
     ComputeSubMeshBounds();
 }
