@@ -34,12 +34,16 @@ struct SSRParams
     uint32_t width = 1;
     uint32_t height = 1;
     FrameGraphResource sceneColor = -1;
-    FrameGraphResource gBufferA = -1; // encoded world normal + roughness
-    FrameGraphResource gBufferB = -1; // metallic + perceptual roughness
-    FrameGraphResource gBufferC = -1; // albedo
+    FrameGraphResource gBufferA = -1; // encoded world normal
+    FrameGraphResource gBufferB = -1; // metallic + perceptual roughness(b) + unlit flag(a)
+    FrameGraphResource gBufferC = -1; // albedo + ao(a)
     FrameGraphResource depthTexture = -1;
     UniformBufferPtr cameraUBO = nullptr;
     FrameGraphResource depthRangeTiles = -1;
+    // IBL 镜面替换用：与 DeferredLightingPass 相同的预过滤环境图与 BRDF LUT。
+    // 两者均有效时 Composite 按置信度用 SSR 替换镜面 IBL，避免反射能量双计。
+    RCTexturePtr prefilteredMap = nullptr;
+    RCTexturePtr brdfLUT = nullptr;
 };
 
 struct SSROutput
@@ -68,6 +72,9 @@ private:
     GraphicsPipelinePtr mCompositePipeline = nullptr;
     TextureSamplerPtr mPointSampler = nullptr;
     TextureSamplerPtr mLinearSampler = nullptr;
+    TextureSamplerPtr mIBLCubeSampler = nullptr;
+    RCTextureCubePtr mFallbackTextureCube = nullptr;
+    RCTexture2DPtr mFallbackTexture2D = nullptr;
     UniformBufferPtr mParamsUBO = nullptr;
     bool mInitialized = false;
     uint32_t mWidth = 1;

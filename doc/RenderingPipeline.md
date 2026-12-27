@@ -194,7 +194,7 @@ flowchart TB
 | 10 | `Skybox_Pass` | Graphics | 光照结果、深度 | 原地写入当前颜色（版本重命名） | 全分辨率 HDR | 场景存在 `SkyBoxNode`（`SceneManager` 默认持有） |
 | 11 | `Atmosphere_Pass` / `PlanetAtmosphere_Pass` | Graphics | 当前颜色、深度 | 原地覆盖颜色 / 新输出 | 同当前颜色 | 场景存在已初始化且 `IsReadyForRendering()` 的 `AtmosphereComponent` |
 | 12 | `SSRPass_Trace` | Graphics 全屏 | SceneColor、GBufferA/B、深度、Hi-Z tiles（可选） | `SSR_Reflection` | 全分辨率 `RGBA16Float` | `mEnableOptionalPasses` && `SetSSREnabled(true)` && 深度/GBufferA 有效 |
-| 13 | `SSRPass_Composite` | Graphics 全屏 | SceneColor、`SSR_Reflection`、GBufferA/B/C、深度 | SSR 合成结果 | 全分辨率 `RGBA16Float` | 同上 |
+| 13 | `SSRPass_Composite` | Graphics 全屏 | SceneColor、`SSR_Reflection`、GBufferA/B/C、深度、IBL prefiltered + BRDF LUT（可选） | SSR 合成结果 | 全分辨率 `RGBA16Float` | 同上 |
 | 14 | `MotionBlurPass` | Graphics 全屏 | 当前颜色、深度、相机 UBO（含 PrevVP） | `MotionBlur_Result` | 全分辨率 `RGBA16Float` | `mEnableOptionalPasses` && `SetMotionBlurEnabled(true)` |
 | 15 | `TransparentPass`（`TransparentRenderer`） | Graphics（WBOIT） | 半透明网格、不透明颜色、深度、光源、IBL/阴影（可选） | 合成后的场景色 | 全分辨率 HDR | 存在半透明（`alphaMode=BLEND`）网格 |
 | 16 | `VtFeedbackPass`（`FeedbackRenderer`） | Graphics | VT 静态网格 / VT 地形、cameraUBO、feedbackUBO | 导入的 `VtFeedback`（R32Uint）+ 内部深度 | 降分辨率 `w/scale × h/scale`（`SceneManager::AddVTManager` 默认 `feedbackScale=16`） | 存在 VTManager 且有匹配物体 |
@@ -403,13 +403,14 @@ flowchart LR
     SC --> B
     A --> B
     G --> B
-    C["GBufferC albedo"] --> B
+    C["GBufferC albedo + AO"] --> B
+    IBL["IBL prefiltered + BRDF LUT (可选)"] --> B
 ```
 
 - 触发条件：`mEnableOptionalPasses` && `SetSSREnabled(true)` && 深度与 GBufferA 有效。
 - Trace：视空间固定步长追踪 + 二分细化；`maxRayDistance=80`、`stepLength=0.35`、`thickness=0.4`、`maxSteps=128`、`binarySearchSteps=5`、`maxRoughness=0.8`（高于此粗糙度跳过）。
 - Hi-Z 加速：使用 `SSRHiZGeneration` 生成的 16×16 tile min/max 深度范围跳过无命中步进；`GNX_SSR_HIZ=0` 关闭加速（退化为直接采样深度）。
-- Composite：结合 SceneColor、反射纹理与 G-Buffer 做权重/深度融合；跳过 unlit 表面并透传 SceneColor.alpha 标记，输出后续 Pass 使用的场景色。
+- Composite：跳过 unlit 表面并透传 SceneColor.alpha 标记。场景启用 IBL 时，按与 `ComputeIBL` 相同的 BRDF 权重复算镜面 IBL，用 SSR 命中结果按置信度**替换**镜面 IBL（`scene + (ssrSpecular - iblSpecular) * mixWeight`），避免反射能量双计；未启用 IBL 时沿用加性近似。`mixWeight` 直接使用 Trace 输出的 confidence（已含 edge/distance/angle/roughness fade）与强度系数。
 
 ### 6.10 Motion Blur
 

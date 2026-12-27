@@ -20,7 +20,7 @@ struct cbSSRParams
 {
     mathutil::simd_float4 traceParams; // max distance, step length, thickness, max steps
     mathutil::simd_float4 fadeParams;  // edge fade, max roughness, intensity, binary steps
-    mathutil::simd_float4 hiZParams;   // depth dimensions, enable Hi-Z, unused
+    mathutil::simd_float4 hiZParams;   // depth dimensions, enable Hi-Z, enable IBL replacement
 };
 }
 
@@ -61,6 +61,35 @@ void SSRPass::CreatePipelines()
     linearDesc.wrapS = CLAMP_TO_EDGE;
     linearDesc.wrapT = CLAMP_TO_EDGE;
     mLinearSampler = RenderCore::GetRenderDevice()->CreateSamplerWithDescriptor(linearDesc);
+
+    // 与 DeferredLightingPass 一致：IBL 预过滤 cubemap 按 roughness 采样 mip。
+    SamplerDesc iblSamplerDesc;
+    iblSamplerDesc.filterMin = MIN_LINEAR;
+    iblSamplerDesc.filterMag = MAG_LINEAR;
+    iblSamplerDesc.filterMip = MIN_LINEAR_MIPMAP_LINEAR;
+    iblSamplerDesc.wrapS = CLAMP_TO_EDGE;
+    iblSamplerDesc.wrapT = CLAMP_TO_EDGE;
+    iblSamplerDesc.wrapR = CLAMP_TO_EDGE;
+    iblSamplerDesc.maxLod = 12;
+    mIBLCubeSampler = RenderCore::GetRenderDevice()->CreateSamplerWithDescriptor(iblSamplerDesc);
+
+    // 未设置 IBL 时绑定黑色占位纹理，满足 Metal 的纹理槽位校验。
+    const uint8_t blackPixel[4] = {0, 0, 0, 255};
+    const Rect2D region(0, 0, 1, 1);
+    mFallbackTexture2D = RenderCore::GetRenderDevice()->CreateTexture2D(
+        kTexFormatRGBA8, TextureUsage::TextureUsageShaderRead, 1, 1, 1);
+    if (mFallbackTexture2D)
+        mFallbackTexture2D->ReplaceRegion(region, 0, blackPixel, sizeof(blackPixel));
+    mFallbackTextureCube = RenderCore::GetRenderDevice()->CreateTextureCube(
+        kTexFormatRGBA8, TextureUsage::TextureUsageShaderRead, 1, 1, 1);
+    if (mFallbackTextureCube)
+    {
+        for (uint32_t face = 0; face < 6; ++face)
+        {
+            mFallbackTextureCube->ReplaceRegion(
+                region, 0, face, blackPixel, sizeof(blackPixel), sizeof(blackPixel));
+        }
+    }
 }
 
 SSROutput SSRPass::AddToFrameGraph(
@@ -79,9 +108,16 @@ SSROutput SSRPass::AddToFrameGraph(
     shaderParams.fadeParams = mathutil::make_simd_float4(
         mConfig.edgeFade, mConfig.maxRoughness, mConfig.intensity,
         static_cast<float>(mConfig.binarySearchSteps));
+    const bool hasIBL = params.prefilteredMap && params.brdfLUT;
     shaderParams.hiZParams = mathutil::make_simd_float4(
-        params.width, params.height, params.depthRangeTiles != -1 ? 1.0f : 0.0f, 0.0f);
+        params.width, params.height, params.depthRangeTiles != -1 ? 1.0f : 0.0f,
+        hasIBL ? 1.0f : 0.0f);
     mParamsUBO->SetData(&shaderParams, 0, sizeof(shaderParams));
+
+    RCTexturePtr prefilteredMap = params.prefilteredMap;
+    if (!prefilteredMap) prefilteredMap = mFallbackTextureCube;
+    RCTexturePtr brdfLUT = params.brdfLUT;
+    if (!brdfLUT) brdfLUT = mFallbackTexture2D;
 
     struct TraceData
     {
@@ -218,6 +254,11 @@ SSROutput SSRPass::AddToFrameGraph(
             encoder->SetFragmentTextureAndSampler("gGBufferB", b.texture, mPointSampler);
             encoder->SetFragmentTextureAndSampler("gGBufferC", c.texture, mPointSampler);
             encoder->SetFragmentTextureAndSampler("gDepth", depth.texture, mPointSampler);
+            if (prefilteredMap)
+                encoder->SetFragmentTextureAndSampler(
+                    "texEnvMap", prefilteredMap, mIBLCubeSampler ? mIBLCubeSampler : mLinearSampler);
+            if (brdfLUT)
+                encoder->SetFragmentTextureAndSampler("texBRDF_LUT", brdfLUT, mLinearSampler);
             encoder->DrawPrimitives(PrimitiveMode_TRIANGLES, 0, 3);
             encoder->EndEncode();
         });

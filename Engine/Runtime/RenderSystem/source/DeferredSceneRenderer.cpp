@@ -534,6 +534,11 @@ FrameGraphResource DeferredSceneRenderer::RenderSSRPass(FrameGraph& frameGraph, 
         params.depthRangeTiles = hiZOutput.hiZTexture;
     params.depthTexture = depthResource;
     params.cameraUBO = cameraUBO;
+    if (mIBLPrefilteredMap && mIBLBRDFLUT)
+    {
+        params.prefilteredMap = mIBLPrefilteredMap;
+        params.brdfLUT = mIBLBRDFLUT;
+    }
     result = mSSRPass->AddToFrameGraph("SSRPass", frameGraph, commandBuffer, params).result;
     return result;
 }
