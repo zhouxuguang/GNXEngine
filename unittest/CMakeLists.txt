@@ -57,3 +57,9 @@ set_property(TARGET test_bugfixes PROPERTY FOLDER "unittest")
 source_group("Source Files" FILES test_bugfixes.cpp)
 
 add_test(NAME test_bugfixes COMMAND test_bugfixes)
+
+add_executable(test_clustered_lighting test_clustered_lighting.cpp)
+target_link_libraries(test_clustered_lighting PRIVATE Catch2::Catch2WithMain GNXEngine)
+target_compile_definitions(test_clustered_lighting PRIVATE MATH3D_EXPORTS)
+set_property(TARGET test_clustered_lighting PROPERTY FOLDER "unittest")
+add_test(NAME test_clustered_lighting COMMAND test_clustered_lighting)

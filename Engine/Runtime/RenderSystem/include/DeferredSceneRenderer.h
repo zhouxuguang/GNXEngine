@@ -13,6 +13,7 @@
 #include "DepthRenderer.h"
 #include "ShadowMapModule.h"
 #include "DeferredLightingPass.h"
+#include "ClusteredLightGrid.h"
 #include "HiZPass.h"
 #include "SSAOPass.h"
 #include "SSRPass.h"
@@ -268,6 +269,8 @@ private:
     bool mEnableGPUCulling = true;                     // 环境变量 GNX_GPU_CULL=0 可关闭（回退原路径）
     bool mEnableOcclusionCulling = true;               // 环境变量 GNX_OCCLUSION_CULL=0 关闭两阶段遮挡剔除
     DeferredLightingPassPtr mDeferredLightingPass = nullptr;
+    ClusteredLightGrid mLightGrid;
+    bool mEnableClusteredLighting = true;
     struct LightFrame
     {
         SceneLightGrid grid;

@@ -42,9 +42,8 @@ SamplerState gGBufferCSam;
 Texture2D gGBufferD;  // Position
 SamplerState gGBufferDSam;
 
-// 或者从深度重建位置
+// 从单个像素的深度重建位置和选择 Z 层，避免在几何边缘混合不同深度。
 Texture2D gDepth;
-SamplerState gDepthSam;
 
 // SSAO纹理
 Texture2D gSSAO;
@@ -359,11 +358,17 @@ float4 PS(VertexOut pin) : SV_Target0
 
     // The unlit geometry path stores linear image color in SceneColor and marks RT2.a.
     // Alpha 0 carries the unlit presentation mode to the final post-process pass.
-    if (metallicSpecularRoughness.a > 0.99)
-        return float4(emissive, 0.0);
-    
+    bool unlit = metallicSpecularRoughness.a > 0.99;
+    float depth = gDepth.Load(int3(pin.PosH.xy, 0)).r;
+#ifdef USE_REVERSE_Z
+    // 清屏深度对应无限远，不能用于位置重建或对数分层。
+    if (unlit || depth <= 0.0)
+#else
+    if (unlit)
+#endif
+        return float4(emissive, unlit ? 0.0 : 1.0);
+
     // 从深度重建顶点世界坐标
-    float depth = gDepth.Sample(gDepthSam, pin.texCoord).r;
     float4 position;
     position.xyz = ReconstructWorldPosition(pin.texCoord, depth);
     position.w = 1.0;
@@ -373,10 +378,11 @@ float4 PS(VertexOut pin) : SV_Target0
                             float4(metallicSpecularRoughness.r, baseColorAO.a, 0.0f, 0.0f), position);
     
     float3 Lo = float3(0.0, 0.0, 0.0);
-    uint2 range = LightRange(pin.PosH.xy);
-    for (uint i = range.x; i < range.y; ++i)
+    LightIterator lights = BeginLights(pin.PosH.xy, LinearEyeDepth(depth));
+    uint lightIndex;
+    while (NextLight(lights, lightIndex))
     {
-        LightEntry L = gLights[gLightTiles[i]];
+        LightEntry L = gLights[lightIndex];
         float3 lightDir;
         float attenuation = LightAttenuation(L, gBufferData.position, lightDir);
         if (attenuation <= 0.0)

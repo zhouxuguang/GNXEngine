@@ -79,16 +79,16 @@ struct cbLightEntry
 };
 static_assert(sizeof(cbLightEntry) == 4 * sizeof(float) * 4);
 
-// 延迟光照和半透明共用同一帧的光源及屏幕分块索引。
+// 延迟光照和半透明共用同一帧的光源、屏幕分块和对数深度分层。
 struct SceneLightGrid
 {
     RenderCore::RCBufferPtr lights;
-    RenderCore::RCBufferPtr tiles;
+    RenderCore::RCBufferPtr clusters;
 
     void Bind(const RenderCore::RenderEncoderPtr& encoder) const
     {
         encoder->SetStorageBuffer("gLights", lights, RenderCore::ShaderStage_Fragment);
-        encoder->SetStorageBuffer("gLightTiles", tiles, RenderCore::ShaderStage_Fragment);
+        encoder->SetStorageBuffer("gLightGrid", clusters, RenderCore::ShaderStage_Fragment);
     }
 };
 

@@ -92,7 +92,7 @@ struct DeferredLightingConfig
  * 负责从G-Buffer读取几何信息并计算场景光照：
  * - 支持方向光、点光源、聚光灯
  * - 支持PBR材质光照模型
- * - 可选Tile-Based光照优化
+ * - 屏幕分块和对数深度分层的多光源筛选
  */
 class RENDERSYSTEM_API DeferredLightingPass
 {

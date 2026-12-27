@@ -67,6 +67,9 @@ DeferredSceneRenderer::DeferredSceneRenderer()
     // 环境变量开关：GNX_OCCLUSION_CULL=0 关闭两阶段 Hi-Z 遮挡剔除（保留视锥剔除）
     const char* occlusionCull = std::getenv("GNX_OCCLUSION_CULL");
     mEnableOcclusionCulling = !occlusionCull || occlusionCull[0] != '0';
+    // 关闭时逐像素遍历所有光源，便于核对剔除结果。
+    const char* clustered = std::getenv("GNX_CLUSTERED_LIGHTING");
+    mEnableClusteredLighting = !clustered || clustered[0] != '0';
     // 环境变量开关：GNX_FXAA=1 开启 FXAA（可与 TAA 并存，用于对比/自动化验证）
     const char* fxaa = std::getenv("GNX_FXAA");
     mEnableFXAA = fxaa && fxaa[0] != '0';
@@ -1219,98 +1222,20 @@ ShadowMapModuleOutput DeferredSceneRenderer::RenderShadowMapPass(
 
 bool DeferredSceneRenderer::UpdateLightGrid(SceneManager& scene, const CameraPtr& camera)
 {
-    const auto& lights = scene.GetAllLights();
-    const uint32_t tileSize = lights.size() <= 4 ? std::max({mWidth, mHeight, 1u}) : 128u;
-    const uint32_t columns = std::max(1u, (mWidth + tileSize - 1) / tileSize);
-    const uint32_t rows = std::max(1u, (mHeight + tileSize - 1) / tileSize);
-    std::vector<std::vector<uint32_t>> tiles(columns * rows);
-    std::vector<cbLightEntry> entries;
-    entries.reserve(lights.size());
-    bool hasSun = false;
-    const auto vp = camera ? camera->GetProjectionMatrix() * camera->GetViewMatrix() : Matrix4x4f();
-    Frustumf frustum;
-    frustum.InitFrustum(vp, true);
-    for (const Light* light : lights)
-    {
-        if (!light)
-            continue;
-
-        const bool sun = light->getLightType() == Light::DirectionLight;
-        const bool spot = light->getLightType() == Light::SpotLight;
-        const auto position = sun ? static_cast<const DirectionLight*>(light)->getDirection() : light->getPosition();
-        const float radius = sun ? 0.0f : light->getFalloffEnd();
-        uint32_t left = 0, top = 0, right = columns - 1, bottom = rows - 1;
-        if (!sun && camera)
-        {
-            if (radius <= 0 || !frustum.IsSphereInFrustum(Spheref(position, radius)))
-                continue;
-
-            // 保守投影光源影响球的包围盒。跨过相机平面时覆盖全屏，片元再按距离判断。
-            left = columns - 1;
-            top = rows - 1;
-            right = bottom = 0;
-            for (int i = 0; i < 8; ++i)
-            {
-                const Vector4f corner(position.x + (i & 1 ? radius : -radius),
-                                      position.y + (i & 2 ? radius : -radius),
-                                      position.z + (i & 4 ? radius : -radius), 1.0f);
-                const auto clip = vp * corner;
-                if (clip.w <= 0.0f)
-                {
-                    left = top = 0;
-                    right = columns - 1;
-                    bottom = rows - 1;
-                    break;
-                }
-                const auto x = uint32_t(std::clamp(0.5f + 0.5f * clip.x / clip.w, 0.0f, 1.0f) * mWidth) / tileSize;
-                const auto y = uint32_t(std::clamp(0.5f - 0.5f * clip.y / clip.w, 0.0f, 1.0f) * mHeight) / tileSize;
-                left = std::min(left, x);
-                top = std::min(top, y);
-                right = std::max(right, std::min(x, columns - 1));
-                bottom = std::max(bottom, std::min(y, rows - 1));
-            }
-        }
-
-        const auto index = static_cast<uint32_t>(entries.size());
-        auto& entry = entries.emplace_back();
-        const auto& color = light->getColor();
-        entry.positionType = make_simd_float4(position.x, position.y, position.z, sun ? 0.0f : (spot ? 2.0f : 1.0f));
-        entry.color = make_simd_float4(color.x, color.y, color.z, 0.0f);
-        entry.params = make_simd_float4(light->getStrength().x, sun ? 0.0f : light->getFalloffStart(),
-                                        radius, sun && !hasSun ? 1.0f : 0.0f);
-        hasSun |= sun;
-        if (spot)
-        {
-            const auto& cone = *static_cast<const SpotLight*>(light);
-            const auto& dir = cone.getDirection();
-            entry.direction = make_simd_float4(dir.x, dir.y, dir.z, 0.0f);
-            entry.color.w = cone.getSpotPower();
-        }
-        for (uint32_t y = top; y <= bottom; ++y)
-            for (uint32_t x = left; x <= right; ++x)
-                tiles[y * columns + x].push_back(index);
-    }
-
-    // 表头、各分块起始偏移、末尾偏移、连续光源索引。空场景也绑定有效的 SSBO。
-    std::vector<uint32_t> indices(2 + tiles.size() + 1);
-    indices[0] = tileSize;
-    indices[1] = columns;
-    for (size_t i = 0; i < tiles.size(); ++i)
-    {
-        indices[2 + i] = static_cast<uint32_t>(indices.size());
-        indices.insert(indices.end(), tiles[i].begin(), tiles[i].end());
-    }
-    indices[2 + tiles.size()] = static_cast<uint32_t>(indices.size());
-    if (entries.empty())
-        entries.emplace_back();
+    ZoneScopedN("UpdateLightGrid");
+    mLightGrid.Build(scene.GetAllLights(), camera.get(), mEnableClusteredLighting);
 
     const auto upload = [](RCBufferPtr& buffer, const auto& values) {
+        // 按 4 KiB 扩容，避免相机移动令可见灯或 Z 层数略有增加时频繁重建 SSBO。
+        constexpr uint32_t pageSize = 4096;
         const size_t bytes = values.size() * sizeof(values.front());
-        if (bytes > UINT32_MAX)
+        if (bytes > UINT32_MAX - (pageSize - 1))
             return false;
         if (!buffer || buffer->GetSize() < bytes)
-            buffer = GetRenderDevice()->CreateBuffer(RCBufferDesc(static_cast<uint32_t>(bytes),
-                                                     RCBufferUsage::StorageBuffer, StorageModeShared));
+        {
+            const uint32_t capacity = (static_cast<uint32_t>(bytes) + pageSize - 1) & ~(pageSize - 1);
+            buffer = GetRenderDevice()->CreateBuffer(RCBufferDesc(capacity, RCBufferUsage::StorageBuffer, StorageModeShared));
+        }
         void* dst = buffer ? buffer->Map() : nullptr;
         if (!dst)
             return false;
@@ -1319,7 +1244,7 @@ bool DeferredSceneRenderer::UpdateLightGrid(SceneManager& scene, const CameraPtr
         return true;
     };
     auto& grid = mLightFrames[mLightFrame].grid;
-    return upload(grid.lights, entries) && upload(grid.tiles, indices);
+    return upload(grid.lights, mLightGrid.GetLights()) && upload(grid.clusters, mLightGrid.GetGrid());
 }
 
 void DeferredSceneRenderer::CollectMeshesRecursive(

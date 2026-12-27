@@ -359,8 +359,7 @@ DeferredLightingOutput DeferredLightingPass::AddToFrameGraph(
             renderEncoder->SetFragmentTextureAndSampler("gGBufferB", gBufferB.texture, mGBufferSampler);
             renderEncoder->SetFragmentTextureAndSampler("gGBufferC", gBufferC.texture, mGBufferSampler);
             renderEncoder->SetFragmentTextureAndSampler("gGBufferD", gBufferD.texture, mGBufferSampler);
-            // gDepthTexture: Position（从深度重建，这里绑定深度纹理）
-            renderEncoder->SetFragmentTextureAndSampler("gDepth", depthTexture.texture, mGBufferSampler);
+            renderEncoder->SetFragmentTextureAndSampler("gDepth", depthTexture.texture, nullptr);
             
             // SSAO 关闭时采样 1.0，保持原有环境光。
             renderEncoder->SetFragmentTextureAndSampler("gSSAO", ssaoTexture, mGBufferSampler);

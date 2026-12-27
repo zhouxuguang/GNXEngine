@@ -11,13 +11,70 @@ struct LightEntry
 };
 
 StructuredBuffer<LightEntry> gLights;
-StructuredBuffer<uint> gLightTiles;
+StructuredBuffer<uint> gLightGrid;
 
-uint2 LightRange(float2 pixel)
+// ClusteredLightGrid::Header, followed by Z bins and XY tile masks.
+// A bit denotes the same depth-sorted local light in both masks.
+struct LightIterator
 {
-    uint2 tile = uint2(pixel) / gLightTiles[0];
-    uint offset = 2 + tile.y * gLightTiles[1] + tile.x;
-    return uint2(gLightTiles[offset], gLightTiles[offset + 1]);
+    uint globalIndex;
+    uint globalCount;
+    uint tileOffset;
+    uint binOffset;
+    uint word;
+    uint endWord;
+    uint mask;
+};
+
+LightIterator BeginLights(float2 pixel, float viewDepth)
+{
+    LightIterator it = (LightIterator)0;
+    it.globalCount = gLightGrid[0];
+    uint words = gLightGrid[4];
+    if (words == 0)
+        return it;
+
+    uint tileShift = gLightGrid[1];
+    uint2 tileCount = uint2(gLightGrid[2], gLightGrid[3]);
+    uint2 tile = min(uint2(pixel) >> tileShift, tileCount - 1u);
+    uint binCount = gLightGrid[5];
+    float logNear = asfloat(gLightGrid[6]);
+    float binsPerOctave = float(gLightGrid[7]);
+    float slice = (log2(max(viewDepth, 1e-30)) - logNear) * binsPerOctave;
+    uint bin = uint(clamp(slice, 0.0, float(binCount - 1u)));
+
+    // Each Z bin starts with a half-open range of nonempty mask words.
+    const uint headerSize = 8u;
+    uint stride = 2u + words;
+    uint offset = headerSize + bin * stride;
+    it.word = gLightGrid[offset];
+    it.endWord = gLightGrid[offset + 1u];
+    it.binOffset = offset + 2u;
+    it.tileOffset = headerSize + binCount * stride + (tile.y * tileCount.x + tile.x) * words;
+    return it;
+}
+
+bool NextLight(inout LightIterator it, out uint lightIndex)
+{
+    // Directional lights (or all lights in the reference path) are a contiguous prefix.
+    if (it.globalIndex < it.globalCount)
+    {
+        lightIndex = it.globalIndex++;
+        return true;
+    }
+    while (it.mask == 0u && it.word < it.endWord)
+    {
+        it.mask = gLightGrid[it.tileOffset + it.word] & gLightGrid[it.binOffset + it.word];
+        ++it.word;
+    }
+    if (it.mask == 0u)
+    {
+        lightIndex = 0u;
+        return false;
+    }
+    lightIndex = it.globalCount + (it.word - 1u) * 32u + firstbitlow(it.mask);
+    it.mask &= it.mask - 1u;
+    return true;
 }
 
 float LightAttenuation(LightEntry light, float3 worldPos, out float3 lightDir)

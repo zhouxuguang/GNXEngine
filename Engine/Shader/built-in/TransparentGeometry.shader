@@ -332,10 +332,12 @@ FragmentOutput PS(VertexOutput input, bool frontFace : SV_IsFrontFace)
     // Keep the analytic point-light lobe finite for perfectly smooth surfaces.
     float directRoughness = ior > 1.0 ? max(perceptualRoughness, 0.12) : perceptualRoughness;
     float3 Lo = float3(0.0, 0.0, 0.0);
-    uint2 range = LightRange(input.position.xy);
-    for (uint i = range.x; i < range.y; ++i)
+    float absViewZ = abs(mul(float4(input.worldPos, 1.0), MATRIX_V).z);
+    LightIterator lights = BeginLights(input.position.xy, absViewZ);
+    uint lightIndex;
+    while (NextLight(lights, lightIndex))
     {
-        LightEntry L = gLights[gLightTiles[i]];
+        LightEntry L = gLights[lightIndex];
         float3 lightDir;
         float attenuation = LightAttenuation(L, input.worldPos, lightDir);
         if (attenuation <= 0.0)
@@ -350,8 +352,6 @@ FragmentOutput PS(VertexOutput input, bool frontFace : SV_IsFrontFace)
     float3 ambient = ComputeIBLLighting(input.worldPos, N, albedo, metallic, perceptualRoughness, ao, dielectricF0);
     float3 surfaceColor = Lo + ambient + emissive;
 
-    float3 viewPos = mul(float4(input.worldPos, 1.0), MATRIX_V).xyz;
-    float absViewZ = abs(viewPos.z);
     float weight = ComputeWBOITWeight(absViewZ, alpha);
 
     // The BRDF already includes Fresnel. Premultiply light by coverage only,
