@@ -112,7 +112,7 @@ sequenceDiagram
     CB->>GPU: PresentPass 回调中 PresentFrameBuffer() 上屏
 ```
 
-> 说明：`SceneManager::Update` 中执行 `VirtualTextureManager::Tick()`（读取上一帧 feedback → 发起页加载 → 同步页表）。`SceneManager::Render` 默认走 `RenderPath::Deferred`。
+> `SceneManager::Update` 中执行 `VirtualTextureManager::Tick()`（读取上一帧反馈 → 上传已完成的页 → 派发新请求 → 同步页表）。`SceneManager::Render` 默认走 `RenderPath::Deferred`。
 
 ---
 
@@ -197,7 +197,7 @@ flowchart TB
 | 13 | `SSRPass_Composite` | Graphics 全屏 | SceneColor、`SSR_Reflection`、GBufferA/B/C、深度、IBL prefiltered + BRDF LUT（可选） | SSR 合成结果 | 全分辨率 `RGBA16Float` | 同上 |
 | 14 | `MotionBlurPass` | Graphics 全屏 | 当前颜色、深度、相机 UBO（含 PrevVP） | `MotionBlur_Result` | 全分辨率 `RGBA16Float` | `mEnableOptionalPasses` && `SetMotionBlurEnabled(true)` |
 | 15 | `TransparentPass`（`TransparentRenderer`） | Graphics（WBOIT） | 半透明网格、不透明颜色、深度、光源、IBL/阴影（可选） | 合成后的场景色 | 全分辨率 HDR | 存在半透明（`alphaMode=BLEND`）网格 |
-| 16 | `VtFeedbackPass`（`FeedbackRenderer`） | Graphics | VT 静态网格 / VT 地形、cameraUBO、feedbackUBO | 导入的 `VtFeedback`（R32Uint）+ 内部深度 | 降分辨率 `w/scale × h/scale`（`SceneManager::AddVTManager` 默认 `feedbackScale=16`） | 存在 VTManager 且有匹配物体 |
+| 16 | `VtFeedbackPass`（`FeedbackRenderer`） | Graphics | VT 静态网格 / VT 地形、cameraUBO、feedbackUBO | 导入的 `VtFeedback`（R32Uint）与 `VtFeedbackDepth`（Depth32Float） | 降分辨率 `w/scale × h/scale`（`SceneManager::AddVTManager` 默认 `feedbackScale=16`） | 存在 VTManager 且有匹配物体 |
 | 17 | `VtFeedbackReadback` | 记录回读（Blit） | `VtFeedback` | staging buffer | 同上 | 随 `VtFeedbackPass`；`SetSideEffect()` 保证不被剔除 |
 | 18 | `PresentPass` | Graphics（交换链） | 最终 HDR 颜色 | 交换链图像；可选 CaptureTarget | 全分辨率 SDR | 始终执行；`SetSideEffect()` |
 
@@ -431,6 +431,8 @@ flowchart LR
 
 ### 6.12 虚拟纹理（VT）反馈闭环
 
+参见[虚拟纹理的寻址、反馈与地形细分](VirtualTexture.md)。下图描述颜色页的跨帧调度。地形高度页由 CPU 四叉树请求，独立于颜色反馈。
+
 ```mermaid
 sequenceDiagram
     participant SM as SceneManager
@@ -441,15 +443,18 @@ sequenceDiagram
     Note over SM,VTM: 帧 N · SceneManager::Update
     SM->>VTM: Tick()
     VTM->>VTM: ReadbackAndDecode 读取帧 N-1 feedback
-    VTM->>VTM: 按覆盖面积排序请求页 · 发起加载
+    VTM->>VTM: ProcessCompletedLoads 上传已完成的页
+    VTM->>VTM: DispatchLoadRequests 按覆盖量派发新请求
     VTM->>VTM: PageTable.SyncToGPU()
 
     Note over RS,GPU: 帧 N · SceneManager::Render
+    RS->>GPU: BasePass 查页表，目标页缺失时回退到粗页
     RS->>GPU: VtFeedbackPass 降分辨率重绘 VT 物体
     GPU->>GPU: PS 输出 R32Uint 编码页请求
     RS->>GPU: VtFeedbackReadback (Blit CopyTextureToBuffer → staging)
 
-    Note over SM,VTM: 帧 N+1 · Tick 读取 staging
+    Note over SM,VTM: 帧 N+1 · 解码帧 N 首次反馈的缺页，若入选则发起加载
+    Note over SM,VTM: 帧 N+2 或更晚 · 任务就绪且有预算时上传并同步页表
 ```
 
 - 反馈目标为外部创建的 `R32Uint` 纹理 + 深度纹理，通过 `FrameGraph::Import` 引入；分辨率 = 视口尺寸 / `feedbackScale`（`SceneManager::AddVTManager` 默认 16）。

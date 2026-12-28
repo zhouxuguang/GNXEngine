@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="554" viewBox="0 0 1080 554" role="img" aria-labelledby="title desc">
+  <title id="title">首次反馈的缺页最早在 N+2 帧可用</title>
+  <desc id="desc">第 N 帧采样粗页并回读目标页号。第 N+1 帧先检查旧任务，再发起新页的异步读取，本帧仍采样粗页。第 N+2 帧或更晚，数据就绪并有上传预算时，先写入图集，再更新页表，绘制时命中所需页面。</desc>
+  <defs>
+    <style>
+      text {font:19px "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#17324b;text-anchor:middle}
+      .title {font-size:24px;font-weight:700;text-anchor:start}
+      .head {font-size:21px;font-weight:700}
+      .sub {fill:#425c72;font-size:17px}
+      .frame {font-size:23px;font-weight:700;fill:#244d77}
+      .cpu {fill:#e8f1fe;stroke:#94b9ed}
+      .gpu {fill:#e1f5ef;stroke:#78beaf}
+      .io {fill:#fff0db;stroke:#e8af63}
+      .note {fill:#914708;font-weight:600;font-size:17px}
+      .arrow {fill:none;stroke:#49677f;stroke-width:2.5;stroke-linejoin:round;marker-end:url(#end)}
+    </style>
+    <marker id="end" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7Z" fill="#49677f"/>
+    </marker>
+    <marker id="async" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7Z" fill="#ae630e"/>
+    </marker>
+  </defs>
+  <rect width="1080" height="554" rx="16" fill="#f6f9fc"/>
+  <text x="30" y="43" class="title">首次反馈的缺页，最早在 N+2 帧可用</text>
+  <rect class="gpu" x="660" y="27" width="21" height="16" rx="3"/>
+  <text x="730" y="42" class="sub">GPU 渲染</text>
+  <rect class="cpu" x="795" y="27" width="21" height="16" rx="3"/>
+  <text x="865" y="42" class="sub">CPU 更新</text>
+  <rect class="io" x="930" y="27" width="21" height="16" rx="3"/>
+  <text x="1001" y="42" class="sub">异步加载</text>
+  <path d="M29 64H1051M149 78V480" stroke="#cbdbe6" stroke-width="1.5"/>
+
+  <text x="79" y="118" class="frame">第 N 帧</text>
+  <text x="79" y="145" class="sub">记录需求</text>
+  <g stroke-width="1.5">
+    <rect class="gpu" x="172" y="82" width="252" height="88" rx="12"/>
+    <rect class="gpu" x="483" y="82" width="252" height="88" rx="12"/>
+    <rect class="gpu" x="794" y="82" width="256" height="88" rx="12"/>
+  </g>
+  <path class="arrow" d="M429 126H475"/>
+  <path class="arrow" d="M740 126H786"/>
+  <text x="298" y="119" class="head">BasePass</text>
+  <text x="298" y="148" class="sub">目标页缺失，回退到粗页</text>
+  <text x="609" y="119" class="head">VtFeedbackPass</text>
+  <text x="609" y="148" class="sub">写入目标页号</text>
+  <text x="922" y="119" class="head">VtFeedbackReadback</text>
+  <text x="922" y="148" class="sub">拷贝到回读缓冲区</text>
+  <path class="arrow" d="M922 172V202H264V229"/>
+  <rect x="477" y="187" width="232" height="30" fill="#f6f9fc"/>
+  <text x="593" y="208" class="sub">下一次 Tick 读取反馈</text>
+
+  <text x="79" y="272" class="frame">第 N+1 帧</text>
+  <text x="79" y="299" class="sub">发起申请</text>
+  <g stroke-width="1.5">
+    <rect class="cpu" x="172" y="236" width="184" height="88" rx="12"/>
+    <rect class="cpu" x="398" y="236" width="190" height="88" rx="12"/>
+    <rect class="io" x="630" y="236" width="194" height="88" rx="12"/>
+    <rect class="gpu" x="866" y="236" width="184" height="88" rx="12"/>
+  </g>
+  <path class="arrow" d="M361 280H390"/>
+  <path class="arrow" d="M593 280H622"/>
+  <path class="arrow" d="M829 280H858"/>
+  <text x="264" y="273" class="head">等待并解码</text>
+  <text x="264" y="302" class="sub">去重，按覆盖量排序</text>
+  <text x="493" y="273" class="head">先检查旧任务</text>
+  <text x="493" y="302" class="sub">此页尚未发起请求</text>
+  <text x="727" y="273" class="head">再请求目标页</text>
+  <text x="727" y="302" class="sub">预留槽位，异步读取</text>
+  <text x="958" y="273" class="head">BasePass</text>
+  <text x="958" y="302" class="sub">仍使用粗页</text>
+  <path d="M727 326V357H298V385" stroke="#ae630e" stroke-width="2.5" stroke-dasharray="7 5" fill="none" stroke-linejoin="round" marker-end="url(#async)"/>
+  <rect x="386" y="338" width="255" height="38" fill="#f6f9fc"/>
+  <text x="513" y="363" class="note">数据就绪且有上传预算</text>
+
+  <text x="79" y="428" class="frame">第 N+2 帧</text>
+  <text x="79" y="455" class="sub">或更晚</text>
+  <g stroke-width="1.5">
+    <rect class="cpu" x="172" y="392" width="252" height="88" rx="12"/>
+    <rect class="cpu" x="483" y="392" width="252" height="88" rx="12"/>
+    <rect class="gpu" x="794" y="392" width="256" height="88" rx="12"/>
+  </g>
+  <path class="arrow" d="M429 436H475"/>
+  <path class="arrow" d="M740 436H786"/>
+  <text x="298" y="429" class="head">Tick 上传 Atlas</text>
+  <text x="298" y="458" class="sub">把瓦片写入预留槽位</text>
+  <text x="609" y="429" class="head">更新页表</text>
+  <text x="609" y="458" class="sub">标记驻留并同步到 GPU</text>
+  <text x="922" y="429" class="head">BasePass</text>
+  <text x="922" y="458" style="fill:#076b5d;font-weight:700">命中目标页</text>
+  <path d="M29 500H1051" stroke="#cbdbe6" stroke-width="1.5"/>
+  <text x="540" y="532" class="sub">假设该页未预加载、没有在途请求，且上传后仍被当前视图需要。若读取尚未完成，后续 Tick 会再次检查。</text>
+</svg>

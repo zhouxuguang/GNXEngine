@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="638" viewBox="0 0 1080 638" role="img" aria-labelledby="title desc">
+  <title id="title">一个虚拟页从缺页请求到驻留的过程</title>
+  <desc id="desc">缺页请求优先取空闲槽，否则淘汰可用的 LRU 候选并清空旧映射。槽先预留给异步加载，后续 Tick 轮询结果。未完成时保留槽，失败时归还并延后重试。成功时先更新 Atlas，再写 CPU 页表和提交缓存，最后同步脏层，GPU 才能查到新页。</desc>
+  <defs>
+    <style>
+      text {font:19px "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#17324b;text-anchor:middle}
+      .h {font-size:22px;font-weight:700}
+      .s {font-size:17px;fill:#435e76}
+      .blue {fill:#245b9a;font-weight:700}
+      .warm {fill:#984a06;font-weight:700}
+      .green {fill:#076b5d;font-weight:700}
+      .box {stroke-width:1.5;fill:white;stroke:#c8d8e5}
+      .flow {fill:none;stroke:#49677f;stroke-width:2.4;stroke-linejoin:round;marker-end:url(#arrow)}
+      .icon {fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+    </style>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 7 3.5 0 7Z" fill="#49677f"/></marker>
+    <marker id="go" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 7 3.5 0 7Z" fill="#087868"/></marker>
+  </defs>
+  <rect width="1080" height="638" rx="16" fill="#f6f9fc"/>
+  <g>
+    <rect x="26" y="95" width="214" height="98" rx="12" fill="#e8f1fe" stroke="#94b9ed" stroke-width="1.5"/>
+    <text x="133" y="135" class="h blue">缺页请求已入选</text>
+    <text x="133" y="168" class="s">Allocate 查找物理槽</text>
+
+    <rect x="306" y="24" width="366" height="60" rx="10" class="box"/>
+    <text x="489" y="61">有空闲槽，直接取出</text>
+    <rect x="306" y="102" width="366" height="84" rx="10" class="box"/>
+    <text x="489" y="135">无空槽，淘汰候选页并清除旧映射</text>
+    <text x="489" y="164" class="s">从 LRU 尾部查找，跳过常驻页和保护页</text>
+    <rect x="306" y="204" width="366" height="60" rx="10" fill="#edf1f5" stroke="#c8d8e5"/>
+    <text x="489" y="241" style="fill:#435e76">无槽可分配，本轮跳过该请求</text>
+
+    <rect x="738" y="30" width="316" height="164" rx="12" fill="#fff0db" stroke="#e8af63" stroke-width="1.5"/>
+    <g transform="translate(896 61)" class="icon" color="#984a06">
+      <path d="M-13 -14H13M-13 14H13M-10 -14V-8L-2 0 -10 8V14M10 -14V-8L2 0 10 8V14M-6 -8H6"/>
+    </g>
+    <text x="896" y="107" class="h warm">槽已预留，页未驻留</text>
+    <text x="896" y="140">异步读取并解码瓦片</text>
+    <text x="896" y="169" class="s">新页的 resident 位仍为 0</text>
+  </g>
+  <g class="flow">
+    <path d="M241 144H273V54H300"/>
+    <path d="M273 144H300"/>
+    <path d="M273 144V234H300"/>
+    <path d="M673 54H704V110H732"/>
+    <path d="M673 144H704V110H732"/>
+    <path d="M896 195V298H540V332"/>
+  </g>
+  <circle cx="273" cy="144" r="4" fill="#49677f"/>
+  <circle cx="704" cy="110" r="4" fill="#49677f"/>
+  <text x="767" y="284" class="s">后续 Tick 有上传预算时</text>
+
+  <rect x="26" y="338" width="290" height="98" rx="12" class="box"/>
+  <text x="171" y="377" class="h">尚未就绪</text>
+  <text x="171" y="410" class="s">保留槽，下次继续轮询</text>
+  <rect x="390" y="338" width="300" height="98" rx="12" fill="#e8f1fe" stroke="#94b9ed" stroke-width="1.5"/>
+  <text x="540" y="377" class="h blue">检查加载结果</text>
+  <text x="540" y="410" class="s">future.wait_for(0) 与字节数校验</text>
+  <rect x="764" y="338" width="290" height="98" rx="12" fill="#fff0db" stroke="#e8af63" stroke-width="1.5"/>
+  <text x="909" y="377" class="h warm">加载失败或尺寸不符</text>
+  <text x="909" y="410" class="s">归还槽，120 个 Tick 后可重试</text>
+  <g class="flow">
+    <path d="M389 387H322"/>
+    <path d="M691 387H758"/>
+    <path d="M171 337V298H470V332" stroke-dasharray="6 5"/>
+  </g>
+
+  <path d="M540 437V479H171V510" fill="none" stroke="#087868" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#go)"/>
+  <text x="355" y="468" class="green">加载成功且字节数匹配</text>
+  <g fill="#e1f5ef" stroke="#78beaf" stroke-width="1.5">
+    <rect x="26" y="516" width="290" height="98" rx="12"/>
+    <rect x="390" y="516" width="300" height="98" rx="12"/>
+    <rect x="764" y="516" width="290" height="98" rx="12"/>
+  </g>
+  <g stroke="#087868" stroke-width="2.6" marker-end="url(#go)">
+    <path d="M317 565H384"/>
+    <path d="M691 565H758"/>
+  </g>
+  <text x="171" y="555" class="h green">上传 Atlas</text>
+  <text x="171" y="588" class="s">ReplaceRegionSync 写入预留槽</text>
+  <text x="540" y="555" class="h green">写 CPU 页表并提交</text>
+  <text x="540" y="588" class="s">WriteEntry → 缓存 Commit</text>
+  <text x="909" y="555" class="h green">同步 GPU 页表</text>
+  <text x="909" y="588" class="s">SyncToGPU 后可查到新映射</text>
+</svg>

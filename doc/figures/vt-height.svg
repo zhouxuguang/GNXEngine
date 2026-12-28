@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="552" viewBox="0 0 1080 552" role="img" aria-labelledby="title desc">
+  <title id="title">地形高度页与四叉树细分</title>
+  <desc id="desc">每帧先提交上次已读完的高度页。四叉树要保留或创建子树时，按孩子的网格步长请求高度页。全部命中才进入子树，否则本轮保留父块并在后续帧重试。最终叶块通过 PatchMeta 把图集坐标和步长交给 GPU。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0L7 3.5L0 7Z" fill="#496882"/>
+    </marker>
+    <style>
+      text { font: 18px "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; fill:#284961; text-anchor:middle; }
+      .title { font-size:24px; font-weight:700; text-anchor:start; fill:#17324b; }
+      .label { font-size:21px; font-weight:700; fill:#17324b; }
+      .mono { font: 19px Consolas, "Liberation Mono", monospace; }
+      .small { font-size:16px; }
+      .blue { fill:#225a97; }
+      .teal { fill:#076b5d; }
+      .amber { fill:#974908; }
+      .line { stroke:#496882; stroke-width:2.4; fill:none; marker-end:url(#arrow); }
+      .rule { stroke:#c7d7e6; stroke-width:1.4; }
+    </style>
+  </defs>
+  <rect width="1080" height="552" rx="16" fill="#f6f9fc"/>
+  <text class="title" x="29" y="42">高度页就绪情况决定地形能否细分</text>
+  <text class="small" x="890" y="41">根页常驻槽 0，始终保留最粗地形</text>
+  <path class="rule" d="M28 63H1052M28 365H1052"/>
+  <g fill="#e8f0ff" stroke="#86b6ff" stroke-width="1.5">
+    <rect x="28" y="92" width="284" height="92" rx="12"/>
+    <rect x="373" y="92" width="300" height="92" rx="12"/>
+    <rect x="736" y="92" width="316" height="92" rx="12"/>
+  </g>
+  <text class="label" x="170" y="129">更新高度图集</text>
+  <text x="170" y="161">轮询旧任务，上传就绪页</text>
+  <path class="line" d="M314 138H366"/>
+  <text class="label" x="523" y="129">遍历四叉树</text>
+  <text x="523" y="161">需要细分或维持子树时</text>
+  <path class="line" d="M675 138H729"/>
+  <text class="label" x="894" y="129">四个孩子的页都驻留吗？</text>
+  <text x="894" y="161">按块原点和步长求页号并请求</text>
+  <path class="line" d="M814 185V213H523V247"/>
+  <text class="amber" x="640" y="205">否</text>
+  <path class="line" d="M895 185V247"/>
+  <text class="teal" x="917" y="224">是</text>
+  <rect x="373" y="254" width="300" height="88" rx="12" fill="#fff1db" stroke="#f2a64a" stroke-width="1.5"/>
+  <text class="label amber" x="523" y="289">收起子树，先画父块</text>
+  <text x="523" y="319">未命中的页满足条件时异步读盘</text>
+  <rect x="28" y="254" width="284" height="88" rx="12" fill="#fff" stroke="#f2a64a" stroke-width="1.5"/>
+  <text class="label amber" x="170" y="289">后台读取 .r16</text>
+  <text x="170" y="319">相同页去重，最多 4 个在途</text>
+  <path class="line" d="M371 298H319" stroke-dasharray="6 5"/>
+  <path class="line" d="M170 253V191" stroke-dasharray="6 5"/>
+  <text x="234" y="224" class="amber">后续帧</text>
+  <rect x="736" y="254" width="316" height="88" rx="12" fill="#dff5ef" stroke="#61c8b6" stroke-width="1.5"/>
+  <text class="label teal" x="894" y="289">允许使用子块</text>
+  <text x="894" y="319">创建孩子或递归更新已有子树</text>
+  <path class="line" d="M523 343V389"/>
+  <path class="line" d="M894 343V373H639V389"/>
+  <rect x="373" y="396" width="300" height="92" rx="12" fill="#e8f0ff" stroke="#86b6ff" stroke-width="1.5"/>
+  <text class="label" x="523" y="432">确定最终叶块</text>
+  <text x="523" y="464">平衡相邻层级，计算拼缝标记</text>
+  <path class="line" d="M371 442H319"/>
+  <rect x="28" y="396" width="284" height="92" rx="12" fill="#e8f0ff" stroke="#86b6ff" stroke-width="1.5"/>
+  <text class="label" x="170" y="432">写入 PatchMeta</text>
+  <text x="170" y="464">图集起点 base 与步长 step</text>
+  <path class="line" d="M170 489V518H894V495"/>
+  <rect x="736" y="396" width="316" height="92" rx="12" fill="#dff5ef" stroke="#61c8b6" stroke-width="1.5"/>
+  <text class="label teal" x="894" y="432">GPU 读取高度</text>
+  <text class="mono" x="894" y="464">base + vertex × step</text>
+  <rect x="391" y="502" width="264" height="32" fill="#f6f9fc"/>
+  <text x="523" y="524">按块索引读取元数据</text>
+</svg>

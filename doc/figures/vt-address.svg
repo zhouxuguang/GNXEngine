@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="516" viewBox="0 0 1080 516" role="img" aria-labelledby="title desc">
+  <title id="title">从虚拟页到图集中的采样点</title>
+  <desc id="desc">8K 静态网格示例在页表 mip 1 的第 3 列第 2 行读取整数 0x0000040B，解码为图集第 5 列第 2 行。槽内跳过两像素边框，按局部坐标定位至图集的 2710、1354。行列从零计。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0L7 3.5L0 7Z" fill="#496882"/>
+    </marker>
+    <style>
+      text { font: 18px "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; fill:#284961; text-anchor:middle; }
+      .title { font-size:24px; font-weight:700; text-anchor:start; fill:#17324b; }
+      .label { font-size:21px; font-weight:700; fill:#17324b; }
+      .mono { font: 19px Consolas, "Liberation Mono", monospace; }
+      .small { font-size:16px; }
+      .blue { fill:#225a97; }
+      .teal { fill:#076b5d; }
+      .amber { fill:#974908; }
+      .line { stroke:#496882; stroke-width:2.4; fill:none; marker-end:url(#arrow); }
+      .rule { stroke:#c7d7e6; stroke-width:1.4; }
+    </style>
+  </defs>
+  <defs>
+    <g id="grid">
+      <rect width="224" height="224" fill="#fff" stroke="#91abc3" stroke-width="1.5"/>
+      <path d="M28 0V224M56 0V224M84 0V224M112 0V224M140 0V224M168 0V224M196 0V224
+               M0 28H224M0 56H224M0 84H224M0 112H224M0 140H224M0 168H224M0 196H224" stroke="#b6cce0"/>
+      <g class="small">
+        <text x="14" y="-8">0</text><text x="210" y="-8">7</text>
+        <text x="-15" y="20">0</text><text x="-15" y="216">7</text>
+        <text x="-15" y="76" style="font-weight:bold">2</text>
+      </g>
+    </g>
+  </defs>
+  <rect width="1080" height="516" rx="16" fill="#f6f9fc"/>
+  <text class="title" x="30" y="42">一次颜色页命中，三套坐标</text>
+  <text x="873" y="41">8K 静态网格示例 · 行列均从 0 计</text>
+  <path class="rule" d="M28 63H1052M28 436H1052"/>
+  <text class="label blue" x="169" y="103">① 虚拟页表 · mip 1</text>
+  <text class="label teal" x="543" y="103">② 物理图集 · mip 0</text>
+  <text class="label amber" x="914" y="103">③ 放大单个槽</text>
+  <g transform="translate(57 151)">
+    <use href="#grid"/>
+    <text class="blue" x="98" y="-8" style="font-weight:bold">3</text>
+    <rect x="84" y="56" width="28" height="28" fill="#235997" stroke="#133d7b" stroke-width="2"/>
+    <circle cx="98" cy="70" r="4.5" fill="white"/>
+  </g>
+  <path class="line" d="M293 263H417"/>
+  <text x="354" y="219" class="small">读取整数</text>
+  <text x="354" y="246" class="mono blue">0x0000040B</text>
+  <text x="354" y="293" class="small">解码槽号</text>
+  <g transform="translate(431 151)">
+    <use href="#grid"/>
+    <text class="teal" x="154" y="-8" style="font-weight:bold">5</text>
+    <rect x="140" y="56" width="28" height="28" fill="#0c8073" stroke="#076b5d" stroke-width="2"/>
+    <circle cx="147" cy="73.5" r="4" fill="white"/>
+  </g>
+  <path d="M599 207L802 151M599 235L802 375" fill="none" stroke="#488a84" stroke-width="1.6" stroke-dasharray="6 5"/>
+  <path d="M599 207L802 151V375L599 235Z" fill="#a6ddd3" fill-opacity=".18"/>
+  <text class="teal" x="729" y="225">槽原点</text>
+  <text class="mono teal" x="729" y="250" style="font-size:17px">(2580,1032)</text>
+  <rect x="802" y="151" width="224" height="224" fill="#ffe5be" stroke="#c77620" stroke-width="1.5"/>
+  <rect x="818" y="167" width="192" height="192" fill="#fff" stroke="#c77620" stroke-width="1.3"/>
+  <text class="small amber" x="914" y="140">四边各 2 px，图中已放大</text>
+  <path d="M866 167V287H818" fill="none" stroke="#a85613" stroke-width="1.6" stroke-dasharray="4 4"/>
+  <path d="M818 167H866M818 167V287" stroke="#b56922" stroke-width="3" fill="none"/>
+  <text class="mono amber" x="915" y="201">u = 0.25</text>
+  <text class="mono amber" x="935" y="254">v = 0.625</text>
+  <circle cx="866" cy="287" r="7" fill="#b45309" stroke="#fff" stroke-width="2"/>
+  <text class="mono amber" x="914" y="331">+(128,320)</text>
+  <text class="label blue" x="169" y="410">page = (3, 2)</text>
+  <text class="label teal" x="543" y="410">slot = (5, 2)</text>
+  <text class="label amber" x="914" y="410">有效区域 512 × 512</text>
+  <text x="540" y="484" class="mono" style="font-size:21px">atlasUV = ((5,2) × 516 + (2,2) + (128,320)) / 4128 = (2710,1354) / 4128</text>
+</svg>
