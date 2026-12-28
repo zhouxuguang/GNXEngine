@@ -1,0 +1,228 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="770" viewBox="0 0 1240 770" role="img" aria-labelledby="title desc">
+  <title id="title">地形 Mesh Shader 裂缝消除：奇数顶点吸附</title>
+  <desc id="desc">左：不同 LOD 的共享边因细侧奇数顶点无粗侧对应点而产生 T-junction。中：neighborFlags 标出更粗邻居后，TerrainPatchVertex 将边界奇数顶点折叠到前一个偶数顶点。右：细侧边界折线与粗侧顶点逐点重合，裂缝消除。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#496882"/>
+    </marker>
+    <marker id="arrowRed" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#c94545"/>
+    </marker>
+    <marker id="arrowTeal" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#0a7d6e"/>
+    </marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8fbfe"/>
+      <stop offset="1" stop-color="#eef4fa"/>
+    </linearGradient>
+    <style>
+      text { font: 17px "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; fill:#284961; text-anchor:middle; }
+      [text-anchor="start"] { text-anchor:start; }
+      .title { font-size:25px; font-weight:700; text-anchor:start; fill:#17324b; }
+      .sub { font-size:16px; text-anchor:start; fill:#5c7890; }
+      .label { font-size:19px; font-weight:700; fill:#17324b; }
+      .small { font-size:15px; }
+      .tiny { font-size:13px; }
+      .mono { font: 15px Consolas, "Liberation Mono", monospace; fill:#17324b; }
+      .blue { fill:#225a97; }
+      .teal { fill:#076b5d; }
+      .amber { fill:#974908; }
+      .red { fill:#c94545; }
+      .line { stroke:#496882; stroke-width:2.2; fill:none; marker-end:url(#arrow); }
+      .lineTeal { stroke:#0a7d6e; stroke-width:2.2; fill:none; marker-end:url(#arrowTeal); }
+      .lineRed { stroke:#c94545; stroke-width:2.0; fill:none; marker-end:url(#arrowRed); }
+      .rule { stroke:#c7d7e6; stroke-width:1.4; }
+    </style>
+  </defs>
+  <rect width="1240" height="770" rx="16" fill="url(#bg)"/>
+<text class="title" x="28" y="44">不同 LOD 之间的裂缝：成因与 Mesh Shader 奇数顶点吸附</text>
+<text class="sub" x="28" y="70">前提：EnforceNeighborConstraint 保证相邻叶节点层级差 ≤ 1，粗侧边长步长恰为细侧的 2 倍</text>
+<path class="rule" d="M28 88H1212"/>
+<rect x="24" y="104" width="384" height="496" rx="14" fill="#ffffff" stroke="#d8e4ef" stroke-width="1.5"/>
+<rect x="428" y="104" width="384" height="496" rx="14" fill="#ffffff" stroke="#d8e4ef" stroke-width="1.5"/>
+<rect x="832" y="104" width="384" height="496" rx="14" fill="#ffffff" stroke="#d8e4ef" stroke-width="1.5"/>
+<text class="label red" x="216" y="138">① 未修复：共享边出现 T-junction</text>
+<rect x="56" y="190" width="160" height="160" fill="#e8f0ff" stroke="#86b6ff" stroke-width="2"/>
+<rect x="216" y="190" width="160" height="160" fill="#e6f6f2" stroke="#5cc4b0" stroke-width="2"/>
+<path d="M56 190V350" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M56 190H216" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M96 190V350" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M56 230H216" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M136 190V350" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M56 270H216" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M176 190V350" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M56 310H216" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M216 190V350" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M56 350H216" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M216 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 190H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M236 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 210H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M256 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 230H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M276 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 250H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M296 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 270H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M316 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 290H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M336 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 310H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M356 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 330H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M376 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 350H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<text class="small blue" x="136" y="178">粗块 level L+1</text>
+<text class="small teal" x="296" y="178">细块 level L</text>
+<circle cx="216" cy="190" r="5.5" fill="#225a97" stroke="#fff" stroke-width="1.2"/>
+<circle cx="216" cy="230" r="5.5" fill="#225a97" stroke="#fff" stroke-width="1.2"/>
+<circle cx="216" cy="270" r="5.5" fill="#225a97" stroke="#fff" stroke-width="1.2"/>
+<circle cx="216" cy="310" r="5.5" fill="#225a97" stroke="#fff" stroke-width="1.2"/>
+<circle cx="216" cy="350" r="5.5" fill="#225a97" stroke="#fff" stroke-width="1.2"/>
+<circle cx="216" cy="190" r="4" fill="#076b5d" stroke="#fff" stroke-width="1"/>
+<circle cx="216" cy="210" r="6" fill="#c94545" stroke="#fff" stroke-width="1.2"/>
+<circle cx="216" cy="230" r="4" fill="#076b5d" stroke="#fff" stroke-width="1"/>
+<circle cx="216" cy="250" r="6" fill="#c94545" stroke="#fff" stroke-width="1.2"/>
+<circle cx="216" cy="270" r="4" fill="#076b5d" stroke="#fff" stroke-width="1"/>
+<circle cx="216" cy="290" r="6" fill="#c94545" stroke="#fff" stroke-width="1.2"/>
+<circle cx="216" cy="310" r="4" fill="#076b5d" stroke="#fff" stroke-width="1"/>
+<circle cx="216" cy="330" r="6" fill="#c94545" stroke="#fff" stroke-width="1.2"/>
+<circle cx="216" cy="350" r="4" fill="#076b5d" stroke="#fff" stroke-width="1"/>
+<text class="small red" x="216" y="378">细侧奇数顶点在粗侧没有对应点</text>
+<rect x="52" y="404" width="328" height="170" rx="10" fill="#fcf5f5" stroke="#eec9c9"/>
+<text class="small red" x="216" y="430">侧视：即使插值高度，亚像素取整后仍有缝</text>
+<path d="M78 520 L150 494 L222 470 L294 446 L350 446" stroke="#225a97" stroke-width="3" fill="none"/>
+<path d="M78 520 L114 502 L150 494 L186 476 L222 470 L258 452 L294 446" stroke="#0a7d6e" stroke-width="3" fill="none" stroke-dasharray="6 3"/>
+<path d="M114 502 L150 494 L186 476 Z" fill="#c94545" opacity="0.25"/>
+<circle cx="150" cy="494" r="5" fill="#225a97"/>
+<circle cx="150" cy="486" r="5" fill="#c94545"/>
+<path class="lineRed" d="M150 484V468"/>
+<text class="tiny red" x="150" y="460">高度差 / 裂缝</text>
+<text class="tiny" x="216" y="556">粗侧一条边 ↔ 细侧两段折线，顶点无法一一对应</text>
+<text class="label amber" x="620" y="138">② 按 neighborFlags 折叠奇数顶点</text>
+<rect x="524" y="190" width="192" height="192" fill="#fff8ec" stroke="#e8b878" stroke-width="2"/>
+<path d="M524 190V382" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M524 190H716" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M548 190V382" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M524 214H716" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M572 190V382" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M524 238H716" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M596 190V382" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M524 262H716" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M620 190V382" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M524 286H716" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M644 190V382" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M524 310H716" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M668 190V382" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M524 334H716" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M692 190V382" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M524 358H716" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M716 190V382" stroke="#e6cda4" stroke-width="1.0"/>
+<path d="M524 382H716" stroke="#e6cda4" stroke-width="1.0"/>
+<rect x="524" y="190" width="24" height="192" fill="#fde8d5" opacity="0.55"/>
+<circle cx="524" cy="190" r="6" fill="#0a7d6e" stroke="#fff" stroke-width="1.2"/>
+<circle cx="524" cy="214" r="6" fill="#c94545" stroke="#fff" stroke-width="1.2"/>
+<path class="lineRed" d="M521 206 C502 208, 502 198, 521 196"/>
+<circle cx="524" cy="238" r="6" fill="#0a7d6e" stroke="#fff" stroke-width="1.2"/>
+<circle cx="524" cy="262" r="6" fill="#c94545" stroke="#fff" stroke-width="1.2"/>
+<path class="lineRed" d="M521 254 C502 256, 502 246, 521 244"/>
+<circle cx="524" cy="286" r="6" fill="#0a7d6e" stroke="#fff" stroke-width="1.2"/>
+<circle cx="524" cy="310" r="6" fill="#c94545" stroke="#fff" stroke-width="1.2"/>
+<path class="lineRed" d="M521 302 C502 304, 502 294, 521 292"/>
+<circle cx="524" cy="334" r="6" fill="#0a7d6e" stroke="#fff" stroke-width="1.2"/>
+<circle cx="524" cy="358" r="6" fill="#c94545" stroke="#fff" stroke-width="1.2"/>
+<path class="lineRed" d="M521 350 C502 352, 502 342, 521 340"/>
+<circle cx="524" cy="382" r="6" fill="#0a7d6e" stroke="#fff" stroke-width="1.2"/>
+<text class="small red" x="620" y="178">左邻居更粗：bit0 = 1</text>
+<text class="tiny" x="620" y="402">红点折叠到上方相邻偶数点（箭头），三角形退化</text>
+<rect x="448" y="418" width="344" height="88" rx="9" fill="#fffdf8" stroke="#e8d3ad"/>
+<text class="mono" x="464" y="444" text-anchor="start">uint2 v = round(local * 8);</text>
+<text class="mono" x="464" y="466" text-anchor="start">if (v.x==0 &amp;&amp; (flags&amp;1u))</text>
+<text class="mono" x="480" y="488" text-anchor="start">v.y &amp;= ~1u;  // 奇数 → 前一个偶数</text>
+<text class="small" x="620" y="534">折叠发生在 XZ、高度、法线、UV 计算之前</text>
+<text class="small" x="620" y="560" text-anchor="start" style="text-anchor:middle">→ 两侧对同一整数顶点取到完全相同的坐标与高度</text>
+<text class="small amber" x="620" y="582" text-anchor="start" style="text-anchor:middle">单纯插值高度不够：亚像素取整仍会漏出 T-junction</text>
+<text class="label teal" x="1024" y="138">③ 修复结果：边界折线逐点重合</text>
+<rect x="864" y="190" width="160" height="160" fill="#e8f0ff" stroke="#86b6ff" stroke-width="2"/>
+<rect x="1024" y="190" width="160" height="160" fill="#e6f6f2" stroke="#5cc4b0" stroke-width="2"/>
+<path d="M864 190V350" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M864 190H1024" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M904 190V350" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M864 230H1024" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M944 190V350" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M864 270H1024" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M984 190V350" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M864 310H1024" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M1024 190V350" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M864 350H1024" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M1024 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 190H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1044 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 210H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1064 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 230H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1084 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 250H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1104 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 270H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1124 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 290H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1144 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 310H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1164 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 330H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1184 190V350" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 350H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1000 190 H1050" stroke="#0a7d6e" stroke-width="1.4" stroke-dasharray="3 3"/>
+<circle cx="1024" cy="190" r="6" fill="#0a7d6e" stroke="#fff" stroke-width="1.4"/>
+<circle cx="984" cy="190" r="5" fill="#225a97" stroke="#fff" stroke-width="1.2"/>
+<path d="M1000 230 H1050" stroke="#0a7d6e" stroke-width="1.4" stroke-dasharray="3 3"/>
+<circle cx="1024" cy="230" r="6" fill="#0a7d6e" stroke="#fff" stroke-width="1.4"/>
+<circle cx="984" cy="230" r="5" fill="#225a97" stroke="#fff" stroke-width="1.2"/>
+<path d="M1000 270 H1050" stroke="#0a7d6e" stroke-width="1.4" stroke-dasharray="3 3"/>
+<circle cx="1024" cy="270" r="6" fill="#0a7d6e" stroke="#fff" stroke-width="1.4"/>
+<circle cx="984" cy="270" r="5" fill="#225a97" stroke="#fff" stroke-width="1.2"/>
+<path d="M1000 310 H1050" stroke="#0a7d6e" stroke-width="1.4" stroke-dasharray="3 3"/>
+<circle cx="1024" cy="310" r="6" fill="#0a7d6e" stroke="#fff" stroke-width="1.4"/>
+<circle cx="984" cy="310" r="5" fill="#225a97" stroke="#fff" stroke-width="1.2"/>
+<path d="M1000 350 H1050" stroke="#0a7d6e" stroke-width="1.4" stroke-dasharray="3 3"/>
+<circle cx="1024" cy="350" r="6" fill="#0a7d6e" stroke="#fff" stroke-width="1.4"/>
+<circle cx="984" cy="350" r="5" fill="#225a97" stroke="#fff" stroke-width="1.2"/>
+<circle cx="1024" cy="210" r="5" fill="none" stroke="#c94545" stroke-width="1.5" stroke-dasharray="2 2"/>
+<path class="lineRed" d="M1033 207 C1046 207, 1046 195, 1033 194"/>
+<circle cx="1024" cy="250" r="5" fill="none" stroke="#c94545" stroke-width="1.5" stroke-dasharray="2 2"/>
+<path class="lineRed" d="M1033 247 C1046 247, 1046 235, 1033 234"/>
+<circle cx="1024" cy="290" r="5" fill="none" stroke="#c94545" stroke-width="1.5" stroke-dasharray="2 2"/>
+<path class="lineRed" d="M1033 287 C1046 287, 1046 275, 1033 274"/>
+<circle cx="1024" cy="330" r="5" fill="none" stroke="#c94545" stroke-width="1.5" stroke-dasharray="2 2"/>
+<path class="lineRed" d="M1033 327 C1046 327, 1046 315, 1033 314"/>
+<text class="small teal" x="1024" y="378">5 个有效边顶点 ↔ 粗侧 5 个顶点，一一对应</text>
+<rect x="860" y="404" width="328" height="170" rx="10" fill="#f2fbf8" stroke="#b6e3d8"/>
+<text class="small teal" x="1024" y="430">侧视：共享边成为一条连续折线</text>
+<path d="M888 520 L950 494 L1012 470 L1074 446 L1160 446" stroke="#225a97" stroke-width="3" fill="none"/>
+<path d="M1012 470 L1074 446 L1160 446" stroke="#0a7d6e" stroke-width="3" fill="none"/>
+<circle cx="1012" cy="470" r="5.5" fill="#0a7d6e" stroke="#fff" stroke-width="1.2"/>
+<circle cx="1074" cy="446" r="5.5" fill="#0a7d6e" stroke="#fff" stroke-width="1.2"/>
+<circle cx="1160" cy="446" r="5.5" fill="#0a7d6e" stroke="#fff" stroke-width="1.2"/>
+<circle cx="1038" cy="507" r="16" fill="#0a7d6e"/>
+<path d="M1031 507 L1036 512 L1046 501" stroke="#fff" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+<text class="tiny teal" x="1024" y="556">奇数顶点与前一个偶数顶点重合 → 零面积三角形</text>
+<path class="rule" d="M28 624H1212"/>
+<text class="label" x="28" y="656" text-anchor="start">neighborFlags 位定义（PatchMeta，CPU 由 GetMinNeighborLevel 生成）</text>
+<rect x="28" y="672" width="280" height="76" rx="10" fill="#eef5fb" stroke="#c7d7e6"/>
+<text class="mono blue" x="42" y="697" text-anchor="start">bit0 = 1</text>
+<text class="small" x="42" y="719" text-anchor="start">左 (-X) 邻居更粗</text>
+<text class="mono" x="42" y="739" text-anchor="start">x == 0 → v.y &amp;= ~1u</text>
+<rect x="324" y="672" width="280" height="76" rx="10" fill="#eef5fb" stroke="#c7d7e6"/>
+<text class="mono blue" x="338" y="697" text-anchor="start">bit1 = 2</text>
+<text class="small" x="338" y="719" text-anchor="start">右 (+X) 邻居更粗</text>
+<text class="mono" x="338" y="739" text-anchor="start">x == 8 → v.y &amp;= ~1u</text>
+<rect x="620" y="672" width="280" height="76" rx="10" fill="#eef5fb" stroke="#c7d7e6"/>
+<text class="mono blue" x="634" y="697" text-anchor="start">bit2 = 4</text>
+<text class="small" x="634" y="719" text-anchor="start">下 (+Z) 邻居更粗</text>
+<text class="mono" x="634" y="739" text-anchor="start">y == 8 → v.x &amp;= ~1u</text>
+<rect x="916" y="672" width="280" height="76" rx="10" fill="#eef5fb" stroke="#c7d7e6"/>
+<text class="mono blue" x="930" y="697" text-anchor="start">bit3 = 8</text>
+<text class="small" x="930" y="719" text-anchor="start">上 (-Z) 邻居更粗</text>
+<text class="mono" x="930" y="739" text-anchor="start">y == 0 → v.x &amp;= ~1u</text>
+</svg>

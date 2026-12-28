@@ -1,0 +1,172 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="700" viewBox="0 0 1240 700" role="img" aria-labelledby="title desc">
+  <title id="title">裂缝到底怎么补上的：通俗版</title>
+  <desc id="desc">粗块边界点少、细块边界点多，细块多出的奇数点在粗边没有对应点形成 T 形接缝；解决办法是把这些多余点拉回与前一个点重合，使两边点位与高度完全一致，无需裙边。</desc>
+  <defs>
+    <marker id="arrowRed" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L9 4.5L0 9Z" fill="#c94545"/>
+    </marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8fbfe"/>
+      <stop offset="1" stop-color="#eef4fa"/>
+    </linearGradient>
+    <style>
+      text { font: 18px "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; fill:#284961; text-anchor:middle; }
+      [text-anchor="start"] { text-anchor:start; }
+      .title { font-size:27px; font-weight:700; text-anchor:start; fill:#17324b; }
+      .sub { font-size:17px; text-anchor:start; fill:#5c7890; }
+      .label { font-size:21px; font-weight:700; fill:#17324b; }
+      .blue { fill:#225a97; }
+      .teal { fill:#076b5d; }
+      .red { fill:#c94545; }
+      .amber { fill:#974908; }
+      .small { font-size:16px; }
+      .mono { font: 16px Consolas, "Liberation Mono", monospace; fill:#17324b; }
+      .rule { stroke:#c7d7e6; stroke-width:1.4; }
+      .arrowRed { stroke:#c94545; stroke-width:2.4; fill:none; marker-end:url(#arrowRed); }
+    </style>
+  </defs>
+  <rect width="1240" height="700" rx="16" fill="url(#bg)"/>
+
+<text class="title" x="28" y="46">裂缝到底怎么补上的？一句话版</text>
+<text class="sub" x="28" y="76">粗块边上点少，细块边上点多 —— 把细块多出来的点拉回去，和前一个点合成同一个点</text>
+<path class="rule" d="M28 94H1212"/>
+<rect x="24" y="110" width="384" height="446" rx="14" fill="#ffffff" stroke="#d8e4ef" stroke-width="1.5"/>
+<rect x="428" y="110" width="384" height="446" rx="14" fill="#ffffff" stroke="#d8e4ef" stroke-width="1.5"/>
+<rect x="832" y="110" width="384" height="446" rx="14" fill="#ffffff" stroke="#d8e4ef" stroke-width="1.5"/>
+<text class="label red" x="216" y="146">① 为什么会裂</text>
+<rect x="56" y="186" width="160" height="160" fill="#e8f0ff" stroke="#86b6ff" stroke-width="2"/>
+<rect x="216" y="186" width="160" height="160" fill="#e6f6f2" stroke="#5cc4b0" stroke-width="2"/>
+<path d="M56 186V346" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M56 186H216" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M96 186V346" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M56 226H216" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M136 186V346" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M56 266H216" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M176 186V346" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M56 306H216" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M216 186V346" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M56 346H216" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M216 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 186H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M236 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 206H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M256 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 226H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M276 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 246H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M296 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 266H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M316 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 286H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M336 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 306H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M356 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 326H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M376 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M216 346H376" stroke="#a6dfd4" stroke-width="1.0"/>
+<text class="small blue" x="136" y="174">粗块：4 大格</text>
+<text class="small teal" x="296" y="174">细块：8 小格</text>
+<circle cx="216" cy="186" r="6" fill="#225a97" stroke="#fff" stroke-width="1.3"/>
+<circle cx="216" cy="226" r="6" fill="#225a97" stroke="#fff" stroke-width="1.3"/>
+<circle cx="216" cy="266" r="6" fill="#225a97" stroke="#fff" stroke-width="1.3"/>
+<circle cx="216" cy="306" r="6" fill="#225a97" stroke="#fff" stroke-width="1.3"/>
+<circle cx="216" cy="346" r="6" fill="#225a97" stroke="#fff" stroke-width="1.3"/>
+<circle cx="216" cy="186" r="4" fill="#076b5d" stroke="#fff" stroke-width="1"/>
+<circle cx="216" cy="206" r="6.5" fill="#c94545" stroke="#fff" stroke-width="1.3"/>
+<circle cx="216" cy="226" r="4" fill="#076b5d" stroke="#fff" stroke-width="1"/>
+<circle cx="216" cy="246" r="6.5" fill="#c94545" stroke="#fff" stroke-width="1.3"/>
+<circle cx="216" cy="266" r="4" fill="#076b5d" stroke="#fff" stroke-width="1"/>
+<circle cx="216" cy="286" r="6.5" fill="#c94545" stroke="#fff" stroke-width="1.3"/>
+<circle cx="216" cy="306" r="4" fill="#076b5d" stroke="#fff" stroke-width="1"/>
+<circle cx="216" cy="326" r="6.5" fill="#c94545" stroke="#fff" stroke-width="1.3"/>
+<circle cx="216" cy="346" r="4" fill="#076b5d" stroke="#fff" stroke-width="1"/>
+<text class="small red" x="216" y="370">细块多出 4 个红点，粗块边上没有它们</text>
+<rect x="48" y="388" width="336" height="150" rx="10" fill="#fcf5f5" stroke="#eec9c9"/>
+<text class="small red" x="216" y="414">放大看共享边：一个「T」形接缝</text>
+<path d="M176 432V504" stroke="#225a97" stroke-width="4" fill="none"/>
+<circle cx="176" cy="432" r="6" fill="#225a97"/>
+<circle cx="176" cy="504" r="6" fill="#225a97"/>
+<path d="M176 475 L258 456 L330 475" stroke="#0a7d6e" stroke-width="3" fill="none"/>
+<circle cx="176" cy="475" r="7" fill="#c94545" stroke="#fff" stroke-width="1.5"/>
+<path class="arrowRed" d="M126 475H162"/>
+<text class="small red" x="88" y="480">多出的点</text>
+<text class="small" x="216" y="528">红点顶在粗边一段的中间 → 漏出一条缝</text>
+<text class="label amber" x="620" y="146">② 怎么补：把红点拉回上一个点</text>
+<text class="small" x="620" y="174">细块这条边（放大），箭头表示「拉回」</text>
+<path class="arrowRed" d="M608 215 C580 215, 580 204, 608 202"/>
+<path class="arrowRed" d="M608 265 C580 265, 580 254, 608 252"/>
+<path class="arrowRed" d="M608 315 C580 315, 580 304, 608 302"/>
+<path class="arrowRed" d="M608 365 C580 365, 580 354, 608 352"/>
+<circle cx="620" cy="196" r="7" fill="#076b5d" stroke="#fff" stroke-width="1.4"/>
+<circle cx="620" cy="221" r="6.5" fill="#c94545" stroke="#fff" stroke-width="1.3"/>
+<circle cx="620" cy="246" r="7" fill="#076b5d" stroke="#fff" stroke-width="1.4"/>
+<circle cx="620" cy="271" r="6.5" fill="#c94545" stroke="#fff" stroke-width="1.3"/>
+<circle cx="620" cy="296" r="7" fill="#076b5d" stroke="#fff" stroke-width="1.4"/>
+<circle cx="620" cy="321" r="6.5" fill="#c94545" stroke="#fff" stroke-width="1.3"/>
+<circle cx="620" cy="346" r="7" fill="#076b5d" stroke="#fff" stroke-width="1.4"/>
+<circle cx="620" cy="371" r="6.5" fill="#c94545" stroke="#fff" stroke-width="1.3"/>
+<circle cx="620" cy="396" r="7" fill="#076b5d" stroke="#fff" stroke-width="1.4"/>
+<text class="small red" x="620" y="434">红点被拉到上方相邻的绿点 → 两点重合</text>
+<rect x="452" y="450" width="336" height="62" rx="9" fill="#fff8ec" stroke="#e8d3ad"/>
+<text class="small" x="620" y="475">代码就一句话：边界上的奇数点清掉最低位</text>
+<text class="mono" x="620" y="500" style="font-size:14px">vertex.y &amp;= ~1u;  // 1→0, 3→2, 5→4, 7→6</text>
+<text class="small amber" x="620" y="538">重合后，连接这两点的三角形被压扁，不显示</text>
+<text class="label teal" x="1024" y="146">③ 补完的结果</text>
+<rect x="864" y="186" width="160" height="160" fill="#e8f0ff" stroke="#86b6ff" stroke-width="2"/>
+<rect x="1024" y="186" width="160" height="160" fill="#e6f6f2" stroke="#5cc4b0" stroke-width="2"/>
+<path d="M864 186V346" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M864 186H1024" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M904 186V346" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M864 226H1024" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M944 186V346" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M864 266H1024" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M984 186V346" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M864 306H1024" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M1024 186V346" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M864 346H1024" stroke="#a8c9f5" stroke-width="1.2"/>
+<path d="M1024 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 186H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1044 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 206H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1064 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 226H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1084 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 246H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1104 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 266H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1124 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 286H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1144 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 306H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1164 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 326H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1184 186V346" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M1024 346H1184" stroke="#a6dfd4" stroke-width="1.0"/>
+<path d="M998 186H1052" stroke="#0a7d6e" stroke-width="1.4" stroke-dasharray="3 3"/>
+<circle cx="1024" cy="186" r="6.5" fill="#076b5d" stroke="#fff" stroke-width="1.4"/>
+<circle cx="984" cy="186" r="6" fill="#225a97" stroke="#fff" stroke-width="1.3"/>
+<path d="M998 226H1052" stroke="#0a7d6e" stroke-width="1.4" stroke-dasharray="3 3"/>
+<circle cx="1024" cy="226" r="6.5" fill="#076b5d" stroke="#fff" stroke-width="1.4"/>
+<circle cx="984" cy="226" r="6" fill="#225a97" stroke="#fff" stroke-width="1.3"/>
+<path d="M998 266H1052" stroke="#0a7d6e" stroke-width="1.4" stroke-dasharray="3 3"/>
+<circle cx="1024" cy="266" r="6.5" fill="#076b5d" stroke="#fff" stroke-width="1.4"/>
+<circle cx="984" cy="266" r="6" fill="#225a97" stroke="#fff" stroke-width="1.3"/>
+<path d="M998 306H1052" stroke="#0a7d6e" stroke-width="1.4" stroke-dasharray="3 3"/>
+<circle cx="1024" cy="306" r="6.5" fill="#076b5d" stroke="#fff" stroke-width="1.4"/>
+<circle cx="984" cy="306" r="6" fill="#225a97" stroke="#fff" stroke-width="1.3"/>
+<path d="M998 346H1052" stroke="#0a7d6e" stroke-width="1.4" stroke-dasharray="3 3"/>
+<circle cx="1024" cy="346" r="6.5" fill="#076b5d" stroke="#fff" stroke-width="1.4"/>
+<circle cx="984" cy="346" r="6" fill="#225a97" stroke="#fff" stroke-width="1.3"/>
+<text class="small teal" x="1024" y="370">两边都只剩 5 个点，位置一模一样</text>
+<rect x="856" y="388" width="336" height="150" rx="10" fill="#f2fbf8" stroke="#b6e3d8"/>
+<circle cx="888" cy="435" r="18" fill="#0a7d6e"/>
+<path d="M880 435 L886 441 L897 429" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round"/>
+<text class="small teal" x="1044" y="442">粗边 5 点 ↔ 细边 5 点，一一对齐</text>
+<text class="small" x="1024" y="485">高度取的是高度图上同一个格点</text>
+<text class="small teal" x="1024" y="516">没有 T 形缝，也不用加裙边</text>
+<path class="rule" d="M28 574H1212"/>
+<rect x="28" y="590" width="1184" height="88" rx="12" fill="#fff8ec" stroke="#e8b878" stroke-width="1.5"/>
+<text class="label amber" x="620" y="620">为什么不直接把红点的高度调成和粗边一样？</text>
+<text class="small" x="620" y="647">高度一样 ≠ 位置一样。红点仍是独立顶点，光栅化按像素取整时它可能落进相邻像素，还是会漏缝。</text>
+<text class="small" x="620" y="669">所以必须让两个点真正变成同一个点（折叠重合），而不是只补高度。</text>
+</svg>

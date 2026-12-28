@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="690" viewBox="0 0 1200 690" role="img" aria-labelledby="title desc">
+  <title id="title">地形 Mesh Shader 分支渲染流水线</title>
+  <desc id="desc">CPU 四叉树生成 PatchMeta，Task Shader 视锥剔除并用 wave 指令压缩可见 patch 索引，Mesh Shader 程序化展开 9×9 网格并采样高度图，Pixel Shader 输出 G-Buffer 或深度。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#496882"/>
+    </marker>
+    <marker id="arrowRed" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#c94545"/>
+    </marker>
+    <marker id="arrowTeal" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#0a7d6e"/>
+    </marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8fbfe"/>
+      <stop offset="1" stop-color="#eef4fa"/>
+    </linearGradient>
+    <style>
+      text { font: 17px "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; fill:#284961; text-anchor:middle; }
+      [text-anchor="start"] { text-anchor:start; }
+      .title { font-size:25px; font-weight:700; text-anchor:start; fill:#17324b; }
+      .sub { font-size:16px; text-anchor:start; fill:#5c7890; }
+      .label { font-size:19px; font-weight:700; fill:#17324b; }
+      .small { font-size:15px; }
+      .tiny { font-size:13px; }
+      .mono { font: 15px Consolas, "Liberation Mono", monospace; fill:#17324b; }
+      .blue { fill:#225a97; }
+      .teal { fill:#076b5d; }
+      .amber { fill:#974908; }
+      .red { fill:#c94545; }
+      .line { stroke:#496882; stroke-width:2.2; fill:none; marker-end:url(#arrow); }
+      .lineTeal { stroke:#0a7d6e; stroke-width:2.2; fill:none; marker-end:url(#arrowTeal); }
+      .lineRed { stroke:#c94545; stroke-width:2.0; fill:none; marker-end:url(#arrowRed); }
+      .rule { stroke:#c7d7e6; stroke-width:1.4; }
+    </style>
+  </defs>
+  <rect width="1200" height="690" rx="16" fill="url(#bg)"/>
+<text class="title" x="28" y="44">地形 Mesh Shader 分支：从四叉树到 G-Buffer 的完整链路</text>
+<text class="sub" x="28" y="70">每帧一次 DrawMeshTasks；剔除、网格生成与高度采样全部在 GPU 上完成</text>
+<path class="rule" d="M28 88H1172"/>
+<rect x="28" y="106" width="1144" height="92" rx="12" fill="#e8f0ff" stroke="#86b6ff" stroke-width="1.5"/>
+<text class="label blue" x="52" y="136" text-anchor="start">CPU · QuadTreeTerrain::Update() / FlushFrameData()</text>
+<text class="small" x="52" y="164" text-anchor="start">距离/SSE 细分合并 → EnforceNeighborConstraint（相邻层级差 ≤ 1）→ 计算 neighborFlags → 打包 48B PatchMeta（3 缓冲 SSBO）</text>
+<text class="small" x="52" y="186" text-anchor="start">RenderMS() 绑定 gPatchMeta / gHeightmap / cbPerCamera / cbTerrain / cbTerrainCull，随后 DrawMeshTasks((N + 31) / 32, 1, 1)</text>
+<path class="line" d="M200 198V224"/>
+<rect x="28" y="228" width="540" height="252" rx="12" fill="#fff8ec" stroke="#e8b878" stroke-width="1.5"/>
+<text class="label amber" x="52" y="260" text-anchor="start">Task Shader · [numthreads(32, 1, 1)]</text>
+<text class="small" x="52" y="284" text-anchor="start">每线程对应一个 patch：dtid = gPatchMeta 下标</text>
+<rect x="52" y="300" width="492" height="76" rx="8" fill="#fffdf8" stroke="#ebd3ad"/>
+<text class="mono" x="66" y="323" text-anchor="start">mn = (worldX, minHeight, worldZ)</text>
+<text class="mono" x="66" y="344" text-anchor="start">mx = (worldX+worldSize, minHeight+gMaxHeight, ...)</text>
+<text class="mono" x="66" y="365" text-anchor="start">visible = AABBInFrustum(mn, mx, frustumPlanes)</text>
+<text class="small" x="52" y="402" text-anchor="start">WavePrefixSum(visible) → payload.patchIndices[index] = dtid</text>
+<text class="small" x="52" y="426" text-anchor="start">visibleCount = WaveActiveSum(visible)（无需 atomics）</text>
+<rect x="52" y="440" width="492" height="28" rx="6" fill="#fbe7c6"/>
+<text class="mono" x="298" y="459">DispatchMesh(visibleCount, 1, 1, terrainPayload)</text>
+<path class="line" d="M570 354H610"/>
+<rect x="612" y="228" width="560" height="252" rx="12" fill="#e6f6f2" stroke="#5cc4b0" stroke-width="1.5"/>
+<text class="label teal" x="636" y="260" text-anchor="start">Mesh Shader · [numthreads(128, 1, 1)] · triangle</text>
+<text class="small" x="636" y="284" text-anchor="start">gid → terrainPayload.patchIndices[gid] → gPatchMeta[patchIndex]</text>
+<rect x="636" y="300" width="512" height="28" rx="6" fill="#cceff7"/>
+<text class="mono" x="892" y="319">SetMeshOutputCounts(81, 128)  // 9×9 顶点, 8×8×2 三角形</text>
+<text class="small" x="636" y="354" text-anchor="start">顶点循环：for (vi = gtid; vi &lt; 81; vi += 128)</text>
+<text class="tiny" x="652" y="374" text-anchor="start">TerrainPatchXZ（含 neighborFlags 奇数顶点吸附）· TerrainPatchHeight</text>
+<text class="tiny" x="652" y="392" text-anchor="start">TerrainPatchNormal · MATRIX_VP / MATRIX_PrevVP（运动向量）</text>
+<text class="small" x="636" y="418" text-anchor="start">索引循环：for (ci = gtid; ci &lt; 64; ci += 128)</text>
+<text class="tiny" x="652" y="436" text-anchor="start">每 cell 输出 (v00,v01,v11) 与 (v00,v11,v10)，共 128 个 uint3</text>
+<rect x="636" y="446" width="512" height="26" rx="6" fill="#cceff7"/>
+<text class="mono" x="892" y="464">verts[81] + triangles[128] → 硬件光栅化</text>
+<text class="tiny amber" x="590" y="340" style="font-size:11px">payload</text>
+<path class="line" d="M892 480V506"/>
+<rect x="28" y="510" width="1144" height="104" rx="12" fill="#f0f4f8" stroke="#b8cada" stroke-width="1.5"/>
+<text class="label" x="52" y="540" text-anchor="start">Pixel Shader</text>
+<text class="small" x="52" y="566" text-anchor="start">TerrainMS.shader（G-Buffer）：RT1 八面体法线 · RT2 材质标志 · RT3 BaseColor · RT4 运动向量（RT0 留空）</text>
+<text class="small" x="52" y="592" text-anchor="start">TerrainMSDepth.shader（深度预通道）：空 PS，深度由光栅化器写入；无 VB / IB，也不走独立 TerrainCullPass</text>
+<path class="rule" d="M28 636H1172"/>
+<text class="small" x="28" y="662" text-anchor="start">关键约束：gPatchMeta 同时绑定 Task 与 Mesh 阶段；TS 每组 32 线程最多写入 32 个 payload 槽（声明容量 1024）；所有 MS 线程必须一致调用 SetMeshOutputCounts。</text>
+</svg>

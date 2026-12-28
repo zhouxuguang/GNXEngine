@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="580" viewBox="0 0 1080 580" role="img" aria-labelledby="title desc">
+  <title id="title">吸附后高度采样一致性</title>
+  <desc id="desc">无论整图高度纹理还是虚拟高度图集，TerrainPatchVertex 折叠后的整数顶点都会让两侧取到相同的世界坐标、高度图纹素与法线。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#496882"/>
+    </marker>
+    <marker id="arrowRed" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#c94545"/>
+    </marker>
+    <marker id="arrowTeal" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#0a7d6e"/>
+    </marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8fbfe"/>
+      <stop offset="1" stop-color="#eef4fa"/>
+    </linearGradient>
+    <style>
+      text { font: 17px "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; fill:#284961; text-anchor:middle; }
+      [text-anchor="start"] { text-anchor:start; }
+      .title { font-size:25px; font-weight:700; text-anchor:start; fill:#17324b; }
+      .sub { font-size:16px; text-anchor:start; fill:#5c7890; }
+      .label { font-size:19px; font-weight:700; fill:#17324b; }
+      .small { font-size:15px; }
+      .tiny { font-size:13px; }
+      .mono { font: 15px Consolas, "Liberation Mono", monospace; fill:#17324b; }
+      .blue { fill:#225a97; }
+      .teal { fill:#076b5d; }
+      .amber { fill:#974908; }
+      .red { fill:#c94545; }
+      .line { stroke:#496882; stroke-width:2.2; fill:none; marker-end:url(#arrow); }
+      .lineTeal { stroke:#0a7d6e; stroke-width:2.2; fill:none; marker-end:url(#arrowTeal); }
+      .lineRed { stroke:#c94545; stroke-width:2.0; fill:none; marker-end:url(#arrowRed); }
+      .rule { stroke:#c7d7e6; stroke-width:1.4; }
+    </style>
+  </defs>
+  <rect width="1080" height="580" rx="16" fill="url(#bg)"/>
+<text class="title" x="28" y="44">吸附后为什么两侧高度一定一致</text>
+<text class="sub" x="28" y="70">TerrainPatchVertex 输出的整数 vertex 同时驱动 XZ、高度图坐标、法线与 UV</text>
+<path class="rule" d="M28 88H1052"/>
+<rect x="28" y="106" width="496" height="330" rx="14" fill="#e8f0ff" stroke="#86b6ff" stroke-width="1.5"/>
+<text class="label blue" x="52" y="140" text-anchor="start">整图高度纹理：heightTexelStep == 0</text>
+<rect x="52" y="160" width="448" height="46" rx="8" fill="#fff"/>
+<text class="mono" x="66" y="189" text-anchor="start">worldXZ = patch.worldXZ + vertex / 8 * worldSize</text>
+<path class="line" d="M276 206V228"/>
+<rect x="52" y="232" width="448" height="46" rx="8" fill="#fff"/>
+<text class="mono" x="66" y="261" text-anchor="start">uv = (worldXZ + _HalfWorldSize) / _WorldSize</text>
+<path class="line" d="M276 278V300"/>
+<rect x="52" y="304" width="448" height="46" rx="8" fill="#fff"/>
+<text class="mono" x="66" y="333" text-anchor="start">height = heightmap.SampleLevel(uv, 0)</text>
+<text class="small" x="276" y="384">同一世界位置 → 同一 UV → 双线性结果相同</text>
+<text class="small blue" x="276" y="412" text-anchor="start" style="text-anchor:middle">吸附点与被吸附点 XZ 完全相同，高度自然相同</text>
+<rect x="556" y="106" width="496" height="330" rx="14" fill="#e6f6f2" stroke="#5cc4b0" stroke-width="1.5"/>
+<text class="label teal" x="580" y="140" text-anchor="start">虚拟高度图集：heightTexelStep != 0</text>
+<rect x="580" y="160" width="448" height="46" rx="8" fill="#fff"/>
+<text class="mono" x="594" y="189" text-anchor="start">grid = patch.gridXZ + vertex * (gridSize / 8)</text>
+<path class="lineTeal" d="M804 206V228"/>
+<rect x="580" y="232" width="448" height="46" rx="8" fill="#fff"/>
+<text class="mono" x="594" y="261" text-anchor="start">texel = (heightTexelXZ + vertex * heightTexelStep)</text>
+<path class="lineTeal" d="M804 278V300"/>
+<rect x="580" y="304" width="448" height="46" rx="8" fill="#fff"/>
+<text class="mono" x="594" y="333" text-anchor="start">height = heightmap.Load(int3(texel, 0))</text>
+<text class="small" x="804" y="384">mip = countr_zero(size / 8)，step = (size / 8) &gt;&gt; mip</text>
+<text class="small teal" x="804" y="412" text-anchor="start" style="text-anchor:middle">烘焙保证同一世界位置在不同 mip 的原始高度完全一致</text>
+<path class="rule" d="M28 462H1052"/>
+<rect x="28" y="480" width="1024" height="76" rx="12" fill="#fff8ec" stroke="#e8b878" stroke-width="1.5"/>
+<text class="label amber" x="540" y="512">结论：折叠顶点与被吸附顶点共用同一个整数 vertex</text>
+<text class="small" x="540" y="538">XZ、高度、法线、UV 全部按吸附后的 vertex 计算 → 零面积退化三角形，且共享边两侧顶点位置与高度完全重合，无需 skirt 几何</text>
+</svg>
