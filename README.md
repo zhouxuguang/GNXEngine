@@ -1,5 +1,9 @@
 # GNXEngine
 
+[![GNXEngine 渲染的 Bistro 场景漫游，从白天的街角进入餐厅，再回到夜色中的露台](doc/demo/bistro.gif)](doc/demo/bistro.mp4?raw=true)
+
+**Bistro 场景漫游** · [下载高清视频（MP4，1080p，60 fps，24 秒）](doc/demo/bistro.mp4?raw=true) · [运行说明与素材署名](demo/bistro/README.md)
+
 轻量级跨平台游戏引擎，使用 C++20 开发，CMake 构建，支持 **Windows / macOS / Linux**，并已打通 **iOS / Android** 交叉编译与真机运行验证。
 
 ## 特性
