@@ -56,6 +56,13 @@ public:
 
     void SetEnabled(bool enabled) { mEnabled = enabled; }
     bool IsEnabled() const { return mEnabled; }
+    void SetReplacesSkyBox(bool replace) { mReplacesSkyBox = replace; }
+    bool ReplacesSkyBox() const { return mReplacesSkyBox; }
+
+    // Aerial perspective LUT range in km (default 96). Smaller values improve
+    // near-field haze precision in city-scale scenes.
+    void SetAerialRangeKm(float km);
+    float GetAerialRangeKm() const { return mAerialRangeKm; }
 
     // 可选的实体椭球半轴（米）。未设置时保留原有的纯天空绘制路径。
     void SetPlanetEllipsoidRadii(const Vector3d& radii) { mPlanetEllipsoidRadii = radii; }
@@ -151,7 +158,9 @@ private:
     Vector3d mPlanetEllipsoidRadii{0.0, 0.0, 0.0};
     Vector3d mCameraGeodeticUp{0.0, 0.0, 1.0};
     double mCameraAltitude = 0.0;
+    float mAerialRangeKm = Atmosphere::SKY_AERIAL_DISTANCE_METERS * 0.001f;
     bool mEnabled = true;
+    bool mReplacesSkyBox = false;
 };
 
 template<> struct ComponentTypeOf<AtmosphereComponent>

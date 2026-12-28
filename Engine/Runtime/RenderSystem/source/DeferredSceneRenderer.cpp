@@ -320,22 +320,23 @@ void DeferredSceneRenderer::Render(SceneManager *sceneManager, float deltaTime)
     FrameGraphResource lightingResult = RenderDeferredLightingPass(
         frameGraph, commandBuffer, gbufferData, depthResource, cameraUBO, hiZOutput, ssaoOutput, shadowOutput);
 
+    const bool atmosphereReady = mAtmosphere && mAtmosphere->IsEnabled() &&
+        mAtmosphere->IsInitialized() && mAtmosphere->IsReadyForRendering() && depthResource != -1;
+
     // Skybox Pass（在 Deferred Lighting 之后、MotionBlur 之前）
     // 天空盒通过深度测试 LEQUAL 只填充远平面区域（无几何体覆盖的部分）
     FrameGraphResource skyboxResult = lightingResult;
     {
         SkyBoxNode* skyBoxNode = sceneManager->GetSkyBox();
-        if (skyBoxNode)
+        if (skyBoxNode && !(atmosphereReady && mAtmosphere->ReplacesSkyBox()))
         {
             skyboxResult = RenderSkyboxPass(frameGraph, commandBuffer, lightingResult, depthResource, cameraUBO, skyBoxNode);
         }
     }
 
-    // Atmosphere Pass（大气散射天空）：在天空盒之后，只填充远平面（天空）区域
+    // Atmosphere Pass：绘制大气天空，SkyAtmosphere 同时合成不透明几何体的空气透视。
     FrameGraphResource atmosphereResult = skyboxResult;
-    if (mAtmosphere && mAtmosphere->IsEnabled() && mAtmosphere->IsInitialized()
-        && mAtmosphere->IsReadyForRendering()
-        && depthResource != -1)
+    if (atmosphereReady)
     {
         atmosphereResult = (mAtmosphere->HasPlanetEllipsoid() ||
                             mAtmosphere->GetAlgorithm() == AtmosphereAlgorithm::SkyAtmosphere)

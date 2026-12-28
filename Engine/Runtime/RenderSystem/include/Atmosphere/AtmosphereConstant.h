@@ -133,7 +133,7 @@ struct DECLARE_ALIGNED(16) AtmosphereViewParams
     simd_float4 camera_pos_exposure; // xyz=相机相对行星中心(米), w=曝光
     simd_float4 sun_direction_pad;
     simd_float4 sun_size_pad;
-    simd_float4 white_point_pad;
+    simd_float4 white_point_pad;    // xyz=white point, w=SkyAtmosphere aerial range (km)
 };
 
 struct DECLARE_ALIGNED(16) AtmospherePlanetParams

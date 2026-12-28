@@ -28,11 +28,19 @@ static_assert(sizeof(SkyLutParams) == 16);
 
 GraphicsPipelinePtr MakeLutPipeline(RenderDevicePtr device, const char* asset)
 {
-    GraphicsShaderInfo info = CreateGraphicsShaderInfo(asset);
-    info.graphicsPipelineDesc.renderTargetCount = 1;
-    info.graphicsPipelineDesc.depthStencilDescriptor.depthWriteEnabled = false;
-    auto pipeline = device->CreateGraphicsPipeline(info.graphicsPipelineDesc);
-    if (pipeline) pipeline->AttachGraphicsShader(info.graphicsShader);
+    auto stages = LoadShaderAsset(asset);
+    if (!stages.vertexShader || !stages.fragmentShader)
+        return {};
+    auto shader = device->CreateGraphicsShader(*stages.vertexShader, *stages.fragmentShader);
+    if (!shader)
+        return {};
+
+    GraphicsPipelineDesc desc;
+    desc.vertexDescriptor = std::move(stages.vertexDescriptor);
+    desc.renderTargetCount = 1;
+    desc.depthStencilDescriptor.depthWriteEnabled = false;
+    auto pipeline = device->CreateGraphicsPipeline(desc);
+    if (pipeline) pipeline->AttachGraphicsShader(shader);
     return pipeline;
 }
 }
@@ -81,7 +89,7 @@ bool SkyAtmosphereRenderer::Initialize(const Atmosphere::AtmosphereParameters& p
     {
         auto buffer = device->CreateUniformBufferWithSize(sizeof(SkyLutParams));
         if (!buffer) return false;
-        const SkyLutParams lut{float(i), Atmosphere::SKY_AERIAL_DISTANCE_METERS / 1000.0f,
+        const SkyLutParams lut{float(i), Atmosphere::SKY_AERIAL_DISTANCE_METERS * 0.001f,
                                float(Atmosphere::SKY_AERIAL_DEPTH), 0.0f};
         buffer->SetData(&lut, 0, sizeof(lut));
         char debugName[96];
@@ -181,7 +189,7 @@ void SkyAtmosphereRenderer::UpdateViewParams(const Camera* camera,
     vp.sun_direction_pad = make_simd_float4(sunDirection.x, sunDirection.y, sunDirection.z, 0.0f);
     vp.sun_size_pad = make_simd_float4(std::tan(mSunAngularRadius),
                                       std::cos(mSunAngularRadius), 0.0f, 0.0f);
-    vp.white_point_pad = make_simd_float4(whitePoint.x, whitePoint.y, whitePoint.z, 0.0f);
+    vp.white_point_pad = make_simd_float4(whitePoint.x, whitePoint.y, whitePoint.z, mAerialRangeKm);
     mViewUBO->SetData(&vp, 0, sizeof(vp));
 
     // Default sphere for the standalone demo. The map overrides this with the

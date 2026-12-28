@@ -5,6 +5,7 @@
 
 #include "AtmosphereComponent.h"
 #include "Runtime/BaseLib/include/LogService.h"
+#include <cmath>
 
 NS_RENDERSYSTEM_BEGIN
 
@@ -28,6 +29,7 @@ bool AtmosphereComponent::Initialize(const Atmosphere::AtmosphereParameters& par
         mSkyRenderer->SetCompositeShaderAsset(mNewSkyShaderAsset);
         mSkyRenderer->SetSkyExtraUniformBuffer(mSkyExtraUniformName, mSkyExtraUniformBuffer);
         mSkyRenderer->SetPlanetEllipsoidRadii(mPlanetEllipsoidRadii);
+        mSkyRenderer->SetAerialRangeKm(mAerialRangeKm);
         return mSkyRenderer->Initialize(params);
     }
     mRenderer = std::make_shared<AtmosphereRenderer>();
@@ -48,6 +50,7 @@ void AtmosphereComponent::SetAlgorithm(AtmosphereAlgorithm algorithm)
         mSkyRenderer->SetCompositeShaderAsset(mNewSkyShaderAsset);
         mSkyRenderer->SetSkyExtraUniformBuffer(mSkyExtraUniformName, mSkyExtraUniformBuffer);
         mSkyRenderer->SetPlanetEllipsoidRadii(mPlanetEllipsoidRadii);
+        mSkyRenderer->SetAerialRangeKm(mAerialRangeKm);
         if (!mSkyRenderer->Initialize(mParameters))
             LOG_ERROR("AtmosphereComponent: Sky Atmosphere initialization failed");
     }
@@ -60,6 +63,14 @@ void AtmosphereComponent::SetAlgorithm(AtmosphereAlgorithm algorithm)
         if (!mRenderer->Initialize(mParameters, mNumScatteringOrders))
             LOG_ERROR("AtmosphereComponent: legacy atmosphere initialization failed");
     }
+}
+
+void AtmosphereComponent::SetAerialRangeKm(float km)
+{
+    mAerialRangeKm = std::isfinite(km) && km > 0.0f
+        ? km : Atmosphere::SKY_AERIAL_DISTANCE_METERS * 0.001f;
+    if (mSkyRenderer)
+        mSkyRenderer->SetAerialRangeKm(mAerialRangeKm);
 }
 
 bool AtmosphereComponent::IsPrecomputed() const

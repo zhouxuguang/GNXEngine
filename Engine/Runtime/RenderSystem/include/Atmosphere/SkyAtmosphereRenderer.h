@@ -31,6 +31,7 @@ public:
     void SetSkyExtraUniformBuffer(const std::string& name, UniformBufferPtr buffer)
     { mSkyExtraUniformName = name; mSkyExtraUniformBuffer = std::move(buffer); }
     void SetPlanetEllipsoidRadii(const mathutil::Vector3d& radii) { mPlanetRadii = radii; }
+    void SetAerialRangeKm(float km) { mAerialRangeKm = km; }
     void Precompute(CommandBufferPtr commandBuffer);
     void UpdateViewParams(const Camera* camera,
                           const mathutil::Vector3d& cameraWorldPosition,
@@ -66,6 +67,7 @@ private:
     float mBottomRadius = 0.0f;
     float mAtmosphereHeight = 0.0f;
     float mSunAngularRadius = 0.0f;
+    float mAerialRangeKm = Atmosphere::SKY_AERIAL_DISTANCE_METERS * 0.001f;
     std::string mCompositeShaderAsset = "Atmosphere/NewSkyComposite";
     std::string mSkyExtraUniformName;
     UniformBufferPtr mSkyExtraUniformBuffer;

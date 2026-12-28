@@ -33,7 +33,8 @@ cbuffer AtmosphereViewCB : register(b1)
     float4 camera_pos_exposure;
     float4 sun_direction_pad;
     float4 sun_size_pad;
-    float4 white_point_pad;
+    float3 white_point;
+    float aerial_range_km;
 };
 #endif
 #ifdef NEW_SKY_USE_PLANET
@@ -441,8 +442,11 @@ float3 NewSkyToSunLocal(float3 ray, float3 up, float3 sunDirection)
 
 float NewSkyAerialRangeKm()
 {
-    // Keep composition independent of b3; the renderer allocates a fixed 96 km LUT.
+#ifdef NEW_SKY_USE_VIEW
+    return aerial_range_km > 0.0 ? aerial_range_km : NEW_SKY_DEFAULT_AERIAL_RANGE_KM;
+#else
     return NEW_SKY_DEFAULT_AERIAL_RANGE_KM;
+#endif
 }
 
 #ifdef NEW_SKY_USE_AERIAL_TEXTURE
@@ -559,10 +563,9 @@ float4 NewSkyAerialForRay(float2 uv, float3 worldRay,
 {
     // UE 5.3 ray marches opaque pixels when the camera is outside the
     // atmosphere (ForceRayMarching) or when FastApplyOnOpaque is disabled.
-    // The map's planet-scale horizon needs the marched path: extrapolating
-    // the AP LUT's last slice past 96 km breaks the fade into the horizon.
+    // March beyond the volume's range to keep the fade into the horizon.
     if (NewSkyProxyHeightKm() > NewSkyTopKm()
-        || distanceKm > NEW_SKY_DEFAULT_AERIAL_RANGE_KM)
+        || distanceKm > NewSkyAerialRangeKm())
     {
         NewSkyIntegration full = NewSkyIntegrate(NewSkyProxyCameraKm(),
             worldRay, sunDirection, distanceKm, 0.0, false, true, false,

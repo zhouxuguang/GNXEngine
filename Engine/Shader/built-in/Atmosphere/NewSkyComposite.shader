@@ -32,14 +32,14 @@ float4 PS(NewSkyVertexOutput input) : SV_Target0
 #endif
     float3 sun = normalize(sun_direction_pad.xyz);
     float3 worldRay = NewSkyScreenRay(input.uv);
-    float exposure = camera_pos_exposure.w;
+    float3 radianceScale = camera_pos_exposure.w / max(white_point, 1e-4);
 
     if (hasSurface)
     {
         float3 cameraToSurfaceM = NewSkyScreenPoint(input.uv, depth);
         float distanceKm = length(cameraToSurfaceM) * 0.001;
         float3 proxyRay = worldRay;
-        if (distanceKm > NEW_SKY_DEFAULT_AERIAL_RANGE_KM ||
+        if (distanceKm > NewSkyAerialRangeKm() ||
             NewSkyProxyHeightKm() > NewSkyTopKm())
         {
             float3 endpointM = camera_pos_exposure.xyz + cameraToSurfaceM;
@@ -51,7 +51,7 @@ float4 PS(NewSkyVertexOutput input) : SV_Target0
         }
         float4 aerial = NewSkyAerialForRay(input.uv, proxyRay,
             distanceKm, sun);
-        return float4(scene * aerial.a + aerial.rgb * exposure, 1.0);
+        return float4(scene * aerial.a + aerial.rgb * radianceScale, 1.0);
     }
 
     // The map uses an actual WGS84 ellipsoid. The LUTs use the spherical
@@ -72,9 +72,9 @@ float4 PS(NewSkyVertexOutput input) : SV_Target0
                                                      ATMOSPHERE.ground_albedo, sun);
         float4 aerial = NewSkyAerialForRay(input.uv, proxyRay,
             distanceKm, sun);
-        return float4((groundRadiance * aerial.a + aerial.rgb) * exposure, 1.0);
+        return float4((groundRadiance * aerial.a + aerial.rgb) * radianceScale, 1.0);
     }
 
     float3 sky = NewSkySkyRadiance(worldRay, sun);
-    return float4(scene + sky * exposure, 1.0);
+    return float4(scene + sky * radianceScale, 1.0);
 }
