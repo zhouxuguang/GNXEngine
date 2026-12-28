@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="364" viewBox="0 0 1080 364" role="img" aria-labelledby="title desc">
+  <title id="title">Bistro 固定机位的有效子网格命令数</title>
+  <desc id="desc">同一计数尺度。室内从一千零五十五降到七百零七，额外剔除三百四十八条。室外从六百七十四降到六百六十二，额外剔除十二条。数据为日志中 drawn 的中位数。</desc>
+  <defs>
+    <style>
+      text {font:19px "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#17324b}
+      .h {font-size:23px;font-weight:bold}
+      .small {fill:#486278;font-size:17px}
+      .count {font:600 20px "Segoe UI",sans-serif}
+      .rate {font-size:25px;fill:#06655a;font-weight:bold}
+      .icon {fill:none;stroke:#3c5a74;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+    </style>
+  </defs>
+  <rect width="1080" height="364" rx="16" fill="#f6f9fc"/>
+  <text x="32" y="44" class="h">BasePass 有效命令数</text>
+  <rect x="453" y="28" width="22" height="15" rx="3" fill="#95b5d6"/>
+  <text x="485" y="43">仅视锥</text>
+  <rect x="580" y="28" width="22" height="15" rx="3" fill="#087c70"/>
+  <text x="612" y="43">视锥 + 两阶段遮挡</text>
+  <text x="978" y="43" class="small" text-anchor="middle">额外剔除</text>
+  <path d="M32 65H1048M32 185H1048M32 299H1048" stroke="#d6e2ed"/>
+  <!-- 0.60 SVG units per command. -->
+  <g stroke="#d3dfea" stroke-dasharray="4 4">
+    <path d="M351 77V284M501 77V284M651 77V284M801 77V284"/>
+  </g>
+  <g class="small" text-anchor="middle">
+    <text x="201" y="333" class="small">0</text><text x="351" y="333" class="small">250</text>
+    <text x="501" y="333" class="small">500</text><text x="651" y="333" class="small">750</text>
+    <text x="801" y="333" class="small">1,000</text>
+  </g>
+  <path d="M201 77V284" stroke="#92a9be" stroke-width="1.5"/>
+  <g transform="translate(36 94)" class="icon">
+    <path d="M0 0H25V25H0ZM0 0 7 7V18L0 25M25 0 18 7V18L25 25M7 7H18M7 18H18"/>
+  </g>
+  <g transform="translate(34 210)" class="icon">
+    <path d="M0 10 14 0 28 10M3 9V26H25V9M10 26V15H18V26"/>
+  </g>
+  <text x="75" y="116" class="h">室内</text><text x="34" y="148" class="small">BistroInterior</text>
+  <text x="75" y="232" class="h">室外</text><text x="34" y="264" class="small">BistroExterior</text>
+  <g fill="#95b5d6">
+    <rect x="201" y="88" width="633" height="30" rx="3"/>
+    <rect x="201" y="204" width="404.4" height="30" rx="3"/>
+  </g>
+  <g fill="#087c70">
+    <rect x="201" y="128" width="424.2" height="30" rx="3"/>
+    <rect x="201" y="244" width="397.2" height="30" rx="3"/>
+  </g>
+  <text x="845" y="110" class="count">1,055</text><text x="636" y="150" class="count">707</text>
+  <text x="617" y="226" class="count">674</text><text x="610" y="266" class="count">662</text>
+  <g text-anchor="middle">
+    <text x="978" y="118" class="rate">32.99%</text><text x="978" y="148" class="small">348 条</text>
+    <text x="978" y="234" class="rate">1.78%</text><text x="978" y="264" class="small">12 条</text>
+  </g>
+</svg>

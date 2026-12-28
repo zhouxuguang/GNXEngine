@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>包围盒的 Hi-Z 遮挡测试 · GNXEngine</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f7fa;color:#17324b;font:15px/1.55 "Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1100px,94%);margin:26px auto}
+header,.line,.key{display:flex;align-items:center;justify-content:space-between;gap:10px}
+small,.note{color:#4b647b;font-size:14px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(22px,3vw,30px);letter-spacing:.02em}
+h2{font-size:18px}
+header small{font-weight:600;color:#23639a}
+button{font:inherit;background:white;padding:7px 14px;color:#234763;border:1px solid #b8cbda;border-radius:7px;cursor:pointer;white-space:nowrap}
+button:hover{background:#edf5ff}
+.layout{display:grid;grid-template-columns:1.27fr 1fr;gap:17px;margin-top:17px;align-items:start}
+section{border:1px solid #d9e4ed;border-radius:14px;background:#fff;padding:19px 22px;min-width:0}
+section+section{margin-top:14px}
+#scene{display:block;width:100%;cursor:grab;touch-action:none;user-select:none}
+#scene:active{cursor:grabbing}
+#scene text{font-family:Consolas,monospace;fill:#365872;font-size:18px;text-anchor:middle}
+.key{flex-wrap:wrap;justify-content:center;gap:10px 17px;font-size:14px}
+.key span:before{content:"";display:inline-block;width:15px;height:11px;background:var(--swatch);margin-right:6px;border-radius:2px}
+.mono,output,code,td{font-family:Consolas,"Liberation Mono",monospace}
+#level,output{font-weight:600;color:#125c92}
+#readings{margin-top:15px;border-top:1px solid #dde7f0;padding-top:9px}
+#readings .line{padding:3px 0}
+.controls{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:13px 0}
+.controls label{display:block;min-width:0}
+output{display:block;font-size:19px}
+input{accent-color:#12698b;cursor:pointer}
+input[type=range]{width:100%;margin:6px 0 0}
+input[type=checkbox]{height:17px;width:17px;margin:0 8px 0 0}
+.check{display:flex;align-items:center;cursor:pointer}
+table{width:100%;border-collapse:collapse;margin-top:8px}
+td{padding:6px 0;border-bottom:1px solid #e0e9f0;font-size:15px}
+td+td{text-align:right;font-weight:600;color:#156f67}
+#decision{margin-top:12px;border-radius:9px;padding:12px 15px;background:#e0f4ed;color:#095d50}
+#decision.keep{background:#fff0d8;color:#844318}
+#summary{font-size:18px;font-weight:bold}
+#equation{font-size:16px}
+footer{margin-top:13px}
+@media(max-width:830px){.layout{grid-template-columns:1fr}main{max-width:610px;margin-top:14px}section{padding:15px}.key{font-size:13px}td,.mono{font-size:14px}}
+@media(max-width:425px){.controls{gap:7px}h2{font-size:16px}body,td,.mono{font-size:13px}button{padding:5px 9px}header{align-items:flex-start}.key{gap:6px 11px}}
+</style>
+<main>
+<header>
+  <div><small>GNXEngine　/　SceneCull.shader　/　Phase 2</small>
+  <h1>包围盒的 Hi-Z 遮挡测试</h1></div>
+  <button type="button" id="reset">重置算例</button>
+</header>
+<p class="note">模拟当前帧复测 · 2048 × 1152 · 垂直视场角 90° · 近裁面 0.1 · Reverse-Z</p>
+<div class="layout">
+  <section>
+    <div class="line"><h2>投影矩形与读取范围</h2><strong id="level"></strong></div>
+    <p class="note">拖动包围盒，或用滑块移动。网格标注当前层的列号和行号。</p>
+    <svg id="scene" viewBox="0 0 600 390" role="img" aria-label="近面、远面和外扩矩形在所选 mip 上的位置"></svg>
+    <div class="key">
+      <span style="--swatch:#2863b8">近面</span><span style="--swatch:#08796a">远面</span>
+      <span style="--swatch:#d97706">外扩范围</span><span style="--swatch:#a5d8d6">读取纹素</span>
+    </div>
+    <div id="readings">
+      <div class="line"><span>像素闭区间</span><span id="bounds" class="mono"></span></div>
+      <div class="line"><span>投影尺寸</span><span id="size" class="mono"></span></div>
+      <div class="line"><span>名义块边长</span><span id="block" class="mono"></span></div>
+    </div>
+  </section>
+  <div>
+    <section>
+      <h2>世界包围盒</h2>
+      <p class="note">相机朝 −Z，盒子宽 2、高 1、沿视线厚 2。</p>
+      <div class="controls">
+        <label>中心 X<output id="ox" for="cx"></output><input id="cx" aria-label="中心 X" type="range" min="-3" max="3" step=".05" value=".75"></label>
+        <label>中心 Y<output id="oy" for="cy"></output><input id="cy" aria-label="中心 Y" type="range" min="-2" max="2" step=".05" value=".8"></label>
+        <label>近面距离<output id="oz" for="distance"></output><input id="distance" aria-label="近面距离" type="range" min="6" max="45" step=".25" value="10"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="hole">在 (1040, 520) 留一个背景像素，深度为 0</label>
+    </section>
+    <section>
+      <div class="line"><h2>读取 HZB</h2><span id="count"></span></div>
+      <table aria-label="实际读取坐标与深度"><tbody id="loads"></tbody></table>
+      <div id="readings-depth" style="margin-top:12px">
+        <div class="line"><span>包围盒最近点 · max</span><code id="nearest"></code></div>
+        <div class="line"><span>遮挡区域最远点 · min</span><code id="tile"></code></div>
+      </div>
+      <div id="decision" aria-live="polite"><p id="summary"></p><code id="equation"></code></div>
+    </section>
+  </div>
+</div>
+<footer class="note">合成深度图以 x = 1024、y = 512 分区。上排从左到右为 0.015、0.014，下排为 0.013、0.012。每层按相同规则取最小值，奇数尺寸可使相邻块的实际覆盖范围重叠。</footer>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const W = 2048, H = 1152, bias = 1e-5;
+const scene = $("scene"), cx = $("cx"), cy = $("cy"), distance = $("distance");
+const pixelsPerCell = 110;
+let pyramid, currentBlock, drag;
+
+// 仅在深度图改变时重建。奇数轴与 HiZGeneration.shader 一样多读一个源纹素。
+function buildHZB(open) {
+  const levels = [];
+  let w = W, h = H, src = new Float32Array(w*h);
+  for (let y = 0; y < h; ++y) {
+    src.fill(y < 512 ? .015 : .013, y*w, y*w+1024);
+    src.fill(y < 512 ? .014 : .012, y*w+1024, (y+1)*w);
+  }
+  if (open) src[520*w+1040] = 0;
+  while ((w > 1 || h > 1) && levels.length < 16) {
+    const width = Math.max(1, w >> 1), height = Math.max(1, h >> 1);
+    const data = new Float32Array(width*height);
+    for (let y = 0; y < height; ++y) {
+      const stopY = Math.min(h, 2*y+2+(h&1));
+      for (let x = 0; x < width; ++x) {
+        const stopX = Math.min(w, 2*x+2+(w&1));
+        let z = 1;
+        for (let v = 2*y; v < stopY; ++v)
+          for (let u = 2*x; u < stopX; ++u)
+            z = Math.min(z, src[v*w+u]);
+        data[y*width+x] = z;
+      }
+    }
+    levels.push({width, height, data});
+    w = width; h = height; src = data;
+  }
+  return levels;
+}
+
+// 本例相机为单位视图，滑块限定八个角始终处于有效深度范围内。
+function project(x, y, d) {
+  const corners = [];
+  for (const depth of [d,d+2])
+    for (const dy of [.5,-.5])
+      for (const dx of [-1,1])
+        corners.push({u:W/2+576*(x+dx)/depth, v:H/2-576*(y+dy)/depth, z:.1/depth});
+  const us = corners.map(c=>c.u), vs = corners.map(c=>c.v);
+  const x0 = Math.max(0, Math.floor(Math.min(...us))-1);
+  const x1 = Math.min(W-1, Math.ceil(Math.max(...us))+1);
+  const y0 = Math.max(0, Math.floor(Math.min(...vs))-1);
+  const y1 = Math.min(H-1, Math.ceil(Math.max(...vs))+1);
+  return {corners, x0, x1, y0, y1, nearest:Math.max(...corners.map(c=>c.z))};
+}
+function query({x0,x1,y0,y1,nearest}) {
+  const dim = Math.max(x1-x0+1,y1-y0+1);
+  let m = 0;
+  while (m+1 < pyramid.length && (2 << m) < dim) ++m;
+  const B = 2 << m;
+  const {width, height, data} = pyramid[m];
+  const tx = x => Math.min(Math.floor(x/B),width-1);
+  const ty = y => Math.min(Math.floor(y/B),height-1);
+  const reads = [];
+  for (let y=ty(y0); y<=ty(y1); ++y)
+    for (let x=tx(x0); x<=tx(x1); ++x)
+      reads.push({x, y, z:data[y*width+x]});
+  const farthest = Math.min(...reads.map(r=>r.z));
+  return {m, B, width, height, reads, farthest, culled:farthest>nearest+bias};
+}
+
+function draw(p,q) {
+  const {x0,x1,y0,y1,corners} = p;
+  const {B,width,height,reads} = q;
+  const s = pixelsPerCell;
+  const left = Math.max(0,Math.min(width-4,Math.round((x0+x1+1)/(2*B))-2));
+  const top = Math.max(0,Math.min(height-3,Math.floor((y0+y1+1)/(2*B))-1));
+  const X = x => 80+s*(x/B-left);
+  const Y = y => 38+s*(y/B-top);
+  const parts = ['<text x="53" y="24">ty</text><text x="546" y="24">tx</text>'];
+  for (let x=left; x<left+4; ++x)
+    parts.push(`<text x="${X((x+.5)*B)}" y="24">${x}</text>`);
+  for (let y=top; y<top+3; ++y) {
+    parts.push(`<text x="53" y="${Y((y+.5)*B)+6}">${y}</text>`);
+    for (let x=left; x<left+4; ++x) {
+      const fill = reads.some(r=>r.x===x && r.y===y) ? "#a5d8d6" : "#e7eff6";
+      parts.push(`<rect x="${X(x*B)}" y="${Y(y*B)}" width="${s}" height="${s}" fill="${fill}" stroke="white" stroke-width="2"/>`);
+    }
+  }
+  function rect(x,y,right,bottom,stroke) {
+    parts.push(`<rect x="${X(x)}" y="${Y(y)}" width="${(right-x)*s/B}" height="${(bottom-y)*s/B}" fill="none" stroke="${stroke}" stroke-width="2.5"/>`);
+  }
+  rect(x0,y0,x1+1,y1+1,"#d97706");
+  for(let i=0; i<4; ++i){
+    const a=corners[i], b=corners[i+4];
+    parts.push(`<line x1="${X(a.u)}" y1="${Y(a.v)}" x2="${X(b.u)}" y2="${Y(b.v)}" stroke="#617992" stroke-width="1.5"/>`);
+  }
+  for (const i of [4,0]) {
+    const a=corners[i], b=corners[i+3], color=i ? "#08796a" : "#2863b8";
+    rect(a.u,a.v,b.u,b.v,color);
+    for(const c of corners.slice(i,i+4))
+      parts.push(`<circle cx="${X(c.u)}" cy="${Y(c.v)}" r="3.3" fill="${color}" stroke="white"/>`);
+  }
+  const hx=X(1040.5), hy=Y(520.5);
+  if ($("hole").checked && hx>=80 && hx<=520 && hy>=38 && hy<=368)
+    parts.push(`<circle cx="${hx}" cy="${hy}" r="5" fill="white" stroke="#17324b" stroke-width="2"/>`);
+  scene.innerHTML = parts.join("");
+}
+function update() {
+  const x = +cx.value, y = +cy.value, d = +distance.value;
+  const p = project(x,y,d), q = query(p);
+  currentBlock = q.B;
+  $("ox").textContent = x.toFixed(2);
+  $("oy").textContent = y.toFixed(2);
+  $("oz").textContent = d.toFixed(2);
+  $("level").textContent = `mip ${q.m} · ${q.width} × ${q.height}`;
+  $("bounds").textContent = `[${p.x0}, ${p.x1}] × [${p.y0}, ${p.y1}]`;
+  $("size").textContent = `${p.x1-p.x0+1} × ${p.y1-p.y0+1} px`;
+  $("block").textContent = `2^(${q.m}+1) = ${q.B} px`;
+  $("count").textContent = q.reads.length + " 次 Load";
+  $("loads").innerHTML = q.reads.map(r =>
+    `<tr><td>gHiZ.Load(int3(${r.x}, ${r.y}, ${q.m}))</td><td>${r.z.toFixed(6)}</td></tr>`).join("");
+  $("tile").textContent = q.farthest.toFixed(6);
+  $("nearest").textContent = p.nearest.toFixed(6);
+  $("decision").classList.toggle("keep",!q.culled);
+  $("summary").textContent = q.culled ? "完全遮挡 · 保持 0 个实例" : "保留绘制 · 恢复 1 个实例";
+  $("equation").textContent = `${q.farthest.toFixed(6)} ${q.culled?">":"≤"} ${p.nearest.toFixed(6)} + 0.00001`;
+  draw(p,q);
+}
+for(const input of [cx,cy,distance]) input.addEventListener("input",update);
+function rebuild(){ pyramid=buildHZB($("hole").checked); update(); }
+$("hole").addEventListener("change",rebuild);
+$("reset").addEventListener("click",()=>{
+  for(const input of [cx,cy,distance]) input.value=input.defaultValue;
+  $("hole").checked=false;
+  rebuild();
+});
+scene.addEventListener("pointerdown",event=>{
+  if (!event.isPrimary || event.button!==0) return;
+  scene.setPointerCapture(event.pointerId);
+  const factor = 600/scene.getBoundingClientRect().width * currentBlock/pixelsPerCell * Number(distance.value)/576;
+  drag = {id:event.pointerId, u:event.clientX, v:event.clientY, x:+cx.value, y:+cy.value, factor};
+});
+scene.addEventListener("pointermove",event=>{
+  if(!drag || drag.id!==event.pointerId) return;
+  cx.value=drag.x+(event.clientX-drag.u)*drag.factor;
+  cy.value=drag.y-(event.clientY-drag.v)*drag.factor;
+  update();
+});
+scene.addEventListener("lostpointercapture",()=>{drag=null;});
+rebuild();
+</script>
+</html>

@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="524" viewBox="0 0 1080 524" role="img" aria-labelledby="title desc">
+  <title id="title">世界包围盒的八个角投影到屏幕</title>
+  <desc id="desc">放大屏幕局部，像素坐标向右、向下增大。蓝色圆点表示近面四角，确定左右边界、上边界和最近深度。绿色方点表示远面四角，确定下边界。橙色虚线框是外扩后的整数查询范围。</desc>
+  <defs>
+    <style>
+      text {font:19px "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#17324b}
+      .head {font-size:23px;font-weight:700}
+      .small {font-size:17px;fill:#435e76}
+      .near {fill:#245b9a;font-weight:600}
+      .far {fill:#076b5d;font-weight:600}
+      .amber {fill:#924308;font-weight:600}
+      .guide {fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+    </style>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M0 40V0H40" stroke="#d2e1ef" stroke-width="1.5" fill="none"/>
+    </pattern>
+    <circle id="near-point" r="5.8" fill="#245b9a" stroke="white" stroke-width="1.8"/>
+    <rect id="far-point" x="-6" y="-6" width="12" height="12" rx="1" fill="#087c70" stroke="white" stroke-width="1.8"/>
+  </defs>
+  <rect width="1080" height="524" rx="16" fill="#f6f9fc"/>
+  <text x="34" y="44" class="head">八个角点的屏幕投影</text>
+  <text x="650" y="43" class="small" text-anchor="end">局部放大 · 像素坐标向右、向下增大</text>
+  <path d="M685 29V493" stroke="#c6d6e2" stroke-width="1.5"/>
+
+  <!-- A pixel at (u,v) maps to (56 + 5(u - 1008), 120 + 5(v - 500)). -->
+  <g transform="translate(56 120)">
+    <rect width="590" height="315" fill="white"/>
+    <rect width="590" height="315" fill="url(#grid)"/>
+    <rect x="8" y="5.6" width="576" height="288" fill="#bfd9ff" fill-opacity=".41"/>
+    <rect x="20" y="68" width="480" height="240" fill="#ace6d7" fill-opacity=".4"/>
+    <path d="M8 5.6 20 68M584 5.6 500 68M8 293.6 20 308M584 293.6 500 308" stroke="#637f98" stroke-width="2" fill="none"/>
+    <rect width="590" height="315" fill="none" stroke="#bc6716" stroke-dasharray="8 5" stroke-width="2.5"/>
+    <rect x="8" y="5.6" width="576" height="288" fill="none" stroke="#245b9a" stroke-width="3"/>
+    <rect x="20" y="68" width="480" height="240" fill="none" stroke="#087c70" stroke-width="3"/>
+    <use href="#near-point" x="8" y="5.6"/><use href="#near-point" x="584" y="5.6"/>
+    <use href="#near-point" x="8" y="293.6"/><use href="#near-point" x="584" y="293.6"/>
+    <use href="#far-point" x="20" y="68"/><use href="#far-point" x="500" y="68"/>
+    <use href="#far-point" x="20" y="308"/><use href="#far-point" x="500" y="308"/>
+  </g>
+  <g class="near">
+    <text x="55" y="89" class="near">x 最小 1009.6</text>
+    <text x="352" y="89" text-anchor="middle" class="near">y 最小 501.12</text>
+    <text x="646" y="89" text-anchor="end" class="near">x 最大 1124.8</text>
+    <path d="M64 96V115M352 96V124M640 96V115" class="guide" stroke="#245b9a"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="318" y="268" class="near">近面决定左、右和上边界</text>
+    <text x="318" y="307" class="far">远面投影更靠下，决定下边界</text>
+    <path d="M318 323V425M312 417 318 425 324 417" fill="none" stroke="white" stroke-width="5"/>
+    <path d="M318 323V425M312 417 318 425 324 417" class="guide" stroke="#087c70"/>
+  </g>
+  <path d="M203 414V455L185 466H107" stroke="white" stroke-width="5" fill="none"/>
+  <path d="M203 414V455L185 466H107" class="guide" stroke="#245b9a"/>
+  <path d="M439 428V455L457 466H553" stroke="white" stroke-width="5" fill="none"/>
+  <path d="M439 428V455L457 466H553" class="guide" stroke="#087c70"/>
+  <text x="100" y="493" class="near">近面下沿 558.72</text>
+  <text x="411" y="493" class="far">y 最大 561.60</text>
+
+  <use href="#near-point" x="723" y="38"/>
+  <text x="741" y="45" class="head near">近面 · z = −10</text>
+  <text x="716" y="79">x ∈ [1009.6, 1124.8]</text>
+  <text x="716" y="111">y ∈ [501.12, 558.72]</text>
+  <rect x="709" y="125" width="340" height="40" rx="7" fill="#e1edff"/>
+  <text x="720" y="152" class="near">设备深度 0.010000 · 最近</text>
+
+  <use href="#far-point" x="723" y="205"/>
+  <text x="741" y="212" class="head far">远面 · z = −12</text>
+  <text x="716" y="246">x ∈ [1012, 1108]</text>
+  <text x="716" y="278">y ∈ [513.60, 561.60]</text>
+  <text x="716" y="311" class="far">设备深度 ≈ 0.008333</text>
+  <path d="M713 337H1048" stroke="#c6d6e2" stroke-width="1.5"/>
+  <rect x="715" y="361" width="23" height="17" fill="#fff0db" stroke="#bc6716" stroke-width="2" stroke-dasharray="5 3"/>
+  <text x="751" y="378" class="head amber">取整并外扩 1 像素</text>
+  <text x="716" y="413">x ∈ [1008, 1126]</text>
+  <text x="716" y="445">y ∈ [500, 563]</text>
+  <text x="716" y="486" class="amber">含两端，共 119 × 64 像素</text>
+</svg>

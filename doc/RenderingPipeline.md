@@ -137,7 +137,7 @@ flowchart TB
     end
 
     subgraph G2["G-Buffer 与光照"]
-        BASE["BasePass · G-Buffer<br/>5 个颜色附件 + 只读深度<br/>RT0..RT4 · 深度测试 Equal<br/>Phase 2 新可见物体 GreaterEqual + 写深度补画"]
+        BASE["BasePass · G-Buffer<br/>5 个颜色附件 + 可写深度<br/>静态不透明 GreaterEqual + 写深度<br/>镂空 Equal · 不写深度"]
         HIZ["HiZPass · Compute<br/>消费 BasePass 后的最终深度<br/>深度金字塔 或 SSR 深度范围 tiles<br/>(可选，默认开)"]
         SSAO["SSAOPass<br/>SSAO 计算 → 可选双边模糊<br/>(可选，默认开 · 默认半分辨率)"]
         LIGHT["DeferredLightingPass<br/>PBR 直接光 + IBL + PCSS + SSAO<br/>输出 HDR SceneColor (RGBA16Float)"]
@@ -168,7 +168,7 @@ flowchart TB
 
 **一句话理解每条链路**：
 
-- `GPU Cull(Phase 1) → PreDepth → GPU Cull(Phase 2) → BasePass`：两阶段 Hi-Z 遮挡剔除确定可见集，PreDepth 写深度，BasePass 用 `Equal` 测试只着色最终可见像素（Phase 2 新可见物体补画并写回深度）。
+- `GPU Cull(Phase 1) → PreDepth → GPU Cull(Phase 2) → BasePass` 共用一份静态子网格间接命令。PreDepth 写入早期深度，Phase 2 恢复新可见命令，BasePass 补画并写回最终深度。
 - `ShadowMap + Hi-Z + SSAO`：Hi-Z 在 BasePass 之后基于最终深度生成，为 SSR 提供与 `gDepth` 一致的深度范围 tiles；SSAO 为光照准备辅助数据。
 - `DeferredLighting`：读 G-Buffer + 深度重建位置，算 PBR + IBL + 阴影，输出 HDR。
 - `Skybox / Atmosphere`：在光照后覆盖“没有几何体”的远平面像素。
@@ -209,7 +209,7 @@ flowchart TB
 
 ### 5.1 G-Buffer 布局
 
-`BasePass` 同时写入 5 个颜色附件，深度来自 `PreDepth` 且为**只读**深度附件（深度测试 `Equal`、不写深度）：
+`BasePass` 同时写入 5 个颜色附件，并以 `LOAD` 保留 `PreDepth` 深度。静态不透明管线可以更新这张深度附件。
 
 | 附件 | FrameGraph 名称 | 格式 | 写入内容（`BasePass.shader`） | 读取方 / 语义 |
 |------|-----------------|------|------------------------------|---------------|
@@ -230,7 +230,7 @@ flowchart LR
         P2["RT2 GBufferB<br/>RGBA8<br/>metallic · specular · roughness · flags"]
         P3["RT3 GBufferC<br/>SRGB8_ALPHA8<br/>baseColor.rgb · AO"]
         P4["RT4 GBufferD<br/>RGBA16Float<br/>motionVector.xy"]
-        PD["PreDepth 深度<br/>只读附件 · Equal 测试"]
+        PD["最终深度<br/>PreDepth + BasePass 补画"]
     end
 
     subgraph LP["DeferredLighting 输入"]
@@ -268,7 +268,7 @@ flowchart LR
 - `BuildSetting::mUseReverseZ = true`，同步到 `DepthConfig::UseReverseZ` 与 shader 宏。
 - 深度范围 `[0,1]`：**近平面 = 1，远平面 = 0**；深度清除值为 `0.0`。
 - 深度比较：普通几何 `CompareFunctionGreater`；天空盒/大气在远平面使用 `GreaterThanOrEqual`（等价于常规 Z 的 `LessThanOrEqual`）。
-- PreDepth 与 BasePass：`BasePass` 深度测试 `Equal`、不写深度；后续全屏 Pass 以只读深度附件或纹理采样使用。
+- PreDepth 以 `Greater` 写入深度。BasePass 对静态不透明子网格使用 `GreaterEqual` 并写深度，对镂空子网格使用 `Equal` 且不写深度。后续通道使用最终深度。
 - 世界坐标重建：`ReconstructWorldPosition(uv, depth)` 直接用 `depth` 作为 NDC z，乘 `MATRIX_INV_VP`。
 
 ---
@@ -283,10 +283,10 @@ flowchart LR
   - `TerrainComponent` 地形
   - `DeferredGeometryProvider` 的即时绘制项（`DeferredGeometryBase` / `Unlit`）
   - 使用 `MaterialType::VirtualTexturePBR` 的物体（供 VT Feedback）
-- 静态网格可见性由 GPU 两阶段 Hi-Z 遮挡剔除（`SceneCullingPass`）决定：
+- 非透明静态网格经过 [GPU 两阶段 Hi-Z 遮挡剔除](OcclusionCulling.md)（`SceneCullingPass`）。专题文档包含流程图、深度判定示例与 Bistro 计数对照。
   - **Phase 1**（PreDepth 之前）：CPU 为每个 submesh 准备世界 AABB，Compute 用视锥 + 上一帧 Hi-Z 做剔除，结果写入间接命令的 `instanceCount`。
   - **Phase 2**（BasePass 之前）：用 Phase 1 深度生成当前帧 Hi-Z 并复测 Phase 1 被遮挡的物体，合并最终可见性。
-  - 最终可见性由当前帧 Hi-Z 复测决定，AABB 测试保守时不会误剔除。
+  - 早期保留项和复测恢复项合并成最终绘制集。上一帧 Hi-Z 只用于预测。
   - `GNX_GPU_CULL=0` 关闭整体 GPU 剔除（回退全量提交）；`GNX_OCCLUSION_CULL=0` 只保留视锥剔除。
 - 阴影只取出 `castShadow=true` 的静态/蒙皮网格作为投射体。
 
@@ -295,8 +295,8 @@ flowchart LR
 - 创建全分辨率 `Depth32Float`，清除深度为 Reverse-Z 的远值 `0.0`，写入深度并 `STORE`。
 - GPU 剔除开启时，只绘制 Phase 1 早期可见的静态网格（间接绘制，`instanceCount=0` 自动跳过）；蒙皮网格、DeferredGeometry、地形仍全量绘制。
 - 管线变体：普通深度、Alpha Mask 深度（检测到材质 `alphaMask > 0` 时惰性创建）、蒙皮深度、地形深度、地形 Mesh Shader 深度、DeferredGeometry 深度。
-- alphaMask（镂空）材质不参与遮挡剔除，仍走 PreDepth 的 `Equal` 测试保证镂空正确。
-- 作用：提前确定最终可见表面，使 BasePass 以 `Equal` 测试避免重复着色；为所有后续 Pass 提供共享深度。
+- alphaMask（镂空）材质跳过遮挡判定。PreDepth 裁剪透明像素，BasePass 用 `Equal` 测试保留镂空形状。
+- PreDepth 的结果用于当前帧遮挡复测，BasePass 完成补画后才得到最终深度。
 
 ### 6.3 ShadowMap 与 PCSS
 
@@ -335,7 +335,7 @@ flowchart TB
 
 ### 6.5 BasePass / G-Buffer
 
-- 管线 `mGBufferPipeline`：深度不写、`Equal` 测试、5 个颜色附件；GPU 剔除 Phase 2 新可见的不透明物体由 `GreaterEqual + depth write` PSO 直接补画并写回深度（省去二次 PreDepth）。
+- `mGBufferPipeline` 和 `mGBufferVTPipeline` 使用 5 个颜色附件及 `GreaterEqual + depth write`，早期和复测恢复的不透明物体使用同一套深度状态，无需第二次 PreDepth。对应的镂空管线使用 `Equal` 且不写深度。
 - 材质变体：
   - `BasePass`：标准 PBR 材质（diffuse / normal / metalRough / ambient(AO) / emissive 贴图；BC5 双通道法线自动重建 Z）。
   - `vt/GBufferVTPBR`：虚拟纹理 PBR（额外绑定 pageTable / atlas / VTInfo UBO）。

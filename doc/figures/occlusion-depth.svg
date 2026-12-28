@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="440" viewBox="0 0 1080 440" role="img" aria-labelledby="title desc">
+  <title id="title">Reverse-Z 如何证明物体完全被挡住</title>
+  <desc id="desc">左图八乘八像素中间的四乘四矩形跨越四个块。右图每块取最远深度，四块最小值零点六九仍比包围盒最近点零点五八更近。若有一个背景像素，最小值变为零，必须保留。</desc>
+  <defs>
+    <style>
+      text {font: 19px "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#17324b}
+      .h {font-size:22px;font-weight:700}
+      .s {font-size:17px;fill:#435e76}
+      .v {font:bold 27px "Segoe UI",sans-serif;fill:white;text-anchor:middle}
+      .math {font:600 23px "Consolas","DejaVu Sans Mono",monospace}
+    </style>
+    <pattern id="grid" width="34" height="34" patternUnits="userSpaceOnUse">
+      <path d="M0 34V0H34" stroke="#fff" stroke-width="2.4" fill="none"/>
+    </pattern>
+    <g id="tiles">
+      <rect width="134" height="134" fill="#13518b"/><rect x="138" width="134" height="134" fill="#1a6593"/>
+      <rect y="138" width="134" height="134" fill="#197f86"/><rect x="138" y="138" width="134" height="134" fill="#176f8d"/>
+    </g>
+    <g id="box">
+      <rect x="68" y="68" width="136" height="136" fill="none" stroke="#18374c" stroke-width="6"/>
+      <rect x="68" y="68" width="136" height="136" fill="none" stroke="#ffd166" stroke-width="4"/>
+    </g>
+  </defs>
+  <rect width="1080" height="440" rx="16" fill="#f6f9fc"/>
+  <text x="36" y="46" class="h">全分辨率深度 · 8 × 8</text>
+  <text x="392" y="46" class="h">HZB mip 1 · 2 × 2</text>
+  <g transform="translate(36 78)">
+    <use href="#tiles"/>
+    <rect width="272" height="272" fill="url(#grid)"/>
+    <path d="M136 0V272M0 136H272" stroke="#f6f9fc" stroke-width="4"/>
+    <use href="#box"/>
+    <rect x="103" y="171" width="32" height="32" fill="#ffdf86" fill-opacity=".28"/>
+    <circle cx="119" cy="187" r="7" fill="#fff" stroke="#17324b" stroke-width="2"/>
+    <path d="M119 194V233L88 264V290" stroke="#17324b" stroke-width="2" fill="none"/>
+    <path d="M119 194V233L88 264V272" stroke="white" stroke-width="2" fill="none"/>
+  </g>
+  <text x="36" y="391" class="s">白点为下例中改变的像素</text>
+  <g transform="translate(392 78)">
+    <use href="#tiles"/>
+    <use href="#box"/>
+    <g class="v">
+      <text x="67" y="48" class="v">0.78</text><text x="205" y="48" class="v">0.74</text>
+      <text x="67" y="246" class="v">0.69</text><text x="205" y="246" class="v">0.72</text>
+    </g>
+    <text x="136" y="144" style="text-anchor:middle;fill:#fff;font-size:20px;font-weight:bold;paint-order:stroke;stroke:#16506b;stroke-width:6">AABB</text>
+  </g>
+  <path d="M320 214H371M360 203 372 214 360 225" fill="none" stroke="#45637c" stroke-width="3"/>
+  <text x="346" y="193" text-anchor="middle" class="s">min</text>
+  <rect x="392" y="376" width="21" height="15" fill="#176f8d" stroke="#edb02f" stroke-width="3"/>
+  <text x="424" y="391" class="s">外扩后的屏幕包围矩形</text>
+  <path d="M700 36V404" stroke="#c6d6e2" stroke-width="1.5"/>
+  <text x="731" y="46" class="h">最近点深度为 0.58</text>
+  <text x="731" y="83" class="s">Reverse-Z 值越大，离相机越近</text>
+  <g transform="translate(731 117)">
+    <rect width="319" height="115" rx="10" fill="#def4eb"/>
+    <text x="16" y="32" style="font-weight:bold;fill:#096355">四块均有遮挡</text>
+    <text x="16" y="66" class="math">0.69 &gt; 0.58 + 1e-5</text>
+    <text x="16" y="97" class="s">复测通过遮挡判定，跳过绘制</text>
+  </g>
+  <g transform="translate(731 251)">
+    <rect width="319" height="139" rx="10" fill="#ffefd9"/>
+    <text x="16" y="32" style="font-weight:bold;fill:#924308">若白点处露出背景</text>
+    <text x="16" y="65" class="math">0.00 ≤ 0.58 + 1e-5</text>
+    <text x="16" y="97" class="s">左下块的最小值降至 0</text>
+    <text x="16" y="122" class="s">无法证明完全遮挡，保留绘制</text>
+  </g>
+</svg>

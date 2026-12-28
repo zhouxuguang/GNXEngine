@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="488" viewBox="0 0 1080 488" role="img" aria-labelledby="title desc">
+  <title id="title">两阶段剔除与间接命令的变化</title>
+  <desc id="desc">上一帧的深度金字塔参与早期测试。本帧深度预通道之后构建新金字塔，复测并原地合并。墙面始终保留，门后的椅子从零恢复为一，墙后的柜子保持为零。</desc>
+  <defs>
+    <style>
+      text {font: 19px "Segoe UI","Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC",sans-serif; fill:#17324b; text-anchor:middle}
+      .head {font-weight:700;font-size:23px}
+      .sub {fill:#425c72;font-size:17px}
+      .label {fill:#245b9a;font-weight:600}
+      .yes {fill:#076b5d;font-weight:700}
+      .no {fill:#667889}
+      .late {fill:#9b4b06;font-weight:700}
+      .line {fill:none;stroke:#49677f;stroke-width:2.5;marker-end:url(#arrow)}
+      .icon {fill:none;stroke:currentColor;stroke-width:2.7;stroke-linejoin:round;stroke-linecap:round}
+    </style>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 7 3.5 0 7Z" fill="#49677f"/></marker>
+    <g id="layers" class="icon"><path d="m-20 -8 20 -10 20 10 -20 10zM-20 0 0 10 20 0M-20 8 0 18 20 8"/></g>
+  </defs>
+  <rect width="1080" height="488" rx="16" fill="#f6f9fc"/>
+  <g class="label">
+    <use href="#layers" transform="translate(50 36) scale(.7)" color="#245b9a"/>
+    <text x="143" y="42" class="label">上一帧 HZB</text>
+    <path d="M113 53V77" class="line"/>
+    <path d="M541 82V36H717" class="line" stroke-dasharray="6 4"/>
+    <text x="875" y="42" class="label">作为下一帧的历史 HZB</text>
+  </g>
+  <g stroke-width="1.5">
+    <rect x="24"  y="82" width="178" height="152" rx="12" fill="#e8f1fe" stroke="#94b9ed"/>
+    <rect x="238" y="82" width="178" height="152" rx="12" fill="#e1f5ef" stroke="#78beaf"/>
+    <rect x="452" y="82" width="178" height="152" rx="12" fill="#e8f1fe" stroke="#94b9ed"/>
+    <rect x="666" y="82" width="178" height="152" rx="12" fill="#fff0db" stroke="#e8af63"/>
+    <rect x="880" y="82" width="176" height="152" rx="12" fill="#e1f5ef" stroke="#78beaf"/>
+  </g>
+  <g class="line"><path d="M205 158H232"/><path d="M419 158H446"/><path d="M633 158H660"/><path d="M847 158H874"/></g>
+  <g transform="translate(113 117)" class="icon" color="#245b9a">
+    <path d="M-22 -6H-12V6H-22ZM-12 -4 19 -18V18L-12 4M-1 -9V9M9 -13V13"/>
+  </g>
+  <g transform="translate(327 117)" class="icon" color="#076b5d">
+    <rect x="-20" y="-16" width="40" height="32" rx="3"/>
+    <path d="M-20 9 -11 -1 -5 5 4 -6 20 10M-20 16H20"/>
+    <circle cx="-10" cy="-8" r="2.5"/>
+  </g>
+  <use href="#layers" transform="translate(541 117)" color="#245b9a"/>
+  <g transform="translate(755 117)" class="icon" color="#a2540c">
+    <circle cx="-3" cy="-3" r="15"/><path d="M8 8 19 19M-10 -3 -5 2 4 -8"/>
+  </g>
+  <g transform="translate(968 117)" class="icon" color="#076b5d">
+    <path d="M-18 -9 0 -19 18 -9V9L0 19 -18 9ZM-18 -9 0 1 18 -9M0 1V19"/>
+  </g>
+  <g>
+    <text x="113" y="166" class="head">Phase 1</text><text x="113" y="193" class="sub">视锥测试</text><text x="113" y="216" class="sub">历史遮挡预测</text>
+    <text x="327" y="166" class="head">DepthPass</text><text x="327" y="193" class="sub">绘制早期可见集</text><text x="327" y="216" class="sub">写入相机深度</text>
+    <text x="541" y="166" class="head">本帧 HZB</text><text x="541" y="193" class="sub">逐层取最小值</text><text x="541" y="216" class="sub">保留最远深度</text>
+    <text x="755" y="166" class="head">Phase 2</text><text x="755" y="193" class="sub">复测暂缓项</text><text x="755" y="216" class="sub">原地合并结果</text>
+    <text x="968" y="166" class="head">BasePass</text><text x="968" y="193" class="sub">写入 G-Buffer</text><text x="968" y="216" class="sub">补齐深度</text>
+  </g>
+  <path d="M453 245v7h390v-7" fill="none" stroke="#91a8b9" stroke-width="1.5"/>
+  <text x="648" y="275" class="sub">OcclusionHZBCull</text>
+  <rect x="24" y="292" width="1032" height="177" rx="9" fill="white" stroke="#d7e3ed"/>
+  <path d="M24 337H1056M24 380H1056M24 424H1056" stroke="#dae5ee"/>
+  <g>
+    <text x="135" y="321" class="sub">示例子网格</text><text x="329" y="321" class="sub">早期实例数</text>
+    <text x="504" y="321" class="sub">预深度</text><text x="716" y="321" class="sub">复测后实例数</text><text x="944" y="321" class="sub">最终绘制</text>
+    <text x="135" y="365">前景墙面</text><text x="329" y="365" class="yes">1</text><text x="504" y="365">写入</text><text x="716" y="365" class="yes">1 · 直接保留</text><text x="944" y="365">着色</text>
+    <text x="135" y="409">刚露出的椅子</text><text x="329" y="409" class="no">0</text><text x="504" y="409" class="no">跳过</text>
+    <rect x="642" y="386" width="148" height="32" rx="16" fill="#fff0db"/>
+    <text x="716" y="409" class="late">1 · 恢复</text><text x="944" y="409" class="late">补画并写深度</text>
+    <text x="135" y="452">墙后的柜子</text><text x="329" y="452" class="no">0</text><text x="504" y="452" class="no">跳过</text><text x="716" y="452" class="no">0 · 仍被挡住</text><text x="944" y="452" class="no">跳过</text>
+  </g>
+</svg>
