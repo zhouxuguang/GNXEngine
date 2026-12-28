@@ -4,10 +4,10 @@
 //
 
 #include "AtmosphereFrameWork.h"
-#include "AtmospherePreset.h"
 #include "Runtime/RenderCore/include/RenderDevice.h"
 #include "Runtime/RenderSystem/include/EditorCameraController.h"
 #include "Runtime/RenderSystem/include/Light.h"
+#include "Runtime/RenderSystem/include/Atmosphere/AtmosphereModel.h"
 #include "Runtime/RenderSystem/include/Atmosphere/AtmosphereRenderer.h"
 #include "Runtime/RenderSystem/include/Atmosphere/AtmosphereConstant.h"
 #include "Runtime/MathUtil/include/MathUtil.h"
@@ -108,7 +108,7 @@ void AtmosphereFrameWork::CreateScene(uint32_t width, uint32_t height)
     mAtmosphere->SetExposure(5.0f);
     mAtmosphere->SetWhitePoint(Vector3f(1.0f, 1.0f, 1.0f));
 
-    mAtmosphereParameters = CreateDemoAtmosphereParameters();
+    mAtmosphereParameters = RenderSystem::AtmosphereModel::CreateEarthParameters();
     mAtmosphere->SetPlanetCenter(Vector3d(0.0, -mAtmosphereParameters.bottom_radius, 0.0));
     mDemoGeometryUBO = RenderCore::GetRenderDevice()->CreateUniformBufferWithSize(48);
     UpdateDemoGeometryUBO();

@@ -2,8 +2,6 @@ add_executable(atmosphere
 main.cpp
 AtmosphereFrameWork.cpp
 AtmosphereFrameWork.h
-AtmospherePreset.cpp
-AtmospherePreset.h
 )
 
 # 注意：这里链接的是 imgui_headers（仅头文件），不是 imgui 静态库本身。

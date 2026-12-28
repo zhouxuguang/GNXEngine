@@ -48,6 +48,8 @@ public:
 class RENDERSYSTEM_API AtmosphereModel
 {
 public:
+    static Atmosphere::AtmosphereParameters CreateEarthParameters();
+
     AtmosphereModel(
             // 太阳波长，单位nm
             const std::vector<double>& wavelengths,

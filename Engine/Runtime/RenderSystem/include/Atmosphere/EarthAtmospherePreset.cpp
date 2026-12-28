@@ -1,11 +1,10 @@
-#include "AtmospherePreset.h"
-#include "Runtime/RenderSystem/include/Atmosphere/AtmosphereModel.h"
+#include "AtmosphereModel.h"
 #include <cmath>
 #include <vector>
 
+NS_RENDERSYSTEM_BEGIN
 
-// ---------------------------------------------------------------------------
-RenderSystem::Atmosphere::AtmosphereParameters CreateDemoAtmosphereParameters()
+Atmosphere::AtmosphereParameters AtmosphereModel::CreateEarthParameters()
 {
     // 太阳光谱
     constexpr int kLambdaMin = 360;
@@ -48,17 +47,17 @@ RenderSystem::Atmosphere::AtmosphereParameters CreateDemoAtmosphereParameters()
 
     double kMiePhaseFunctionG = 0.8;
     constexpr double kGroundAlbedo = 0.1;
-    const double max_sun_zenith_angle = (120.0) / 180.0 * RenderSystem::Atmosphere::kPi;
+    const double max_sun_zenith_angle = (120.0) / 180.0 * Atmosphere::kPi;
 
     // rayleigh层，即空气分子层     //width,exp_term,exp_scale,linear_term,constant_term
-    RenderSystem::DensityProfileLayer rayleigh_layer(0.0, 1.0,
+    DensityProfileLayer rayleigh_layer(0.0, 1.0,
                                        -1.0 / kRayleighScaleHeight,
                                        0.0, 0.0);
     // mie层，气溶胶层            //width,exp_term,exp_scale,linear_term,constant_term
-    RenderSystem::DensityProfileLayer mie_layer(0.0, 1.0, -1.0 / kMieScaleHeight, 0.0, 0.0);
-    std::vector<RenderSystem::DensityProfileLayer> ozone_density;
-    ozone_density.push_back(RenderSystem::DensityProfileLayer(25000.0, 0.0, 0.0, 1.0 / 15000.0, -2.0 / 3.0));
-    ozone_density.push_back(RenderSystem::DensityProfileLayer(0.0, 0.0, 0.0, -1.0 / 15000.0, 8.0 / 3.0));
+    DensityProfileLayer mie_layer(0.0, 1.0, -1.0 / kMieScaleHeight, 0.0, 0.0);
+    std::vector<DensityProfileLayer> ozone_density;
+    ozone_density.push_back(DensityProfileLayer(25000.0, 0.0, 0.0, 1.0 / 15000.0, -2.0 / 3.0));
+    ozone_density.push_back(DensityProfileLayer(0.0, 0.0, 0.0, -1.0 / 15000.0, 8.0 / 3.0));
 
     std::vector<double> wavelengths;            // 波长
     std::vector<double> solar_irradiance;       // 太阳辐照度
@@ -91,7 +90,7 @@ RenderSystem::Atmosphere::AtmosphereParameters CreateDemoAtmosphereParameters()
     }
 
     // 创建新模型
-    RenderSystem::AtmosphereModel model(
+    AtmosphereModel model(
                 wavelengths,                            // 太阳波长，单位nm
                 solar_irradiance,                       // 太阳辐照度
                 0.00935 / 2.0,          // 太阳角半径
@@ -110,4 +109,6 @@ RenderSystem::Atmosphere::AtmosphereParameters CreateDemoAtmosphereParameters()
 
     return model.GetAtmosphereParameters();
 }
+
+NS_RENDERSYSTEM_END
 
