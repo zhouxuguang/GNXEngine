@@ -64,7 +64,7 @@ constexpr float kNightEmissiveGain = 3.2f;
 constexpr float kNightBulbGain = 3.2f;
 constexpr float kNightRangeGain = 1.4f;
 constexpr float kNightFovY = 55.0f;
-constexpr double kNightCameraDuration = 60.0;
+constexpr double kNightCameraDuration = 15.0;
 
 struct SceneEntry
 {
@@ -535,7 +535,7 @@ public:
         {
             view = View{Vector3f(-10.9f, 2.9f, 5.2f), Vector3f(-7.0f, 3.2f, 0.1f)};
         }
-        else if (!cameras.empty())
+        else if (!entry.nightCameraTour && !cameras.empty())
         {
             const auto& imported = cameras.front();
             view.eye = ReadVector(imported.at("eye"));
@@ -761,26 +761,29 @@ private:
         camera.LookAt(eye, eye + direction, up);
     }
 
-    // 围绕 Bistro 街角与 Vespa 的 60 秒夜景相机动画：以参考图构图开场，
-    // 先沿右侧露台展开并推近正门，再绕到左翼展示橱窗、灯笼与彩灯纵深感，最后回到开场。
+    // 夜景每秒一个机位，位置和注视点分别用 Catmull-Rom 插值。
     void BuildNightCameraTour(std::vector<CameraFrame>& frames) const
     {
-        struct Pose
-        {
-            Vector3f eye;
-            Vector3f target;
-        };
-        const std::array<Pose, 11> keys = {{
-            {{-15.0f, 3.0f, 2.8f}, {-4.0f, 2.2f, -0.8f}},
-            {{-15.0f, 3.0f, 2.8f}, {-4.0f, 2.2f, -0.8f}},
-            {{-13.5f, 3.2f, 11.0f}, {-4.0f, 3.0f, 1.5f}},
-            {{-11.0f, 2.9f, 8.5f}, {-3.0f, 2.6f, 2.0f}},
-            {{-9.8f, 2.6f, 4.2f}, {-2.5f, 2.3f, -0.4f}},
-            {{-12.5f, 2.8f, 3.4f}, {-3.8f, 2.1f, -0.6f}},
-            {{-13.5f, 3.2f, -3.5f}, {-3.5f, 2.6f, -3.5f}},
-            {{-14.5f, 3.0f, -8.0f}, {-2.5f, 2.6f, -8.0f}},
-            {{-14.0f, 3.1f, -4.0f}, {-3.0f, 2.4f, -1.5f}},
-            {{-15.0f, 3.3f, 5.5f}, {-4.5f, 3.0f, 0.3f}},
+        const std::array<View, 16> keys = {{
+            // 0–4 秒：从彩灯街巷俯看左侧店招、橱窗和桌椅。
+            {{-4.6f, 5.4f, -19.4f}, {-4.1f, 3.1f, -6.2f}},
+            {{-6.2f, 4.9f, -17.0f}, {-2.3f, 2.9f, -6.4f}},
+            {{-8.6f, 3.9f, -13.3f}, {-2.5f, 2.8f, -6.5f}},
+            {{-10.6f, 3.0f, -9.4f}, {-2.3f, 2.7f, -5.2f}},
+            {{-11.7f, 2.2f, -5.7f}, {-3.4f, 2.2f, -3.6f}},
+            // 5–8 秒：压低机位掠过正门和 Vespa。
+            {{-12.0f, 1.6f, -2.6f}, {-5.4f, 1.9f, -1.6f}},
+            {{-11.7f, 1.4f, 0.0f}, {-5.8f, 1.75f, -0.3f}},
+            {{-11.4f, 1.7f, 2.4f}, {-5.5f, 1.8f, 0.3f}},
+            {{-10.5f, 2.2f, 5.1f}, {-2.6f, 2.45f, 1.1f}},
+            // 9–11 秒：沿右侧花栏看向拱廊。
+            {{-9.1f, 2.6f, 8.2f}, {2.3f, 2.8f, 3.95f}},
+            {{-7.9f, 2.9f, 11.2f}, {5.8f, 2.9f, 6.9f}},
+            {{-8.3f, 4.1f, 12.9f}, {4.5f, 3.3f, 7.0f}},
+            // 12–15 秒：升高绕回街角全景。
+            {{-10.6f, 5.9f, 11.8f}, {0.4f, 3.9f, 4.2f}},
+            {{-13.2f, 5.8f, 8.5f}, {-2.8f, 3.5f, 1.4f}},
+            {{-14.7f, 4.0f, 4.7f}, {-3.9f, 2.7f, -0.3f}},
             {{-15.0f, 3.0f, 2.8f}, {-4.0f, 2.2f, -0.8f}},
         }};
         const auto spline = [](const Vector3f& p0, const Vector3f& p1, const Vector3f& p2,
@@ -800,10 +803,11 @@ private:
             const float scaled = u * (keys.size() - 1);
             const size_t segment = std::min(static_cast<size_t>(scaled), keys.size() - 2);
             const float t = scaled - segment;
-            const Pose& p0 = keys[segment > 0 ? segment - 1 : 0];
-            const Pose& p1 = keys[segment];
-            const Pose& p2 = keys[segment + 1];
-            const Pose& p3 = keys[segment + 2 < keys.size() ? segment + 2 : keys.size() - 1];
+            const View& p1 = keys[segment];
+            const View& p2 = keys[segment + 1];
+            // 镜像首尾控制点，使位置和注视点的起止速度都为零。
+            const View& p0 = segment > 0 ? keys[segment - 1] : p2;
+            const View& p3 = segment + 2 < keys.size() ? keys[segment + 2] : p1;
             const Vector3f eye = spline(p0.eye, p1.eye, p2.eye, p3.eye, t);
             const Vector3f target = spline(p0.target, p1.target, p2.target, p3.target, t);
             frames.push_back({eye, (target - eye).Normalize(), Vector3f(0, 1, 0)});
