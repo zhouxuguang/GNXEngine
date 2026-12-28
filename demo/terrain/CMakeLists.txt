@@ -4,7 +4,9 @@ TerrainFrameWork.cpp
 TerrainFrameWork.h
 )
 
-target_link_libraries(terrain PRIVATE GNXEngine)
+# 链接 imgui_headers（仅头文件）：ImGui 唯一副本位于 GNXEngine 共享库中，
+# 这里只取头文件用于构建 UI，避免可执行文件持有第二份 ImGui 全局上下文。
+target_link_libraries(terrain PRIVATE GNXEngine imgui_headers)
 
 if(NOT IOS AND NOT ANDROID)
     set(terrain_shader_dir "${PROJECT_SOURCE_DIR}/Engine/Shader/built-in")

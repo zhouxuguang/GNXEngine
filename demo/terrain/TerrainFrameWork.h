@@ -31,8 +31,19 @@ public:
     void OnEvent(GNXEngine::Event& e) override;
 
 private:
+    void BuildImGuiPanel();
+
     RenderSystem::SkyBox* mSkyBox = nullptr;
     RenderSystem::TerrainComponent* mTerrainComponent = nullptr;
+
+    // 颜色 VT 的物理 atlas（与 VT manager 共享所有权，供 ImGui 预览使用）
+    RCTexturePtr mAtlasTexture = nullptr;
+    uint32_t mUploadsPerFrame = 4;
+
+    bool mShowPanel = true;
+    bool mShowAtlasPreview = true;
+    float mAtlasPreviewSize = 256.0f;
+    bool mWireframe = false;
 
     // 场景只创建一次：Resize 会被窗口尺寸变化反复调用
     bool mSceneCreated = false;

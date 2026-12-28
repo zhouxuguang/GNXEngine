@@ -21,6 +21,8 @@
 #include "Runtime/RenderSystem/include/terrain/TerrainComponent.h"
 #include "Runtime/ImageCodec/include/VImage.h"
 #include "Runtime/BaseLib/include/LogService.h"
+#include "Runtime/RenderSystem/include/VirtualTexture/VirtualTextureManager.h"
+#include <imgui.h>
 #include <cmath>
 #include <algorithm>
 #include <cstdlib>
@@ -126,6 +128,7 @@ TerrainFrameWork::TerrainFrameWork(const GNXEngine::WindowProps& props)
 void TerrainFrameWork::Initlize()
 {
     GNXEngine::AppFrameWork::Initlize();
+    SetImGuiEnabled(true);
 }
 
 void TerrainFrameWork::Resize(uint32_t width, uint32_t height)
@@ -223,6 +226,8 @@ void TerrainFrameWork::Resize(uint32_t width, uint32_t height)
         {
             sceneManager->AddVTManager(vt);
             mTerrainComponent->SetColorVirtualTexture(vt);
+            mAtlasTexture = vt->GetAtlasTexture();
+            mUploadsPerFrame = config.uploadsPerFrame;
             LOG_INFO("Terrain color VT: %ux%u, %u mips, %u slots, %u pinned pages resident",
                 config.virtualWidth, config.virtualHeight, vt->GetConfig().mipLevels,
                 vt->GetAtlasSlotCapacity(), vt->GetResidentPageCount());
@@ -260,8 +265,8 @@ void TerrainFrameWork::Resize(uint32_t width, uint32_t height)
 
     // Assign material to TerrainComponent
     mTerrainComponent->SetMaterial(material);
-    // Solid fill avoids backend-specific line rasterization rules.
-    mTerrainComponent->SetWireframe(false);
+    // 默认实心填充；可在 ImGui 中切换线框轮廓以观察裂缝与 LOD 边界。
+    mTerrainComponent->SetWireframe(mWireframe);
     const char* gpuCull = std::getenv("GNX_TERRAIN_GPU_CULL");
     const bool useGPUCulling = gpuCull && std::string_view(gpuCull) == "1";
     mTerrainComponent->SetUseGPUCulling(useGPUCulling);
@@ -292,10 +297,117 @@ void TerrainFrameWork::RenderFrame()
         }
     }
 
+    // ImGui：构建 UI 并结束帧（绘制由 Present Pass 完成）
+    if (IsImGuiEnabled())
+    {
+        BuildImGuiPanel();
+        ImGui::Render();
+    }
+
     sceneManager->Update(deltaTime);
 
     // Render via deferred pipeline (G-Buffer -> Deferred Lighting)
     sceneManager->Render(nullptr);
+}
+
+void TerrainFrameWork::BuildImGuiPanel()
+{
+    if (!mShowPanel)
+        return;
+
+    ImGuiIO& io = ImGui::GetIO();
+
+    ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(390.0f, 540.0f), ImGuiCond_FirstUseEver);
+
+    if (ImGui::Begin("地形 (Terrain)", &mShowPanel))
+    {
+        ImGui::Text("FPS %.1f (%.2f ms)", io.Framerate,
+                    io.Framerate > 0.0f ? 1000.0f / io.Framerate : 0.0f);
+        ImGui::Separator();
+
+        if (mTerrainComponent && mTerrainComponent->IsInitialized())
+        {
+            auto* quadTree = mTerrainComponent->GetQuadTreeTerrain();
+            const char* path = mTerrainComponent->IsUsingMeshShader() ? "Task + Mesh Shader"
+                             : (mTerrainComponent->IsUsingGPUCulling() ? "GPU Cull + Indirect Draw"
+                                                                       : "CPU Instanced");
+            ImGui::Text("渲染路径: %s", path);
+            ImGui::Text("叶节点: %u  最大层级: %u", quadTree->GetLeafCount(), quadTree->GetMaxLevel());
+            ImGui::Separator();
+
+            // 线框轮廓：暴露 patch 三角形边界，便于观察裂缝与 LOD 切换
+            if (ImGui::Checkbox("线框轮廓 (观察裂缝 / LOD)", &mWireframe))
+                mTerrainComponent->SetWireframe(mWireframe);
+            ImGui::Separator();
+        }
+
+        auto vt = mTerrainComponent ? mTerrainComponent->GetColorVirtualTexture() : nullptr;
+        if (vt)
+        {
+            const auto& cfg = vt->GetConfig();
+            ImGui::Text("虚拟纹理: %u x %u", cfg.virtualWidth, cfg.virtualHeight);
+            ImGui::Text("Page: %u px  Border: %u  Slot: %u px", cfg.pageSize, cfg.pageBorder, cfg.slotSize);
+            ImGui::Text("Atlas: %u x %u (%u x %u slots)", cfg.atlasWidth, cfg.atlasHeight,
+                        cfg.atlasSlotsX, cfg.atlasSlotsY);
+            ImGui::Text("Mip 层级: %u  常驻层级: %u", cfg.mipLevels, cfg.pinnedMipLevels);
+            ImGui::Separator();
+
+            // 实时反映 page streaming 状态
+            ImGui::Text("常驻 Page: %u / %u",
+                        vt->GetResidentPageCount(), vt->GetAtlasSlotCapacity());
+            ImGui::Text("加载中: %u   待加载: %u",
+                        vt->GetPendingLoadCount(), vt->GetPendingRequestCount());
+            ImGui::Text("本帧反馈: %u   累计上传: %llu",
+                        vt->GetLastFeedbackPageCount(),
+                        (unsigned long long)vt->GetTotalUploadedPageCount());
+            if (vt->GetFailedPageLoadCount() > 0)
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.25f, 1.0f), "加载失败: %llu",
+                                   (unsigned long long)vt->GetFailedPageLoadCount());
+            }
+
+            int uploads = (int)mUploadsPerFrame;
+            if (ImGui::SliderInt("每帧上传数", &uploads, 1, 32))
+            {
+                mUploadsPerFrame = (uint32_t)uploads;
+                vt->SetUploadsPerFrame(mUploadsPerFrame);
+            }
+            ImGui::Separator();
+
+            ImGui::Checkbox("显示物理 Atlas 预览", &mShowAtlasPreview);
+            if (mShowAtlasPreview)
+                ImGui::SliderFloat("预览尺寸", &mAtlasPreviewSize, 128.0f, 400.0f, "%.0f px");
+        }
+        else
+        {
+            ImGui::TextDisabled("颜色虚拟纹理未启用（GNX_TERRAIN_COLOR_VT=0 或初始化失败）");
+        }
+
+        ImGui::Separator();
+        ImGui::TextWrapped("操作: 左键拖拽旋转 / 中键平移 / 滚轮缩放 / WASD 移动");
+        ImGui::TextWrapped("提示: 移动相机时 page 按需流式加载，勾选线框轮廓可观察裂缝与 LOD 边界。");
+    }
+    ImGui::End();
+
+    // 与虚拟纹理 demo 一致：把物理 atlas 作为 minimap 显示，直观看到 page 的分配/淘汰。
+    if (mShowAtlasPreview && mAtlasTexture)
+    {
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        const ImVec2 previewExtent(mAtlasPreviewSize + 24.0f, mAtlasPreviewSize + 48.0f);
+        ImGui::SetNextWindowPos(ImVec2(display.x - previewExtent.x - 12.0f,
+                                       display.y - previewExtent.y - 12.0f),
+                                ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(previewExtent, ImGuiCond_FirstUseEver);
+
+        if (ImGui::Begin("物理 Atlas (page 布局)"))
+        {
+            ImGui::Image((ImTextureID)(uintptr_t)mAtlasTexture.get(),
+                         ImVec2(mAtlasPreviewSize, mAtlasPreviewSize));
+            ImGui::TextDisabled("%u x %u px", mAtlasTexture->GetWidth(), mAtlasTexture->GetHeight());
+        }
+        ImGui::End();
+    }
 }
 
 void TerrainFrameWork::OnEvent(GNXEngine::Event& e)
