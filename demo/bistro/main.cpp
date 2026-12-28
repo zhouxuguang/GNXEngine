@@ -6,6 +6,8 @@
 
 #include "Runtime/GNXEngine/include/AppFrameWork.h"
 #include "Runtime/GNXEngine/include/Events/KeyEvent.h"
+#include "Runtime/RenderSystem/include/Atmosphere/AtmosphereComponent.h"
+#include "Runtime/RenderSystem/include/Atmosphere/AtmosphereModel.h"
 #include "Runtime/RenderSystem/include/ImageTextureUtil.h"
 #include "Runtime/RenderSystem/include/RenderEngine.h"
 #include "Runtime/RenderSystem/include/SceneManager.h"
@@ -16,6 +18,7 @@
 #include "Runtime/BaseLib/include/DateTime.h"
 #include "Runtime/MathUtil/include/AABB.h"
 #include <cstring>
+#include <cstdlib>
 
 #include <array>
 #include <algorithm>
@@ -468,6 +471,7 @@ public:
         const fs::path& model = entry.path;
         const bool night = entry.night;
         auto* scene = SceneManager::GetInstance();
+        mAtmosphere = nullptr;
         scene->ClearScene();
 
         // 夜景使用低亮度暖色环境光，补充街巷和立面的暗部。
@@ -568,6 +572,8 @@ public:
             camera->SetLens(mFovY, viewSize.x, viewSize.y, 0.1f, 500.0f);
 
         CreateLights(*scene, source.at("lights"), night);
+        if (!night && source.at("name") == "BistroExterior")
+            CreateDayAtmosphere(*scene);
 
         const auto materials = LoadMaterials(source.at("materials"), night);
         std::vector<SceneMesh> meshes;
@@ -643,6 +649,9 @@ public:
                     ImGui::Text("%.1f FPS  |  %.2f ms", fps, 1000.0f / fps);
                 else
                     ImGui::TextUnformatted("FPS --  |  -- ms");
+                if (mAtmosphere)
+                    ImGui::Text("Sky atmosphere: %s (F3)",
+                                mAtmosphere->IsEnabled() ? "on" : "off");
             }
             ImGui::End();
             ImGui::Render();
@@ -655,24 +664,85 @@ public:
     void OnEvent(GNXEngine::Event& event) override
     {
         GNXEngine::EventDispatcher dispatcher(event);
-        dispatcher.Dispatch<GNXEngine::KeyPressedEvent>([](GNXEngine::KeyPressedEvent& key)
+        dispatcher.Dispatch<GNXEngine::KeyPressedEvent>([this](GNXEngine::KeyPressedEvent& key)
         {
-            if (key.GetKeyCode() != GNXEngine::F2)
-                return false;
-            if (!key.IsRepeat())
+            if (key.GetKeyCode() == GNXEngine::F2)
             {
-                auto* scene = SceneManager::GetInstance();
-                const bool enabled = !scene->IsFXAAEnabled();
-                scene->SetFXAAEnabled(enabled);
-                LOG_INFO("Bistro FXAA: %s", enabled ? "on" : "off");
+                if (!key.IsRepeat())
+                {
+                    auto* scene = SceneManager::GetInstance();
+                    const bool enabled = !scene->IsFXAAEnabled();
+                    scene->SetFXAAEnabled(enabled);
+                    LOG_INFO("Bistro FXAA: %s", enabled ? "on" : "off");
+                }
+                return true;
             }
-            return true;
+            if (key.GetKeyCode() == GNXEngine::F3 && mAtmosphere)
+            {
+                if (!key.IsRepeat())
+                {
+                    const bool enabled = !mAtmosphere->IsEnabled();
+                    mAtmosphere->SetEnabled(enabled);
+                    LOG_INFO("Bistro sky atmosphere: %s", enabled ? "on" : "off");
+                }
+                return true;
+            }
+            return false;
         });
         if (!event.handled)
             AppFrameWork::OnEvent(event);
     }
 
 private:
+    static float ReadAtmosphereOverride(const char* name, float fallback)
+    {
+        const char* value = std::getenv(name);
+        if (!value)
+            return fallback;
+
+        char* end = nullptr;
+        const float parsed = std::strtof(value, &end);
+        if (end != value && *end == '\0' && std::isfinite(parsed) && parsed >= 0.0f)
+            return parsed;
+
+        LOG_WARN("Bistro atmosphere: invalid %s, using %.2f", name, fallback);
+        return fallback;
+    }
+
+    void CreateDayAtmosphere(SceneManager& scene)
+    {
+        auto params = AtmosphereModel::CreateEarthParameters();
+        params.rayleigh_scattering *= 0.9f;
+        // Concentrate aerosols near street level to bring out the distant facades.
+        params.mie_density.layers[1].exp_scale = -1.0f / 600.0f;
+        const float aerosolScale = ReadAtmosphereOverride("BISTRO_ATMOS_AEROSOL", 8.0f);
+        params.mie_scattering *= aerosolScale;
+        params.mie_extinction = params.mie_scattering / 0.94f;
+        params.ground_albedo = Vector3f(0.25f, 0.24f, 0.22f);
+
+        const double altitudeM = ReadAtmosphereOverride("BISTRO_ATMOS_ALTITUDE", 35.0f);
+        const float exposure = ReadAtmosphereOverride("BISTRO_ATMOS_EXPOSURE", 8.5f);
+
+        auto* node = scene.GetRootNode()->CreateChildSceneNode("Bistro Day Atmosphere");
+        auto* atmosphere = node->AddComponent<AtmosphereComponent>();
+        atmosphere->SetAlgorithm(AtmosphereAlgorithm::SkyAtmosphere);
+        atmosphere->SetReplacesSkyBox(true);
+        atmosphere->SetPlanetCenter(Vector3d(0.0, -(params.bottom_radius + altitudeM), 0.0));
+        atmosphere->SetAerialRangeKm(6.0f);
+        atmosphere->SetExposure(exposure);
+        atmosphere->SetWhitePoint(Vector3f(0.79f, 1.10f, 0.94f));
+        LOG_INFO("Bistro atmosphere: altitude %.0f m, aerosol %.1f, exposure %.1f",
+                 altitudeM, aerosolScale, exposure);
+        if (atmosphere->Initialize(params))
+        {
+            mAtmosphere = atmosphere;
+        }
+        else
+        {
+            LOG_WARN("Bistro sky atmosphere initialization failed, using the baked sky");
+        }
+    }
+
     void ApplyCameraMotion(Camera& camera, double time) const
     {
         const double frame = std::clamp(time / mCameraDuration, 0.0, 1.0) * (mCameraFrames.size() - 1);
@@ -918,6 +988,7 @@ private:
     double mCameraDuration = 0.0;
     double mCameraTime = 0.0;
     std::unordered_map<std::string, RCTexture2DPtr> mTextures;
+    AtmosphereComponent* mAtmosphere = nullptr;
     uint64_t mLastFrame = 0;
     float mFovY = 55.0f;
     bool mReady = false;

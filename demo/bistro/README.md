@@ -20,6 +20,8 @@ $env:GNX_RENDER_BACKEND = 'vulkan'
 .\build\Release\bistro.exe BistroInterior
 ```
 
+The daytime `BistroExterior` uses a `SkyAtmosphere` component driven by the scene's directional sun. Rayleigh and Mie scattering produce the sky gradient, a halo around the sun and subtle distance haze. The baked cubemaps supply material IBL. Press `F3` to compare the procedural atmosphere with the baked sky. Set `BISTRO_ATMOS_ALTITUDE` (metres), `BISTRO_ATMOS_AEROSOL` or `BISTRO_ATMOS_EXPOSURE` before launch to tune the preset.
+
 The bake writes `.meshasset` geometry and scene manifests under `data_asset/bistro/Scenes`. The manifests preserve the original FBX node names, parent-child relationships, local matrices, and mesh and material references. The demo recreates the tree as GNXEngine scene nodes. Once baked, the source FBX files are only needed for rebaking.
 
 The same command converts the source textures to `.texture` and bakes the bundled HDR into a skybox and IBL textures. It retains the DDS mip chain and compressed blocks, with single-texel BC5 normal maps stored as RGBA8 for DX12.

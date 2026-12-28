@@ -12,7 +12,11 @@ elseif(APPLE)
     list(APPEND BISTRO_SHADER_FORMATS msl_macos)
 endif()
 
-foreach(shader IN ITEMS BasePass DeferredLighting DepthGenerateMasked FXAA ImGui SSAOBlur SSRTrace SSRComposite TAA TransparentGeometry TransparentComposite)
+foreach(shader IN ITEMS
+        BasePass DeferredLighting DepthGenerateMasked FXAA ImGui SSAOBlur SSRTrace SSRComposite TAA
+        TransparentGeometry TransparentComposite
+        Atmosphere/NewSkyTransmittance Atmosphere/NewSkyMultiScattering Atmosphere/NewSkyView
+        Atmosphere/NewSkyAerialPerspective Atmosphere/NewSkyComposite)
     set(shader_dependencies)
     if(shader STREQUAL "DeferredLighting" OR shader STREQUAL "TransparentGeometry")
         list(APPEND shader_dependencies
@@ -30,11 +34,18 @@ foreach(shader IN ITEMS BasePass DeferredLighting DepthGenerateMasked FXAA ImGui
     elseif(shader STREQUAL "TransparentComposite")
         list(APPEND shader_dependencies
             "${BISTRO_SHADER_DIR}/FullscreenTriangle.hlsl")
+    elseif(shader MATCHES "^Atmosphere/")
+        list(APPEND shader_dependencies
+            "${BISTRO_SHADER_DIR}/Atmosphere/AtmosphereDefine.hlsl"
+            "${BISTRO_SHADER_DIR}/Atmosphere/NewSkyAtmosphereCommon.hlsl"
+            "${BISTRO_SHADER_DIR}/FullscreenTriangle.hlsl")
     endif()
+    set(shader_output "${BISTRO_ROOT}/data_asset/Shader/${shader}")
+    get_filename_component(shader_output_dir "${shader_output}" DIRECTORY)
     foreach(format IN LISTS BISTRO_SHADER_FORMATS)
-        set(output "${BISTRO_ROOT}/data_asset/Shader/${shader}.${format}.gnxasset")
+        set(output "${shader_output}.${format}.gnxasset")
         add_custom_command(OUTPUT "${output}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${BISTRO_ROOT}/data_asset/Shader"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${shader_output_dir}"
             COMMAND $<TARGET_FILE:shader_compile> "${BISTRO_SHADER_DIR}/${shader}.shader" -a -f ${format} -o "${output}"
             DEPENDS shader_compile "${BISTRO_SHADER_DIR}/${shader}.shader"
                 "${BISTRO_SHADER_DIR}/GNXEngineVariables.hlsl"
