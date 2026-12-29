@@ -246,7 +246,8 @@ cd build && ctest
 - `meshshader` — Mesh Shader 示例
 - `ssao` — 屏幕空间环境光遮蔽
 - `ssr` — 屏幕空间反射
-- `lumen` / `nanite` — 实验性功能
+- [`nanite`](doc/Nanite.md) — 实验性示例，包含 BVH 遍历、簇级 LOD 筛选、间接绘制与可视化
+- `lumen` — 实验性功能
 
 ### SSR 性能
 

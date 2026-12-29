@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 630" role="img" aria-labelledby="title desc">
+  <title id="title">WorkArgs 和 Batches 的字节布局</title>
+  <desc id="desc">WorkArgs 的前十六字节是间接绘制参数，第二个字段从 289 改为 142。Batches 有候选和节点两区。候选 86 在筛选后变成实例 16。</desc>
+  <style>
+    text {font-family:"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;fill:#193750;font-size:18px}
+    .h {font-weight:700;font-size:22px}
+    .s {font-size:16px;fill:#465f78}
+    .n {font:17px Consolas,monospace}
+    .v {font-weight:600;font-size:20px}
+    .k {fill:#125e9a;font-weight:600}
+    .g {fill:#00695a;font-weight:600}
+    .r {fill:#98410d;font-weight:600}
+    .band {fill:#e4eef9}
+    .pad {fill:#edf1f5}
+    .selected {fill:#d6eee7}
+    .emitted {fill:#fbe5d3}
+    .line {stroke:white;stroke-width:3}
+    .tip {stroke:#00695a;stroke-width:2.2;fill:none;marker-end:url(#a)}
+  </style>
+  <defs>
+    <marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="#00695a" stroke-width="1.6" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <rect width="1120" height="630" rx="16" fill="#f7f9fc"/>
+  <text x="26" y="36" class="h">WorkArgs0　·　第四轮结束后</text>
+  <text x="1094" y="36" text-anchor="end" class="s">偏移单位为字节，图中长度按字段分段示意</text>
+  <g class="n">
+    <text x="28" y="70" class="n">0</text><text x="160" y="70" class="n">4</text>
+    <text x="342" y="70" class="n">8</text><text x="481" y="70" class="n">12</text>
+    <text x="620" y="70" class="n">16</text><text x="692" y="70" class="n">20</text>
+    <text x="814" y="70" class="n">24</text><text x="936" y="70" class="n">28</text>
+    <text x="1092" y="70" class="n" text-anchor="end">36</text>
+  </g>
+  <rect x="26" y="80" width="594" height="78" rx="5" class="band"/>
+  <rect x="160" y="80" width="182" height="78" class="selected"/>
+  <rect x="620" y="80" width="474" height="78" rx="5" class="pad"/>
+  <rect x="692" y="80" width="244" height="78" class="emitted"/>
+  <path d="M160 80V158M342 80V158M481 80V158M620 80V158M692 80V158M814 80V158M936 80V158" class="line"/>
+  <g text-anchor="middle">
+    <text x="93" y="109" class="n">vertexCount</text><text x="93" y="141" class="v">384</text>
+    <text x="251" y="109" class="n">instanceCount</text><text x="251" y="141" class="g">289 → 142</text>
+    <text x="412" y="109" class="n">firstVertex</text><text x="412" y="141" class="v">0</text>
+    <text x="550" y="109" class="n">firstInstance</text><text x="550" y="141" class="v">0</text>
+    <text x="656" y="109" class="s">空位</text><text x="656" y="141">0</text>
+    <text x="753" y="109" class="s">下轮起点</text><text x="753" y="141" class="r">10</text>
+    <text x="875" y="109" class="s">下轮数量</text><text x="875" y="141" class="r">0</text>
+    <text x="1015" y="109" class="s">补零</text><text x="1015" y="141">0, 0</text>
+    <path d="M27 169V176H619V169M693 169V176H1093V169" fill="none" stroke="#849bad" stroke-width="1.5"/>
+    <text x="323" y="203" class="k">DrawIndirectCommand 只读前 16 B</text>
+    <text x="893" y="203" class="r">节点遍历从 +20 读写</text>
+  </g>
+  <path d="M26 226H1094" stroke="#d6e2eb"/>
+  <text x="26" y="261" class="h">MainAndPostNodeAndClusterBatches　·　候选与节点共用一块 4 MiB 缓冲</text>
+  <text x="26" y="300" class="n">0</text><text x="240" y="300" class="n">688</text>
+  <text x="604" y="300" class="n">2312</text><text x="764" y="300" class="n">8192</text>
+  <text x="1094" y="300" class="n" text-anchor="end">8232</text>
+  <rect x="26" y="310" width="578" height="86" rx="5" class="emitted"/>
+  <rect x="240" y="310" width="150" height="86" class="selected"/>
+  <rect x="604" y="310" width="160" height="86" class="pad"/>
+  <rect x="764" y="310" width="330" height="86" rx="5" class="band"/>
+  <path d="M240 310V396M390 310V396M604 310V396M764 310V396" class="line"/>
+  <g text-anchor="middle">
+    <text x="133" y="345" class="r">候选 0…85</text><text x="133" y="375" class="s">每项 8 B</text>
+    <text x="315" y="345" class="g">候选 86</text><text x="315" y="375" class="n">(2, 23)</text>
+    <text x="497" y="345" class="r">候选 87…288</text><text x="497" y="375" class="s">共 289 项</text>
+    <text x="684" y="345" class="s">本帧未用</text><text x="684" y="375" class="s">剩余 5880 B</text>
+    <text x="929" y="338" class="k">10 个节点编号，每项 4 B</text>
+    <text x="929" y="371" class="n">0 | 10 18 20 | 11 16 19 | 14 15 17</text>
+  </g>
+  <path class="tip" d="M315 405V498"/>
+  <text x="335" y="438" class="g">ClusterCull 按原顺序压紧通过筛选的项</text>
+  <text x="335" y="468" class="s">前 86 项中有 16 项通过，因此本项的目标偏移为 16 × 8 = 128</text>
+  <text x="26" y="490" class="n">0</text><text x="240" y="490" class="n">128</text><text x="604" y="490" class="n" text-anchor="end">1136</text>
+  <rect x="26" y="506" width="578" height="66" rx="5" fill="#deeeec"/>
+  <rect x="240" y="506" width="150" height="66" fill="#b1e1d4"/>
+  <path d="M240 506V572M390 506V572" class="line"/>
+  <g text-anchor="middle">
+    <text x="133" y="546" class="g">实例 0…15</text>
+    <text x="315" y="532" class="g">实例 16</text><text x="315" y="558" class="n">(2, 23)</text>
+    <text x="497" y="546" class="g">实例 17…141</text>
+  </g>
+  <path d="M618 539H679" class="tip"/>
+  <text x="703" y="532" class="g">HWRasterize 的顶点着色器</text>
+  <text x="703" y="560" class="s">按 SV_InstanceID × 8 读取这一对编号</text>
+  <text x="26" y="607" class="h">VisibleClustersSWHW　·　142 项，占用前 1136 B</text>
+</svg>

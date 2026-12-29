@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 614" role="img" aria-labelledby="title desc">
+  <title id="title">Nanite 的九个 Pass 和一次呈现</title>
+  <desc id="desc">清零后四次遍历产生 289 个候选簇。筛选后把 142 个簇交给硬件绘制，随后可视化并将结果采样到交换链。</desc>
+  <style>
+    text {font-family:"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;fill:#18344c;font-size:18px}
+    .h {font-size:23px;font-weight:700}
+    .sub {fill:#48627a;font-size:16px}
+    .k {fill:#155c98;font-weight:650}
+    .r {fill:#a54510;font-weight:650}
+    .g {fill:#006758;font-weight:650}
+    .c {font-family:Consolas,monospace;font-size:17px}
+    .box {fill:#fff;stroke:#cddbe7;stroke-width:1.4}
+    .link {stroke:#496880;stroke-width:2.1;fill:none;marker-end:url(#arr)}
+    .rule {stroke:#d6e3ed;stroke-width:1.4}
+  </style>
+  <defs>
+    <marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="#496880" stroke-width="1.6" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <rect width="1120" height="614" rx="15" fill="#f2f6fa"/>
+  <text x="26" y="39" class="h">一帧的命令与数据</text>
+  <text x="1094" y="38" text-anchor="end" class="sub">投影 1280 × 720　·　相机 (330, 330, −330)　·　图形队列 0</text>
+
+  <rect x="24" y="62" width="273" height="224" rx="12" class="box"/>
+  <text x="43" y="94" class="k">01　RasterClear</text>
+  <text x="43" y="124" class="sub">160 × 90 组，每组 8 × 8</text>
+  <path class="rule" d="M43 141H278"/>
+  <text x="43" y="171">QueueState</text>
+  <text x="276" y="171" class="c" text-anchor="end">[0, 0]</text>
+  <text x="43" y="202">A / B 起点与数量</text>
+  <text x="276" y="202" class="c" text-anchor="end">[0, 1]</text>
+  <text x="43" y="239" class="sub">清空 ID，未写入节点编号</text>
+  <text x="43" y="264" class="sub">根节点编号需预先为 0</text>
+
+  <path d="M307 174H339" class="link"/>
+  <rect x="350" y="62" width="422" height="224" rx="12" class="box"/>
+  <text x="370" y="94" class="k">02–05　NodeAndClusterCull × 4</text>
+  <text x="370" y="124" class="sub">读 mitsuba.bvh，每轮仅一个线程</text>
+  <path class="rule" d="M370 141H752"/>
+  <g class="sub">
+    <text x="370" y="165" class="sub">参数</text><text x="465" y="165" class="sub">访问节点</text>
+    <text x="750" y="165" text-anchor="end" class="sub">累计候选</text>
+  </g>
+  <g>
+    <text x="370" y="190" class="c">A → B</text><text x="465" y="190" class="c">0</text>
+    <text x="370" y="216" class="c">B → A</text><text x="465" y="216" class="c">10, 18, 20</text>
+    <text x="370" y="242" class="c">A → B</text><text x="465" y="242" class="c">11, 16, 19</text>
+    <text x="370" y="268" class="c">B → A</text><text x="465" y="268" class="c">14, 15, 17</text>
+    <g text-anchor="end">
+      <text x="750" y="190" class="r">0</text><text x="750" y="216" class="r">63</text>
+      <text x="750" y="242" class="r">167</text><text x="750" y="268" class="r">289</text>
+    </g>
+  </g>
+  <path d="M782 174H814" class="link"/>
+
+  <rect x="825" y="62" width="271" height="224" rx="12" class="box"/>
+  <text x="844" y="94" class="k">06　ClusterCull</text>
+  <text x="844" y="124" class="sub">读 mitsuba.nanitemesh</text>
+  <path class="rule" d="M844 141H1077"/>
+  <text x="844" y="174" class="r">候选 289</text><text x="1076" y="174" text-anchor="end" class="g">入选 142</text>
+  <rect x="844" y="188" width="233" height="14" rx="3" fill="#f1d8c6"/>
+  <rect x="844" y="188" width="114.5" height="14" rx="3" fill="#13816d"/>
+  <text x="844" y="239" class="sub">逐簇比较误差，紧凑写出</text>
+  <text x="844" y="264" class="sub">回写 A 的 instanceCount</text>
+
+  <path d="M960 296V330H181V362" class="link"/>
+  <rect x="261" y="310" width="602" height="40" rx="8" fill="#dceeea"/>
+  <text x="562" y="336" text-anchor="middle" class="g">A = [384, 142, 0, 0]　＋　142 对 (pageIndex, clusterIndex)</text>
+
+  <rect x="24" y="374" width="316" height="174" rx="12" class="box"/>
+  <text x="44" y="407" class="g">07　HWRasterize</text>
+  <text x="44" y="438" class="sub">一次非索引间接绘制，VS 拉取顶点</text>
+  <path class="rule" d="M44 454H320"/>
+  <text x="44" y="482">VisBuffer64</text><text x="320" y="482" class="c" text-anchor="end">RG32Uint</text>
+  <text x="44" y="522" class="sub">R 存簇 ID，G 存深度位模式</text>
+  <path d="M351 461H389" class="link"/>
+
+  <rect x="400" y="374" width="320" height="174" rx="12" class="box"/>
+  <text x="420" y="407" class="k">08　Visualization</text>
+  <text x="420" y="438" class="sub">取页内簇号，哈希成 RGB</text>
+  <path class="rule" d="M420 454H700"/>
+  <text x="420" y="482">VisBuffer</text><text x="700" y="482" text-anchor="end" class="c">RGBA32Float</text>
+  <text x="420" y="522" class="sub">背景为黑色，前景颜色按簇编号</text>
+
+  <path d="M731 461H769" class="link"/>
+  <rect x="780" y="374" width="316" height="174" rx="12" class="box"/>
+  <text x="800" y="407" class="g">09　SwapChain</text>
+  <text x="800" y="438" class="sub">全屏三角形采样 VisBuffer</text>
+  <path class="rule" d="M800 454H1076"/>
+  <text x="800" y="482">默认颜色附件</text><text x="1076" y="482" class="c" text-anchor="end">3 vertices</text>
+  <text x="800" y="522" class="sub">保留写入交换链的副作用</text>
+
+  <text x="26" y="589" class="sub">A = WorkArgs0　　B = WorkArgs1　　蓝色为计算阶段，绿色标题为图形阶段</text>
+  <path d="M938 556V571" class="link"/>
+  <text x="938" y="599" text-anchor="middle" class="c">PresentFrameBuffer()</text>
+</svg>

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1096 488" role="img" aria-labelledby="title desc">
+  <title id="title">两个三角形覆盖同一个像素样本，Reverse-Z 保留较近的实例 16</title>
+  <desc id="desc">左图根据模型数据投影，网格每格一像素。像素中心 640.5、360.5 位于簇 23 和簇 36 的两个三角形内部。右图比较设备深度及输出的 ID 与颜色。</desc>
+  <defs>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse" x="60" y="74">
+      <path d="M24 0H0V24" fill="none" stroke="#b6cadb" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <style>
+    text {font-family:"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;fill:#19364f;font-size:18px}
+    .h {font-size:22px;font-weight:700}
+    .s {font-size:16px;fill:#496477}
+    .n {font:16px Consolas,monospace;fill:#496477}
+    .g {fill:#006854;font-weight:700}
+    .r {fill:#964514;font-weight:700}
+    .value {font:bold 19px Consolas,monospace}
+  </style>
+  <rect width="1096" height="488" rx="16" fill="#f6f9fc"/>
+  <text x="30" y="37" class="h">像素坐标中的三角形</text>
+  <text x="444" y="37" class="s" text-anchor="end">每格 1 像素，Y 轴向下</text>
+  <rect x="60" y="74" width="384" height="360" fill="white"/>
+  <rect x="60" y="74" width="384" height="360" fill="url(#grid)" stroke="#b6cadb"/>
+  <g text-anchor="middle">
+    <text class="n" x="60" y="65">630</text><text class="n" x="180" y="65">635</text>
+    <text class="n" x="300" y="65">640</text><text class="n" x="420" y="65">645</text>
+  </g>
+  <g text-anchor="end">
+    <text class="n" x="48" y="85">353</text><text class="n" x="48" y="128">355</text>
+    <text class="n" x="48" y="248">360</text><text class="n" x="48" y="368">365</text>
+    <text class="n" x="48" y="440">368</text>
+  </g>
+  <path d="M187.27 388.45L339.64 374.13L306.41 113.93Z" fill="#e59347" fill-opacity=".2" stroke="#af591e" stroke-width="2.5" stroke-dasharray="8 5" stroke-linejoin="round"/>
+  <path d="M413.95 179.63L369.74 332.59L95.13 297.76Z" fill="#199c83" fill-opacity=".26" stroke="#097764" stroke-width="2.5" stroke-linejoin="round"/>
+  <g fill="#097764">
+    <circle cx="413.95" cy="179.63" r="4"/><circle cx="369.74" cy="332.59" r="4"/><circle cx="95.13" cy="297.76" r="4"/>
+  </g>
+  <text class="g" x="406" y="163">21</text><text class="g" x="381" y="344">23</text><text class="g" x="73" y="320">22</text>
+  <rect x="300" y="242" width="24" height="24" stroke="#142f47" stroke-width="2" fill="none"/>
+  <circle cx="312" cy="254" r="5" fill="#142f47" stroke="white" stroke-width="1.5"/>
+  <text class="s" x="252" y="467" text-anchor="middle">黑点为采样中心 (640.5, 360.5)</text>
+  <path d="M480 26V462" stroke="#ccdae6"/>
+  <text class="h" x="512" y="37">Reverse-Z 比较设备深度</text>
+  <path d="M514 86H550" stroke="#097764" stroke-width="3"/>
+  <text x="564" y="92" class="g">实例 16　·　簇 (2, 23)　·　三角形 27</text>
+  <rect x="514" y="113" width="354" height="15" rx="3" fill="#0a806b"/>
+  <text x="1060" y="127" class="value" text-anchor="end">0.00022196114</text>
+  <path d="M514 170H550" stroke="#af591e" stroke-width="3" stroke-dasharray="8 5"/>
+  <text x="564" y="176" class="r">实例 24　·　簇 (2, 36)　·　三角形 80</text>
+  <rect x="514" y="197" width="308.79" height="15" rx="3" fill="#bd692b"/>
+  <text x="1060" y="211" class="value" text-anchor="end">0.00019361134</text>
+  <text x="514" y="253">两片三角形都覆盖黑点，深度较大的实例 16 胜出。</text>
+  <path d="M514 278H1060" stroke="#ccdae6"/>
+  <text x="514" y="319" class="g">VisBuffer64</text>
+  <text x="702" y="319" class="value">R = 0x0318</text><text x="896" y="319" class="value">G = 0x3968BE4E</text>
+  <text x="514" y="358" class="s">从 R 解出页内编号 23，哈希后提亮。</text>
+  <rect x="514" y="383" width="546" height="65" rx="9" fill="#e8eef5"/>
+  <rect x="529" y="397" width="43" height="37" rx="5" fill="#a363c6"/>
+  <text x="588" y="422">VisBuffer　(0.6392, 0.3882, 0.7773, 1)</text>
+</svg>
