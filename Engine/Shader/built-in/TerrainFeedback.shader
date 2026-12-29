@@ -19,7 +19,10 @@ FeedbackVertex VS(float3 position : POSITION, uint instanceID : SV_InstanceID)
     float2 uv = (xz + _HalfWorldSize) / _WorldSize;
     float y = TerrainPatchHeight(gHeightmap, gHeightmapSam, meta, position.xz, uv);
     FeedbackVertex output;
-    output.position = mul(float4(xz.x, y, xz.y, 1.0), MATRIX_VP);
+    // VT feedback 决定请求哪张物理页，必须使用未抖动的 VP：
+    // 若带入 TAA 子像素抖动，ddx/ddy 求导的 UV 每帧漂移，临界 mip 会在两级之间来回翻转，
+    // 导致同一 atlas 槽被反复淘汰/重载而闪烁。
+    output.position = mul(float4(xz.x, y, xz.y, 1.0), MATRIX_NoJitterVP);
     output.uv = uv * _UVTileScale;
     return output;
 }

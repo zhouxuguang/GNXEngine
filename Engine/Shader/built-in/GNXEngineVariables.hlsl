@@ -60,6 +60,7 @@ cbuffer cbPerCamera
     // 否则静态画面会跟随抖动序列漂移/抖动；追加在末尾以保持既有 cbuffer 偏移不变）
     float4x4 MATRIX_NoJitterVP;      // 当前帧未抖动 VP
     float4x4 MATRIX_PrevNoJitterVP;  // 上一帧未抖动 VP
+    float4x4 MATRIX_NoJitterP;       // 当前帧未抖动投影矩阵（VT feedback 页面选择用）
 }
 
 //每一个物体的结构

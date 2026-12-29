@@ -45,14 +45,18 @@ public:
     VirtualTextureCache& operator=(const VirtualTextureCache&) = delete;
 
     /// 请求为指定 page 分配物理 slot。
+    /// currentFrame / minResidencyFrames 用于淘汰迟滞：刚加载的页在若干帧内不参与淘汰，
+    /// 避免反馈在临界 mip 间抖动时反复淘汰并重载同一个物理槽。
     CacheAllocation Allocate(const PageRequest& request,
-                             const std::unordered_set<PageRequest>* protectedRequests = nullptr);
+                             const std::unordered_set<PageRequest>* protectedRequests = nullptr,
+                             uint64_t currentFrame = 0,
+                             uint32_t minResidencyFrames = 0);
 
     /// 标记指定 page 最近被使用（更新 LRU 顺序）。
     void Touch(const PageRequest& request);
 
     /// 提交分配：将 PageRequest 绑定到 PageSlot。
-    void Commit(const PageRequest& request, const PageSlot& slot);
+    void Commit(const PageRequest& request, const PageSlot& slot, uint64_t frame = 0);
 
     /// 释放指定 page 占用的物理 slot。
     void FreeSlot(const PageSlot& slot);
@@ -103,10 +107,15 @@ private:
 
     /// 查找最久未使用的可淘汰 page。
     std::optional<PageRequest> FindEvictionCandidate(
-        const std::unordered_set<PageRequest>* protectedRequests) const;
+        const std::unordered_set<PageRequest>* protectedRequests,
+        uint64_t currentFrame,
+        uint32_t minResidencyFrames) const;
 
     /// 执行淘汰。
     void Evict(const PageRequest& request);
+
+    // 记录页面提交帧，用于淘汰迟滞。
+    std::unordered_map<PageRequest, uint64_t> mCommitFrame;
 };
 
 using VirtualTextureCachePtr = std::shared_ptr<VirtualTextureCache>;

@@ -37,7 +37,9 @@ VirtualTextureCache::VirtualTextureCache(const VirtualTextureConfig& config)
 
 CacheAllocation VirtualTextureCache::Allocate(
     const PageRequest& request,
-    const std::unordered_set<PageRequest>* protectedRequests)
+    const std::unordered_set<PageRequest>* protectedRequests,
+    uint64_t currentFrame,
+    uint32_t minResidencyFrames)
 {
     if (mActiveAllocations.find(request) != mActiveAllocations.end())
     {
@@ -52,7 +54,8 @@ CacheAllocation VirtualTextureCache::Allocate(
     }
 
     // LRU 淘汰
-    const std::optional<PageRequest> evicted = FindEvictionCandidate(protectedRequests);
+    const std::optional<PageRequest> evicted =
+        FindEvictionCandidate(protectedRequests, currentFrame, minResidencyFrames);
     if (!evicted)
     {
         // 所有 page 都被 pinned，没有可淘汰的
@@ -79,11 +82,12 @@ void VirtualTextureCache::Touch(const PageRequest& request)
 	}
 }
 
-void VirtualTextureCache::Commit(const PageRequest& request, const PageSlot& slot)
+void VirtualTextureCache::Commit(const PageRequest& request, const PageSlot& slot, uint64_t frame)
 {
     // Allocate() 已确保 request 未被分配，直接写入映射并加入 LRU
     mActiveAllocations[request] = slot;
     mSlotOwners[slot] = request;
+    mCommitFrame[request] = frame;
 
     // 常驻页不会被淘汰，不需要加入 LRU
     if (!IsPinnedLod(request.mipLevel))
@@ -99,17 +103,37 @@ void VirtualTextureCache::FreeSlot(const PageSlot& slot)
 }
 
 std::optional<PageRequest> VirtualTextureCache::FindEvictionCandidate(
-    const std::unordered_set<PageRequest>* protectedRequests) const
+    const std::unordered_set<PageRequest>* protectedRequests,
+    uint64_t currentFrame,
+    uint32_t minResidencyFrames) const
 {
     // 从 LRU 尾部（最久未使用）向前遍历。本帧 feedback 仍在使用的
     // page 不能被淘汰，否则工作集大于 atlas 时会在相邻帧间循环换页。
-    for (auto it = mLRUList.rbegin(); it != mLRUList.rend(); ++it)
+    auto eligible = [&](const PageRequest& page) {
+        return !IsPinnedLod(page.mipLevel) &&
+               (!protectedRequests || protectedRequests->find(page) == protectedRequests->end());
+    };
+
+    // 淘汰迟滞：优先保留刚加载的页，避免反馈在临界 mip 间抖动时
+    // 同一物理槽被反复淘汰并重载（表现为 atlas 预览里某个块持续闪烁）。
+    if (minResidencyFrames > 0)
     {
-        if (!IsPinnedLod(it->mipLevel) &&
-            (!protectedRequests || protectedRequests->find(*it) == protectedRequests->end()))
+        for (auto it = mLRUList.rbegin(); it != mLRUList.rend(); ++it)
         {
+            if (!eligible(*it)) continue;
+            auto commit = mCommitFrame.find(*it);
+            if (commit != mCommitFrame.end() &&
+                currentFrame < commit->second + minResidencyFrames)
+                continue;
             return *it;
         }
+    }
+
+    // 所有候选都在保护期内时退化为普通 LRU，避免工作集突增时彻底卡死。
+    for (auto it = mLRUList.rbegin(); it != mLRUList.rend(); ++it)
+    {
+        if (eligible(*it))
+            return *it;
     }
     return std::nullopt;
 }
@@ -123,6 +147,7 @@ void VirtualTextureCache::Evict(const PageRequest& request)
         mLRUList.erase(it->second);
         mLRUMap.erase(it);
     }
+    mCommitFrame.erase(request);
     // mActiveAllocations 和 mSlotOwners 由调用方 Allocate 自行清理
 }
 

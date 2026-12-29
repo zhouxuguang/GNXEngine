@@ -56,6 +56,7 @@ struct cbPerCamera
     // 否则静态画面会跟随抖动序列漂移/抖动；追加在末尾以保持既有 cbuffer 偏移不变）
     mathutil::Matrix4x4f MATRIX_NoJitterVP;      // 当前帧未抖动 VP
     mathutil::Matrix4x4f MATRIX_PrevNoJitterVP;  // 上一帧未抖动 VP
+    mathutil::Matrix4x4f MATRIX_NoJitterP;       // 当前帧未抖动投影矩阵（VT feedback 等页面选择不能受 TAA 抖动影响）
 };
 
 struct cbLighting

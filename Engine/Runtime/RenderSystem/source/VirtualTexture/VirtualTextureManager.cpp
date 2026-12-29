@@ -11,6 +11,13 @@
 
 NS_RENDERSYSTEM_BEGIN
 
+namespace
+{
+// 淘汰迟滞窗口（帧）：刚 uploaded 的 page 至少驻留这些帧，
+// 防止 feedback 在临界 mip 间抖动时同一个物理槽被反复换页。
+constexpr uint32_t kMinPageResidencyFrames = 16;
+}
+
 VirtualTextureManager::VirtualTextureManager()
 {
 }
@@ -165,7 +172,7 @@ void VirtualTextureManager::DispatchLoadRequests(const FeedbackResult& feedback)
             break; // 队列积压保护
         }
 
-        CacheAllocation alloc = mCache->Allocate(req, &protectedPages);
+        CacheAllocation alloc = mCache->Allocate(req, &protectedPages, mFrame, kMinPageResidencyFrames);
         if (!alloc.success)
         {
             continue;
@@ -236,7 +243,7 @@ void VirtualTextureManager::ProcessCompletedLoads(uint32_t maxUploads)
                                    | ((req.targetSlot.atlasY & 0xFFu) << 9);
 
         mPageTable->WriteEntry(req.page, entry);
-        mCache->Commit(req.page, req.targetSlot);
+        mCache->Commit(req.page, req.targetSlot, mFrame);
         ++uploadedCount;
         ++mTotalUploadedPageCount;
 

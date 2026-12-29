@@ -537,6 +537,7 @@ void SceneManager::UpdateCameraInfo(CameraPtr cameraPtr)
     
     // 未抖动 VP（当前帧 + 上一帧）：供 TAA 重投影使用，禁止把子像素抖动带入历史 UV
     perCamera.MATRIX_NoJitterVP = unjitteredVP;
+    perCamera.MATRIX_NoJitterP  = cameraPtr->GetUnjitteredProjectionMatrix();
 
     // 写入上一帧的 VP 矩阵（第一帧为零矩阵，Motion Vector 输出为零）
     if (mHasPreviousFrameVP)

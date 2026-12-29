@@ -32,7 +32,8 @@ DepthVertexOutput VS(DepthVertexInput input)
     // 将顶点位置从模型空间变换到裁剪空间
     float4 worldPos = mul(float4(input.position.xyz, 1.0), MATRIX_M);
     output.position = mul(worldPos, MATRIX_V);
-    output.position = mul(output.position, MATRIX_P);
+    // 与 TerrainFeedback 一致：页面选择使用未抖动投影，避免 TAA 抖动使 mip 临界像素来回跨级。
+    output.position = mul(output.position, MATRIX_NoJitterP);
     output.texCoord = input.texCoord;
     
     return output;
