@@ -333,9 +333,10 @@ void NaniteFrameWork::RenderFrame()
             data.visibleClustersSWHW = builder.Write(data.visibleClustersSWHW, (uint32_t)RenderCore::ResourceAccessType::ComputeShaderWrite);
 
             data.mainAndPostNodeAndClusterBatches = builder.Read(mainAndPostNodeAndClusterBatches,
-                static_cast<uint32_t>(RenderCore::ResourceAccessType::ShaderRead | RenderCore::ResourceAccessType::ComputeShaderWrite));
-            data.clusterPageData = builder.Read(importedClusterPageData, static_cast<uint32_t>(RenderCore::ResourceAccessType::ShaderRead));
-            data.workArgs = builder.Read(currentWorkArgs, static_cast<uint32_t>(RenderCore::ResourceAccessType::ShaderRead));
+                static_cast<uint32_t>(RenderCore::ResourceAccessType::ComputeShaderRead));
+            data.clusterPageData = builder.Read(importedClusterPageData, static_cast<uint32_t>(RenderCore::ResourceAccessType::ComputeShaderRead));
+            // ClusterCull 读取候选数，再原地写回间接绘制命令的 instanceCount。
+            data.workArgs = builder.Write(currentWorkArgs, static_cast<uint32_t>(RenderCore::ResourceAccessType::ComputeShaderWrite));
         },
         [&](const ClusterCullPassData& data, RenderSystem::FrameGraphPassResources& resources, void* context)
         {
@@ -376,7 +377,7 @@ void NaniteFrameWork::RenderFrame()
             data.visBuffer64 = newVisBuffer64;
             visBuffer64 = newVisBuffer64;
             data.clusterPageData = builder.Read(importedClusterPageData, static_cast<uint32_t>(RenderCore::ResourceAccessType::ShaderRead));
-            data.drawArgs = builder.Read(currentWorkArgs, static_cast<uint32_t>(RenderCore::ResourceAccessType::ShaderRead));
+            data.drawArgs = builder.Read(clusterCullData.workArgs, static_cast<uint32_t>(RenderCore::ResourceAccessType::IndirectCommandRead));
             data.visibleClustersSWHW = builder.Read(visibleClustersSWHW, static_cast<uint32_t>(RenderCore::ResourceAccessType::ShaderRead));
             data.mainAndPostNodeAndClusterBatches = builder.Read(mainAndPostNodeAndClusterBatches, static_cast<uint32_t>(RenderCore::ResourceAccessType::ShaderRead));
         },
@@ -407,8 +408,7 @@ void NaniteFrameWork::RenderFrame()
         "Visualization",
         [&](RenderSystem::FrameGraph::Builder& builder, VisualizationPassData& data)
         {
-            //return;
-            data.visBuffer64 = builder.Read(visBuffer64, static_cast<uint32_t>(RenderCore::ResourceAccessType::ShaderRead));
+            data.visBuffer64 = builder.Read(visBuffer64, static_cast<uint32_t>(RenderCore::ResourceAccessType::ComputeShaderRead));
 
             // 创建visBuffer资源
             RenderSystem::FrameGraphTexture::Desc visBufferDesc;

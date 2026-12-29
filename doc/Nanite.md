@@ -1,6 +1,6 @@
 # GNXEngine Nanite Demo 从 BVH 遍历到屏幕像素
 
-> 源码基线 `74f16652`。入口在 [main.cpp](../demo/nanite/main.cpp#L10)，一帧的调度在 [NaniteFrameWork::RenderFrame](../demo/nanite/NaniteFrameWork.cpp#L101)，六份着色器在 [Nanite/](../Engine/Shader/built-in/Nanite/)。文中页号、簇号、槽号、实例号和像素坐标均从 0 开始，缓冲偏移以字节为单位。
+> 入口在 [main.cpp](../demo/nanite/main.cpp#L10)，一帧的调度在 [NaniteFrameWork::RenderFrame](../demo/nanite/NaniteFrameWork.cpp#L101)，六份着色器在 [Nanite/](../Engine/Shader/built-in/Nanite/)。文中页号、簇号、槽号、实例号和像素坐标均从 0 开始，缓冲偏移以字节为单位。
 
 这个 Demo 把同一件模型的多种精度预先放在 GPU 上。每帧先问**哪些分支值得继续细分**，再问**哪些簇的误差已经足够小**。筛选结果直接决定一次间接绘制的实例数。最后用颜色显示各个簇覆盖的像素。相机移动时，簇的组合可以在模型的不同区域分别变化。
 
@@ -21,7 +21,7 @@
 
 **先认识三个单位。** 簇（Cluster）是一小组共用局部顶点表的三角形，是这里选择细节层级（LOD）和提交绘制的基本单位。页（Page）把多个簇存放在一起，定位一个簇需要页号和页内簇号。包围体层次结构（BVH）把空间范围和误差组织成树。遍历树时可以一次跳过整条分支，也可以把某个叶槽引用的一段簇交给下一关。
 
-**先区分六个数量。** 基准样本用相机 `(330, 330, -330)` 看原点，垂直视场角 60°，传给 `SetLens` 和 LOD 计算的尺寸为 `1280 × 720`。假设节点队列首项为根节点 0。涉及像素的基准数值取 Windows DX12、`GNX_TAA=0` 的回读。Vulkan 的间接访问声明会影响画面，见[实测对照](#verify)。
+**先区分六个数量。** 基准样本用相机 `(330, 330, -330)` 看原点，垂直视场角 60°，传给 `SetLens` 和 LOD 计算的尺寸为 `1280 × 720`。假设节点队列首项为根节点 0。涉及像素的基准数值取 Windows DX12、`GNX_TAA=0` 的回读。修复同步后，Vulkan 的簇 ID 和可视化颜色与这份基准逐像素一致，见[实测对照](#verify)。
 
 | 阶段 | 数量 | 统计对象 |
 | --- | ---: | --- |
@@ -142,15 +142,15 @@ lodScaleHW = 0.5 × P[1][1] × height / 32    ≈   19.4856
 | [RasterClear](../demo/nanite/NaniteFrameWork.cpp#L178) | 无 | `u0 VisBuffer64`、`u1 QueueState`、`u2 WorkArg0=A`、`u3 WorkArg1=B` |
 | [NodeAndClusterCull](../demo/nanite/NaniteFrameWork.cpp#L251) | `t0 HierarchyBuffer`、`t1 CurrentIndirectArgs`、`u3 QueueState`、`u4 Batches`、两个 UBO | `u2 OutResult` 是另一个 WorkArgs，`u3` 更新累计值，`u4` 追加节点和簇 |
 | [ClusterCull](../demo/nanite/NaniteFrameWork.cpp#L323) | `t0 Batches`、`t1 ClusterPageData`、`u2 WorkArg=A`、两个 UBO | `u2` 的字节 4，`u3 OutVisibleClustersSWHW=Visible` |
-| [HWRasterize](../demo/nanite/NaniteFrameWork.cpp#L368) | 间接命令 A，VS 的 `ClusterPageData`、`MainAndPostNodeAndClusterBatches=Visible` 以及两个 UBO | `VisBuffer64` 和独立深度附件 |
-| [Visualization](../demo/nanite/NaniteFrameWork.cpp#L406) | `t0 VisBuffer64` | `u1 VisualizationBuffer=VisBuffer` |
+| [HWRasterize](../demo/nanite/NaniteFrameWork.cpp#L369) | 间接命令 A，VS 的 `ClusterPageData`、`MainAndPostNodeAndClusterBatches=Visible` 以及两个 UBO | `VisBuffer64` 和独立深度附件 |
+| [Visualization](../demo/nanite/NaniteFrameWork.cpp#L407) | `t0 VisBuffer64` | `u1 VisualizationBuffer=VisBuffer` |
 | [SwapChain](../demo/nanite/NaniteFrameWork.cpp#L447) | `texImage=VisBuffer`、`texImageSam` | 默认渲染目标 |
 
 表中 `t/u` 是 HLSL 源码的寄存器编号，后端可以通过反射重映射。跟踪图形阶段时，有三处尤其容易误读。
 
-1. [HWRasterize 回调](../demo/nanite/NaniteFrameWork.cpp#L394) 取出原候选 Batches，却把 `visibleClustersSWHW` 作为第五个参数传给 [ExecuteHWRasterizePass](../demo/nanite/HardwareRasterization.cpp#L30)。该形参仍叫 `mainAndPostNodeAndClusterBatches`，又按这个名字[绑定到 VS](../demo/nanite/HardwareRasterization.cpp#L62)。**VS 按实例号读的是紧凑表 Visible**。原候选表的图上读取延长了它的存活期。
-2. [QueueState](../demo/nanite/NaniteFrameWork.cpp#L269) 用 `builder.Read(..., ComputeShaderWrite)` 登记。图的依赖方向是读，提交给 RHI 的访问类型却是计算写。四轮保持同一版本。`ClusterCull` 对 Batches 使用 `ShaderRead | ComputeShaderWrite`，按 [DetermineAccessFlags](../Engine/Runtime/RenderSystem/source/FrameGraph/FrameGraphBuffer.cpp#L69) 的优先级解析为 `ShaderRead`，符合这个阶段对候选表的只读用途。
-3. `ClusterCull` 把 A 声明为 `ShaderRead`，实际通过 UAV 写回实例数。`HWRasterize` 又把 A 声明为 `ShaderRead`，实际由间接命令处理单元消费。图中没有表示这次写入的新版本。两个调用位置及其可观测影响见[第 9 节](#verify)。
+1. [HWRasterize 回调](../demo/nanite/NaniteFrameWork.cpp#L395) 取出原候选 Batches，却把 `visibleClustersSWHW` 作为第五个参数传给 [ExecuteHWRasterizePass](../demo/nanite/HardwareRasterization.cpp#L30)。该形参仍叫 `mainAndPostNodeAndClusterBatches`，又按这个名字[绑定到 VS](../demo/nanite/HardwareRasterization.cpp#L62)。**VS 按实例号读的是紧凑表 Visible**。原候选表的图上读取延长了它的存活期。
+2. [QueueState](../demo/nanite/NaniteFrameWork.cpp#L269) 用 `builder.Read(..., ComputeShaderWrite)` 登记。图的依赖方向是读，提交给 RHI 的访问类型却是计算写。四轮保持同一版本。[ClusterCull](../demo/nanite/NaniteFrameWork.cpp#L335) 只读 Batches 和几何页，两者均使用 `ComputeShaderRead`。
+3. [ClusterCull 对 A 的写入](../demo/nanite/NaniteFrameWork.cpp#L339) 使用 `builder.Write(..., ComputeShaderWrite)`。它保留对上一版的依赖，并生成新句柄。`HWRasterize` 用 `IndirectCommandRead` 读取 `clusterCullData.workArgs`，使[缓冲访问类型](../Engine/Runtime/RenderSystem/source/FrameGraph/FrameGraphBuffer.cpp#L76)与实际消费命令的阶段一致。具体屏障见[第 9 节](#verify)。
 
 <a id="files"></a>
 ## 4. 两份静态文件的字节布局
@@ -301,7 +301,7 @@ Visible +    0 + 8*v  → uint2(page, localCluster)    筛选后的第 v 项
 
 [建图循环](../demo/nanite/NaniteFrameWork.cpp#L247)令 `current=A, next=B`。每轮 `Read(current)`，保存 `Write(next)` 返回的新版本，再交换两个句柄。Batches 也逐轮保存新版本，内容在同一物理缓冲上累积。
 
-按 [FrameGraph 的初始版本 1](../Engine/Runtime/RenderSystem/include/FrameGraph/ResourceEntry.h#L25) 和[克隆规则](../Engine/Runtime/RenderSystem/source/FrameGraph/FrameGraph.cpp#L141)，四次读写分别是 `A₁ → B₂`、`B₂ → A₂`、`A₂ → B₃`、`B₃ → A₃`。Batches 从首轮创建的版本 1 增至 4。下表中的 `start` 和 `count` 则是 GPU 写进缓冲里的节点范围，与这些 CPU 句柄的版本号无关。
+按 [FrameGraph 的初始版本 1](../Engine/Runtime/RenderSystem/include/FrameGraph/ResourceEntry.h#L25) 和[克隆规则](../Engine/Runtime/RenderSystem/source/FrameGraph/FrameGraph.cpp#L141)，四次读写分别是 `A₁ → B₂`、`B₂ → A₂`、`A₂ → B₃`、`B₃ → A₃`。随后 `ClusterCull` 将 A₃ 中的候选数改为实例数，产生 A₄ 供间接绘制读取。Batches 从首轮创建的版本 1 增至 4。下表中的 `start` 和 `count` 则是 GPU 写进缓冲里的节点范围，与这些 CPU 句柄的版本号无关。
 
 | 轮次 | 读 → 写 | 输入 (start,count) | 读取的节点编号 | 追加的节点编号 | 新增候选 | 累计 | 输出 (start,count) |
 | ---: | --- | --- | --- | --- | ---: | ---: | --- |
@@ -582,9 +582,9 @@ pixel (640, 360): 2 triangle(s), nearest first
 - `--samples` 生成交互图内嵌的 28 组 JSON 记录。每轮的每条记录为 `[节点号, 直接输出候选数, 其中最终入选数]`。替换资产后需重算，已保存的交互图不会自动读取本地文件。
 - `--pixel` 假设 16:9、无抖动、固定 1280 × 720 的中间目标，所有入选顶点位于眼点前方。它用双精度和像素中心进行几何测试，未模拟硬件边缘取整、共享边归属、同步错误或缓存内容。误差刚好接近门限、像素正好在边上时应以 GPU 为准。
 
-### 9.3 Vulkan 和 DX12 的实测差异
+### 9.3 Vulkan 黑屏的定位与修复
 
-验证采用 Windows x64、Visual Studio 2022、Release 构建。测试机配备 NVIDIA GeForce RTX 5060，驱动版本 610.88。独立构建目录中重新编译了六份 Shader 的 SPIR-V 和 DXIL 容器。用临时测试副本在帧图执行后，通过 [BlitEncoder](../Engine/Runtime/RenderCore/include/BlitEncoder.h#L49) 拷贝缓冲与纹理，呈现后等待命令完成再映射。另一次运行在每轮结束后拷贝 36 B 的 WorkArgs 来核实中间值。**回读和以下对照修改均未加入 Demo**，普通运行不会做这些拷贝。
+以下对照实验基于修复前的源码 `74f16652`。测试环境为 Windows x64、Visual Studio 2022、Release 构建、NVIDIA GeForce RTX 5060，驱动版本 610.88。独立构建目录中重新编译了六份 Shader 的 SPIR-V 和 DXIL 容器。用临时测试副本在帧图执行后，通过 [BlitEncoder](../Engine/Runtime/RenderCore/include/BlitEncoder.h#L49) 拷贝缓冲与纹理，呈现后等待命令完成再映射。另一次运行在每轮结束后拷贝 36 B 的 WorkArgs 来核实中间值。普通运行不会做这些拷贝。
 
 本机 GLFW 以 1280 × 720 创建窗口，实际返回 2560 × 1440。为了把 LOD 与显示器缩放分开，基准实验仅在测试副本中把相机和 LOD 的尺寸参数固定为 1280 × 720，保持原来的离屏纹理尺寸。下表统计关闭抖动后的 `VisBuffer64.x`，前景像素定义为 `ID != 0`。
 
@@ -596,12 +596,35 @@ pixel (640, 360): 2 triangle(s), nearest first
 | Vulkan，两处标志都改 | `ComputeShaderWrite` | `IndirectCommandRead` | 142 | 64 | 69,446 |
 | DX12，原声明 | `ShaderRead` | `ShaderRead` | 142 | 64 | 69,446 |
 
-**结果怎么解释。** 本机 Vulkan 原声明下，帧末读回的命令和 Visible 都正确，颜色附件仍全为背景。仅将 [HWRasterize 的 drawArgs](../demo/nanite/NaniteFrameWork.cpp#L379) 标记为 `IndirectCommandRead` 就恢复了覆盖。该组与原声明 DX12 的首帧 ID 通道逐像素相同，可视化 RGBA 也一致。深度浮点位模式有少量差异。该对照说明本机对访问标志敏感，其他驱动的具体表现仍需单独验证。
+**为什么能读回正确的实例数，画面却是黑的？** 帧末能读到 142，不能证明 `vkCmdDrawIndirect` 执行时已经看到了计算着色器的写入。仅将 [HWRasterize 的 drawArgs](../demo/nanite/NaniteFrameWork.cpp#L380) 标记为 `IndirectCommandRead` 就恢复了本机的像素覆盖。表中的实验只切换访问标志，当前实现还修正了帧图版本依赖和可视化的纹理读取。
 
 - Vulkan 的 [ResourceBarrier](../Engine/Runtime/RenderCore/source/vulkan/VulkanCommandBuffer.cpp#L908) 把普通 `ShaderRead` 映射为着色器读取。`IndirectCommandRead` 对应 `DRAW_INDIRECT` 阶段及 `INDIRECT_COMMAND_READ` 访问，源端为计算写。[VKRenderEncoder](../Engine/Runtime/RenderCore/source/vulkan/VKRenderEncoder.cpp#L1267)随后直接调用 `vkCmdDrawIndirect`。
 - [DX12RenderEncoder](../Engine/Runtime/RenderCore/source/dx12/DX12RenderEncoder.cpp#L1071) 在 `ExecuteIndirect` 前额外发出 `IndirectCommandRead` 屏障。这可以解释为何两种后端的现象不同。Metal 的[对应调用](../Engine/Runtime/RenderCore/source/metal/MTLRenderEncoder.mm#L777)按命令步长读取，本文未实测 Metal。
-- 复查 `d=200、330、660` 的 1280 投影和 `d=330` 的 2560 投影时，节点序列、候选列表、紧凑列表、计数均与 CPU 复算逐项相符。2560 投影下，原声明 DX12 和使用间接读的 Vulkan 均选出 232 簇，离屏 ID 图有 101 种前景 ID、69,428 个前景像素。
-- 若要完善帧图依赖，应同时核对 [ClusterCull 的 WorkArg](../demo/nanite/NaniteFrameWork.cpp#L338) 读改写。可用写声明生成新版本，并让下游消费该版本。表中的计算写实验只改变访问标志，没有改变图的版本依赖。
+
+### 9.4 修复后的回归检查
+
+在上述机器上，Vulkan 同步验证层报告的三处冲突均已消失。
+
+| 生产者 → 消费者 | 原来的冲突 | 当前声明 |
+| --- | --- | --- |
+| 第 3 轮节点遍历 → `ClusterCull` | 两次 Dispatch 对 A 的写后写冲突 | `ComputeShaderWrite` 覆盖存储缓冲的读改写，`builder.Write` 返回 A₄ |
+| `ClusterCull` → `HWRasterize` | 间接读取 A 开头 16 B 时存在写后读冲突 | 读取 A₄，使用 `IndirectCommandRead` |
+| `HWRasterize` → `Visualization` | 颜色附件布局转换后，计算着色器读取 ID 纹理时缺少同步 | [VisBuffer64](../demo/nanite/NaniteFrameWork.cpp#L411) 使用 [ComputeShaderRead](../Engine/Runtime/RenderCore/source/vulkan/VulkanCommandBuffer.cpp#L669)，转入 `GENERAL` 并同步到计算阶段 |
+
+可在独立 PowerShell 会话中使用已安装的 Vulkan SDK 验证层复查。以下开关在 SDK 1.4.357.0 上验证过。保持窗口运行数十帧，确认从第一帧起能看到模型，检查输出中是否有 `SYNC-HAZARD`。
+
+```powershell
+$env:GNX_RENDER_BACKEND = 'vulkan'
+$env:GNX_TAA = '0'
+$env:VK_INSTANCE_LAYERS = 'VK_LAYER_KHRONOS_validation'
+$env:VK_LAYER_VALIDATE_SYNC = '1'
+$env:VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC = '1'
+.\build\Release\nanite.exe
+```
+
+**交换链抓帧。** 本机实际窗口为 2560 × 1440，使用 `VK_LAYER_LUNARG_screenshot` 抓取上屏结果。原版第 1 帧全黑，第 60 帧只有 296 个非黑像素。修复后 Release 的第 1、7、30、60 帧均有 280,752 个非黑像素，Debug 的第 1、12、60 帧与之逐像素一致。打开默认抖动后，各帧边缘覆盖会有少量变化。
+
+**离屏回读。** 关闭抖动后，复测 `d=200、330、660` 的 1280 投影和 `d=330` 的 2560 投影。两种后端的节点、候选、实例列表和计数均与 CPU 复算逐项相符。Vulkan 与 DX12 的第 1、4 帧簇 ID 和可视化 RGBA 逐像素相同，浮点深度存在微小差异。2560 投影下两者均选出 232 簇，1280 × 720 的离屏 ID 图有 101 种前景 ID、69,428 个前景像素。交换链经过放大和线性采样，不能把上屏的非黑像素数直接与离屏统计比较。
 
 <a id="limits"></a>
 ## 10. 如何按现象排查
