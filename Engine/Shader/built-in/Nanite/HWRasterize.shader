@@ -54,44 +54,26 @@ ClusterInfo GetClusterinfo(uint inPageIndex, uint inClusterIndex)
 
 VSOut VS(uint vertexID : SV_VertexID, uint VisibleIndex : SV_InstanceID)
 {
-	VSOut Out;
+	VSOut Out = (VSOut)0;
+	Out.Position = float4(0.0f, 0.0f, 0.0f, 1.0f);
 
-    uint2 packedCluster = MainAndPostNodeAndClusterBatches.Load2(VisibleIndex * 8u);
+	uint2 packedCluster = MainAndPostNodeAndClusterBatches.Load2(VisibleIndex * 8u);
 	uint pageIndex = packedCluster.x;
 	uint clusterIndex = packedCluster.y;
+	ClusterInfo clusterInfo = GetClusterinfo(pageIndex, clusterIndex);
 
-	// uint pageCount = ClusterPageData.Load(0);
-	// uint pageBaseAddressOffset = ClusterPageData.Load(4 + pageIndex * 4);    // page的基地址
-	// uint clusterCountOnPage = ClusterPageData.Load(pageBaseAddressOffset);   // page中cluster的个数
-	// uint clusterDataOffset = ClusterPageData.Load(pageBaseAddressOffset + 4 + clusterIndex * 4);   // cluster数据的局部偏移
-	// uint clusterBaseAddressOffset = pageBaseAddressOffset + 4 + clusterCountOnPage * 4 + clusterDataOffset;  // cluster数据的基地址
+	// 每簇固定派发 384 个槽。短簇的填充槽组成退化三角形，不能访问索引表尾部之外。
+	if (vertexID >= clusterInfo.IndexCount)
+		return Out;
 
-	// uint clusterIndexOffset = ClusterPageData.Load(clusterBaseAddressOffset);   // 1112
-	// uint clusterIndexCount = ClusterPageData.Load(clusterBaseAddressOffset + 4); // 378
-
-	// uint currentVertexIndexOffset = clusterBaseAddressOffset + clusterIndexOffset;
-	// uint currentVertexIndexDataOffset = currentVertexIndexOffset + vertexID * 4;
-	// uint currentVertexIndex = ClusterPageData.Load(currentVertexIndexDataOffset);
-	// float3 pos = asfloat(ClusterPageData.Load3(clusterBaseAddressOffset + 8 + currentVertexIndex * 12));
-
-	ClusterInfo clusterInfo=GetClusterinfo(pageIndex, clusterIndex);
-
-	uint currentVertexIndexOffset = clusterInfo.BaseAddress+clusterInfo.IndexDataOffset;
+	uint currentVertexIndexOffset = clusterInfo.BaseAddress + clusterInfo.IndexDataOffset;
 	uint currentVertexIndexDataOffset = currentVertexIndexOffset + vertexID * 4u;
 	uint currentVertexIndex = ClusterPageData.Load(currentVertexIndexDataOffset);
 	float3 positionMS = asfloat(ClusterPageData.Load3(clusterInfo.BaseAddress + 28u + currentVertexIndex * 12u));
 
-	Out.Position = float4(0.0f, 0.0f, 0.0f, 1.0f);
-	if (vertexID < clusterInfo.IndexCount)
-	{
-		float4 posW = float4(positionMS, 1.0);
-		posW = mul(posW, MATRIX_Model);
-		posW = mul(posW, MATRIX_V);
-		posW = mul(posW, MATRIX_P);
-
-		Out.Position = posW;
-		Out.PrimitivePacked.PixelValue_ViewId_SwapVW_Mip_ArrayIndex_LevelOffset_ViewRect.x = (pageIndex + 1) << 8 | (clusterIndex + 1);
-	}
+	float4 posW = mul(float4(positionMS, 1.0), MATRIX_Model);
+	Out.Position = mul(mul(posW, MATRIX_V), MATRIX_P);
+	Out.PrimitivePacked.PixelValue_ViewId_SwapVW_Mip_ArrayIndex_LevelOffset_ViewRect.x = (pageIndex + 1) << 8 | (clusterIndex + 1);
 	return Out;
 }
 

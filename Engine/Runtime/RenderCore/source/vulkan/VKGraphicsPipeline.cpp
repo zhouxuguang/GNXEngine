@@ -414,7 +414,9 @@ void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
     rasterInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     rasterInfo.depthClampEnable = VK_FALSE;
     rasterInfo.rasterizerDiscardEnable = VK_FALSE;
-    rasterInfo.polygonMode = (mGraphicsPipelineDes.fillMode == FillModeWireframe) ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
+    const bool canWireframe = mContext->physicalDeviceFeatures.fillModeNonSolid;
+    rasterInfo.polygonMode = (canWireframe && mGraphicsPipelineDes.fillMode == FillModeWireframe)
+        ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
     rasterInfo.cullMode = VK_CULL_MODE_NONE;
     // 从 GraphicsPipelineDesc 读取剔除模式
     if (mGraphicsPipelineDes.cullMode == CullModeFront)
@@ -559,7 +561,8 @@ void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
 
     // 当 VK_EXT_extended_dynamic_state3 不可用（Adreno 等移动 GPU）时，运行时无法动态切换
     // polygonMode，必须创建静态 polygonMode=LINE 的线框变体 PSO。SetFillMode 时切换到这个变体。
-    if ((!mContext->vulkanExtension.enableExtendedDynamicState3 ||
+    if (canWireframe &&
+        (!mContext->vulkanExtension.enableExtendedDynamicState3 ||
          !mContext->vulkanExtension.extendedDynamicState3.extendedDynamicState3PolygonMode) &&
         rasterInfo.polygonMode != VK_POLYGON_MODE_LINE)
     {

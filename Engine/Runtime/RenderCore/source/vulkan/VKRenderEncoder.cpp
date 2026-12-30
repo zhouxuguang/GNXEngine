@@ -829,7 +829,8 @@ void VKRenderEncoder::SetGraphicsPipeline(GraphicsPipelinePtr graphicsPipeline)
     mGraphicsPipieline = vkGraphicsPipieline;
     mGraphicsPipieline->SetCurrentFrameIndex(mCurrentFrameIndex);
     // 重置填充模式为 pipeline 的默认值（驱动不支持动态 polygonMode 时用 PSO 变体）
-    mCurrentFillMode = vkGraphicsPipieline->GetDesc().fillMode;
+    mCurrentFillMode = mContext->physicalDeviceFeatures.fillModeNonSolid
+        ? vkGraphicsPipieline->GetDesc().fillMode : FillModeSolid;
     
     // 没有动态渲染时需要设置renderpass
     if (!mContext->vulkanExtension.enableDynamicRendering)
@@ -852,6 +853,8 @@ void VKRenderEncoder::SetGraphicsPipeline(GraphicsPipelinePtr graphicsPipeline)
 
 void VKRenderEncoder::SetFillMode(FillMode fillMode)
 {
+    if (!mContext->physicalDeviceFeatures.fillModeNonSolid)
+        return;
     mCurrentFillMode = fillMode;
 
     if (mContext->vulkanExtension.enableExtendedDynamicState3 &&

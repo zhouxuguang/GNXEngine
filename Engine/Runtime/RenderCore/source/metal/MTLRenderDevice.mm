@@ -165,6 +165,26 @@ CommandBufferPtr MTLRenderDevice::CreateCommandBuffer()
     return std::make_shared<MTLCommandBuffer>(mMetalCommandQueue, mMetalLayer, mDepthTexture, mStencilTexture, mDepthStencilTexture);
 }
 
+static void ConfigureTextureUsage(MTLTextureDescriptor *desc, TextureUsage usage)
+{
+    desc.usage = ConvertTextureUsageToMetal(usage);
+    if (!HasRenderTargetFlag(desc.usage))
+        return;
+
+    desc.usage |= MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    if (HasMemorylessFlag(usage))
+    {
+        desc.storageMode = MTLStorageModeMemoryless;
+        return;
+    }
+
+    // FrameGraph 允许同一张纹理在 compute、render、blit 编码器之间交替读写。
+    // 这些纹理由 device 创建并直接绑定，同一队列上的依赖交给 Metal 跟踪。
+    // 仅在 render encoder 结束时更新 fence 无法同步前后的 compute pass。
+    desc.storageMode = MTLStorageModePrivate;
+    desc.hazardTrackingMode = MTLHazardTrackingModeTracked;
+}
+
 RCTexture2DPtr MTLRenderDevice::CreateTexture2D(TextureFormat format,
                                     TextureUsage usage,
                                     uint32_t width,
@@ -192,24 +212,7 @@ RCTexture2DPtr MTLRenderDevice::CreateTexture2D(TextureFormat format,
         return nullptr;
     }
     
-    MTLTextureUsage textureUsage = ConvertTextureUsageToMetal(usage);
-    textureDes.usage = textureUsage;
-    if (HasRenderTargetFlag(textureUsage))
-    {
-        // 属性设置为shader可读写以及rendertarget
-        textureDes.usage |= MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        if (HasMemorylessFlag(usage))
-        {
-            // 片上瞬态渲染目标：无持久内存，只能作为 render pass attachment，
-            // 且 storeAction 必须为 DontCare（MTLCommandBuffer 会强制兜底）。
-            textureDes.storageMode = MTLStorageModeMemoryless;
-        }
-        else
-        {
-            textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
-            textureDes.storageMode = MTLStorageModePrivate;
-        }
-    }
+    ConfigureTextureUsage(textureDes, usage);
     
     MTLRCTexture2DPtr texture = std::make_shared<MTLRCTexture2D>(mMetalLayer.device, mMetalCommandQueue, textureDes);
     texture->SetFormat(format);
@@ -245,8 +248,7 @@ RCTexture3DPtr MTLRenderDevice::CreateTexture3D(TextureFormat format,
         return nullptr;
     }
     
-    MTLTextureUsage textureUsage = ConvertTextureUsageToMetal(usage);
-    textureDes.usage = textureUsage;
+    ConfigureTextureUsage(textureDes, usage);
     textureDes.width = width;
     textureDes.height = height;
     textureDes.depth = depth;
@@ -254,22 +256,6 @@ RCTexture3DPtr MTLRenderDevice::CreateTexture3D(TextureFormat format,
     textureDes.pixelFormat = mtlFormat;
     textureDes.sampleCount = 1;
     textureDes.textureType = MTLTextureType3D;
-    if (HasRenderTargetFlag(textureUsage))
-    {
-        // 属性设置为shader可读写以及rendertarget
-        textureDes.usage |= MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        if (HasMemorylessFlag(usage))
-        {
-            // 片上瞬态渲染目标：无持久内存，只能作为 render pass attachment，
-            // 且 storeAction 必须为 DontCare（MTLCommandBuffer 会强制兜底）。
-            textureDes.storageMode = MTLStorageModeMemoryless;
-        }
-        else
-        {
-            textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
-            textureDes.storageMode = MTLStorageModePrivate;
-        }
-    }
     
     MTLRCTexture3DPtr texture = std::make_shared<MTLRCTexture3D>(mMetalLayer.device, mMetalCommandQueue, textureDes);
     texture->SetFormat(format);
@@ -310,24 +296,7 @@ RCTextureCubePtr MTLRenderDevice::CreateTextureCube(TextureFormat format,
         return nullptr;
     }
     
-    MTLTextureUsage textureUsage = ConvertTextureUsageToMetal(usage);
-    textureDes.usage = textureUsage;
-    if (HasRenderTargetFlag(textureUsage))
-    {
-        // 属性设置为shader可读写以及rendertarget
-        textureDes.usage |= MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        if (HasMemorylessFlag(usage))
-        {
-            // 片上瞬态渲染目标：无持久内存，只能作为 render pass attachment，
-            // 且 storeAction 必须为 DontCare（MTLCommandBuffer 会强制兜底）。
-            textureDes.storageMode = MTLStorageModeMemoryless;
-        }
-        else
-        {
-            textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
-            textureDes.storageMode = MTLStorageModePrivate;
-        }
-    }
+    ConfigureTextureUsage(textureDes, usage);
     
     MTLRCTextureCubePtr texture = std::make_shared<MTLRCTextureCube>(mMetalLayer.device, mMetalCommandQueue, textureDes);
     texture->SetFormat(format);
@@ -363,8 +332,7 @@ RCTexture2DArrayPtr MTLRenderDevice::CreateTexture2DArray(TextureFormat format,
         return nullptr;
     }
     
-    MTLTextureUsage textureUsage = ConvertTextureUsageToMetal(usage);
-    textureDes.usage = textureUsage;
+    ConfigureTextureUsage(textureDes, usage);
     textureDes.width = width;
     textureDes.height = height;
     textureDes.depth = 1;
@@ -373,24 +341,7 @@ RCTexture2DArrayPtr MTLRenderDevice::CreateTexture2DArray(TextureFormat format,
     textureDes.sampleCount = 1;
     textureDes.arrayLength = arraySize;
     textureDes.textureType = MTLTextureType2DArray;
-    
-    if (HasRenderTargetFlag(textureUsage))
-    {
-        // 属性设置为shader可读写以及rendertarget
-        textureDes.usage |= MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        if (HasMemorylessFlag(usage))
-        {
-            // 片上瞬态渲染目标：无持久内存，只能作为 render pass attachment，
-            // 且 storeAction 必须为 DontCare（MTLCommandBuffer 会强制兜底）。
-            textureDes.storageMode = MTLStorageModeMemoryless;
-        }
-        else
-        {
-            textureDes.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
-            textureDes.storageMode = MTLStorageModePrivate;
-        }
-    }
-    
+
     MTLRCTexture2DArrayPtr texture = std::make_shared<MTLRCTexture2DArray>(mMetalLayer.device, mMetalCommandQueue, textureDes);
     texture->SetFormat(format);
 

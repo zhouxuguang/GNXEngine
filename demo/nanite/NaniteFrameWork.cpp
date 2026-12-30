@@ -204,6 +204,7 @@ void NaniteFrameWork::RenderFrame()
             data.workArgs0 = builder.Create<RenderSystem::FrameGraphBuffer>("WorkArgs0", workArgsDesc);
             data.workArgs0 = builder.Write(data.workArgs0, (uint32_t)RenderCore::ResourceAccessType::ComputeShaderWrite);
 
+            workArgsDesc.SetName("WorkArgs1");
             data.workArgs1 = builder.Create<RenderSystem::FrameGraphBuffer>("WorkArgs1", workArgsDesc);
             data.workArgs1 = builder.Write(data.workArgs1, (uint32_t)RenderCore::ResourceAccessType::ComputeShaderWrite);
 
@@ -266,8 +267,9 @@ void NaniteFrameWork::RenderFrame()
                 data.outResult = newOutResult;
                 // 更新nextWorkArgs为新的版本
                 nextWorkArgs = newOutResult;
-                data.queueState = data.queueState = builder.Read(queueState, 
-                                  (uint32_t)RenderCore::ResourceAccessType::ComputeShaderWrite);
+                // 遍历会读改写累计计数。将新版本传给下一轮，保留轮次间的依赖。
+                data.queueState = builder.Write(queueState,
+                    static_cast<uint32_t>(RenderCore::ResourceAccessType::ComputeShaderWrite));
 
                 // 第一次迭代时创建mainAndPostNodeAndClusterBatches资源
                 if (i == 0)
@@ -302,7 +304,7 @@ void NaniteFrameWork::RenderFrame()
             }
         );
 
-        // 迭代后保存mainAndPostNodeAndClusterBatches的资源ID
+        queueState = nodeAndClusterCullData.queueState;
         mainAndPostNodeAndClusterBatches = nodeAndClusterCullData.mainAndPostNodeAndClusterBatches;
 
         // 交换work args
@@ -363,7 +365,6 @@ void NaniteFrameWork::RenderFrame()
         RenderSystem::FrameGraphResource clusterPageData;
         RenderSystem::FrameGraphResource drawArgs;
         RenderSystem::FrameGraphResource visibleClustersSWHW;
-        RenderSystem::FrameGraphResource mainAndPostNodeAndClusterBatches;
     };
 
     auto& hwRasterizeData = frameGraph.AddPass<HWRasterizePassData>(
@@ -379,7 +380,6 @@ void NaniteFrameWork::RenderFrame()
             data.clusterPageData = builder.Read(importedClusterPageData, static_cast<uint32_t>(RenderCore::ResourceAccessType::ShaderRead));
             data.drawArgs = builder.Read(clusterCullData.workArgs, static_cast<uint32_t>(RenderCore::ResourceAccessType::IndirectCommandRead));
             data.visibleClustersSWHW = builder.Read(visibleClustersSWHW, static_cast<uint32_t>(RenderCore::ResourceAccessType::ShaderRead));
-            data.mainAndPostNodeAndClusterBatches = builder.Read(mainAndPostNodeAndClusterBatches, static_cast<uint32_t>(RenderCore::ResourceAccessType::ShaderRead));
         },
         [&](const HWRasterizePassData& data, RenderSystem::FrameGraphPassResources& resources, void* context)
         {
@@ -390,7 +390,6 @@ void NaniteFrameWork::RenderFrame()
             RenderCore::RCBufferPtr clusterPageData = RenderSystem::GetBuffer(resources, data.clusterPageData);
             RenderCore::RCBufferPtr drawArgs = RenderSystem::GetBuffer(resources, data.drawArgs);
             RenderCore::RCBufferPtr visibleClustersSWHW = RenderSystem::GetBuffer(resources, data.visibleClustersSWHW);
-            RenderCore::RCBufferPtr mainAndPostNodeAndClusterBatches = RenderSystem::GetBuffer(resources, data.mainAndPostNodeAndClusterBatches);
 
             ExecuteHWRasterizePass(cmdBuffer, std::dynamic_pointer_cast<RenderCore::RCTexture2D>(visBuffer64),
                 clusterPageData, drawArgs, visibleClustersSWHW, mGlobalBuffer, mWidth, mHeight);

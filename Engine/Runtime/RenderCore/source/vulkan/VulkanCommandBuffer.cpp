@@ -955,7 +955,9 @@ void VulkanCommandBuffer::ResourceBarrier(RCBufferPtr buffer, ResourceAccessType
     VkAccessFlags srcAccessMask = 0;
     VkPipelineStageFlags srcStageMask = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
 
-    if (accessType == ResourceAccessType::ShaderRead || accessType == ResourceAccessType::ComputeShaderRead)
+    // 回读 SSBO 时，vkCmdCopyBuffer 和着色器读取一样需要看到先前的计算或传输写入。
+    if (accessType == ResourceAccessType::ShaderRead || accessType == ResourceAccessType::ComputeShaderRead ||
+        accessType == ResourceAccessType::TransferSrc)
     {
         srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;

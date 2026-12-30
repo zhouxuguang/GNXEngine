@@ -12,6 +12,8 @@
 #include "Events/KeyEvent.h"
 #include "Events/MouseEvent.h"
 #include "InputState.h"
+#include <cstdlib>
+#include <string_view>
 
 NAMESPACE_GNXENGINE_BEGIN
 
@@ -68,7 +70,11 @@ GLFWRenderWindow::GLFWRenderWindow(const WindowProps& props)
 #endif
     mRenderDevice = CreateRenderDevice(backend, nativeWnd);
 #elif GNX_OS_MACOS
-    mRenderDevice = CreateRenderDevice(RenderCore::RenderDeviceType::METAL, nativeWnd);
+    // Both backends use the CAMetalLayer supplied by GetPlatformWindow.
+    const char* requested = std::getenv("GNX_RENDER_BACKEND");
+    const auto backend = requested && std::string_view(requested) == "vulkan"
+        ? RenderCore::RenderDeviceType::VULKAN : RenderCore::RenderDeviceType::METAL;
+    mRenderDevice = CreateRenderDevice(backend, nativeWnd);
 #endif
 
     // HiDPI 支持：使用 framebuffer 的物理像素尺寸创建交换链，

@@ -31,6 +31,7 @@ cbuffer GlobalData
 #define NANITE_MAX_RESOURCE_PAGES_BITS						16 // 2GB of 32kb root pages or 4GB of 64kb streaming pages
 
 #define USE_MANUAL_LOD_LEVEL 0u
+static const uint NodeQueueBase = 1024u * 8u; // 1024 个 uint2 候选之后是节点队列
 
 struct FHierarchyNodeSlice
 {
@@ -194,7 +195,7 @@ uint VisitBVHNode(FHierarchyNodeSlice hierarchyNodeSlice,
 			nextClusterSelectionArgs.mNextArgOffset = nodeOffset;
 		}
 
-		OutMainAndPostNodeAndClusterBatches.Store(nodeOffset * 4 + 8192, hierarchyNodeSlice.ChildStartReference);
+		OutMainAndPostNodeAndClusterBatches.Store(NodeQueueBase + nodeOffset * 4u, hierarchyNodeSlice.ChildStartReference);
 		nextClusterSelectionArgs.mNextArgCount ++;
 		nodeOffset ++;
 	}
@@ -244,9 +245,14 @@ void CS()
 	uint currentWorkIndirectNodeOffset = currentStartIndexDataOffset + currentArgCount;
 	uint clusterOffset = QueueState[0].mClusterWriteOffset;
 
+	// RasterClear 只初始化了队列的起点和长度。第 0 轮由本线程写入根节点，
+	// 不能假定从瞬态资源池取出的 Batches 原本为零。
+	if (currentStartIndexDataOffset == 0u)
+		OutMainAndPostNodeAndClusterBatches.Store(NodeQueueBase, 0u);
+
 	for (uint i = 0; i < currentArgCount; i ++)
 	{
-		uint currentNodeIndex = OutMainAndPostNodeAndClusterBatches.Load(8192 + (currentStartIndexDataOffset + i) * 4);
+		uint currentNodeIndex = OutMainAndPostNodeAndClusterBatches.Load(NodeQueueBase + (currentStartIndexDataOffset + i) * 4u);
 
 		FHierarchyNodeSlice hierarchyNodeSlice = GetHierarchyNodeSlice(HierarchyBuffer, currentNodeIndex, 0u);
 		totalClusterCount += VisitBVHNode(hierarchyNodeSlice, nextClusterSelectionArgs, currentWorkIndirectNodeOffset, clusterOffset);
