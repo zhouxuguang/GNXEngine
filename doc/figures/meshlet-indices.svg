@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="456" viewBox="0 0 1080 456" role="img" aria-labelledby="title desc">
+  <title id="title">从 Meshlets[241] 读出第二个三角形</title>
+  <desc id="desc">TriangleIndices 的第 22389 项为十六进制 00020003，按低位到高位解得局部顶点 3、0、2。分别在 VertexIndices 下标 15400、15397、15399 查到全局位置编号 10899、10897、10900。Mesh Shader 的三角形输出使用局部编号。</desc>
+  <defs>
+    <style>
+      text { font:18px "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif; fill:#415c74; text-anchor:middle }
+      .title { font-size:23px; font-weight:700; fill:#152e49; text-anchor:start }
+      .head { font-size:20px; font-weight:700; fill:#152e49 }
+      .code { font:19px Menlo,Consolas,"Liberation Mono",monospace; fill:#183e60 }
+      .value { font:bold 22px Menlo,Consolas,"Liberation Mono",monospace; fill:#fff }
+      .rule { stroke:#c4d5e4; stroke-width:1.4; fill:none }
+      .a { fill:#2066a6 } .b { fill:#087a70 } .c { fill:#965b12 }
+    </style>
+  </defs>
+  <rect width="1080" height="456" rx="16" fill="#f5f8fc"/>
+  <text class="title" x="30" y="41">Meshlets[241] 中的第 2 个三角形</text>
+  <text x="1048" y="40" style="text-anchor:end">64 个顶点，109 个三角形</text>
+  <path class="rule" d="M28 60H1052M671 78V432"/>
+  <text class="code" x="349" y="100">TriangleIndices[22388 + 1] = 0x00020003</text>
+  <g>
+    <rect class="a" x="50" y="123" width="143" height="47" rx="6"/>
+    <rect class="b" x="201" y="123" width="143" height="47" rx="6"/>
+    <rect class="c" x="352" y="123" width="143" height="47" rx="6"/>
+    <rect x="503" y="123" width="143" height="47" rx="6" fill="#dce6ef"/>
+    <text class="value" x="122" y="154">03</text>
+    <text class="value" x="273" y="154">00</text>
+    <text class="value" x="424" y="154">02</text>
+    <text class="value" x="575" y="154" style="fill:#415c74">00</text>
+    <text x="122" y="197">位 0–7</text>
+    <text x="273" y="197">位 8–15</text>
+    <text x="424" y="197">位 16–23</text>
+    <text x="575" y="197">高 8 位留空</text>
+  </g>
+  <path class="rule" d="M38 218H650"/>
+  <text class="head" x="100" y="254">局部编号</text>
+  <text class="head" x="293" y="254">查顶点映射表</text>
+  <text class="head" x="542" y="254">读取全局位置</text>
+  <g>
+    <rect x="43" y="268" width="605" height="48" rx="6" fill="#e1edfa"/>
+    <rect x="43" y="324" width="605" height="48" rx="6" fill="#dff3ef"/>
+    <rect x="43" y="380" width="605" height="48" rx="6" fill="#fcebd2"/>
+    <text class="code a" x="100" y="299">3</text>
+    <text class="code b" x="100" y="355">0</text>
+    <text class="code c" x="100" y="411">2</text>
+    <text class="code" x="294" y="299">VertexIndices[15397+3]</text>
+    <text class="code" x="294" y="355">VertexIndices[15397+0]</text>
+    <text class="code" x="294" y="411">VertexIndices[15397+2]</text>
+    <text class="code a" x="542" y="299">Vertices[10899]</text>
+    <text class="code b" x="542" y="355">Vertices[10897]</text>
+    <text class="code c" x="542" y="411">Vertices[10900]</text>
+  </g>
+  <text class="head" x="862" y="101">Mesh Shader 输出</text>
+  <path d="M861 167L744 317H977Z" fill="#dceaf8" stroke="#54738d" stroke-width="2.5" stroke-linejoin="round"/>
+  <g stroke="#fff" stroke-width="3">
+    <circle class="a" cx="861" cy="167" r="21"/>
+    <circle class="b" cx="744" cy="317" r="21"/>
+    <circle class="c" cx="977" cy="317" r="21"/>
+  </g>
+  <text class="value" x="861" y="175">3</text>
+  <text class="value" x="744" y="325">0</text>
+  <text class="value" x="977" y="325">2</text>
+  <text class="code a" x="861" y="137">10899</text>
+  <text class="code b" x="744" y="363">10897</text>
+  <text class="code c" x="977" y="363">10900</text>
+  <text x="861" y="282" class="head">局部编号</text>
+  <text x="861" y="413" class="code">triangles[1] = uint3(3,0,2)</text>
+</svg>

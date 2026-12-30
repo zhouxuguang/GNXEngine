@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 438" width="1080" height="438" role="img" aria-labelledby="title desc">
+  <title id="title">Meshlet Demo 的两条资源路径与每帧绘制</title>
+  <desc id="desc">meshlet_gen 把三角网格加工为 .meshlet，运行时上传到缓冲区。shader_compile 将着色器编译为平台相关的 .gnxasset，运行时创建图形管线。CPU 绑定两者后提交一次 DrawMeshTasks，分别经过 Task、Mesh 和 Pixel Shader。</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#55728b"/>
+    </marker>
+    <style>
+      text { font: 18px "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif; fill:#415c74; text-anchor:middle }
+      .head { font-size:23px; font-weight:700; fill:#152e49; text-anchor:start }
+      .label { font-size:21px; font-weight:700; fill:#152e49 }
+      .code { font: bold 20px Menlo,Consolas,"Liberation Mono",monospace }
+      .blue { fill:#175d9b } .teal { fill:#046d62 } .gold { fill:#915007 }
+      .arrow { stroke:#55728b; stroke-width:2; fill:none; marker-end:url(#arr) }
+      .rule { stroke:#c4d5e4; stroke-width:1.4; fill:none }
+    </style>
+  </defs>
+  <rect width="1080" height="438" rx="16" fill="#f5f8fc"/>
+  <text x="30" y="41" class="head">离线准备</text>
+  <text x="819" y="41" class="head">启动时加载</text>
+  <path class="rule" d="M28 59H1052M785 21V261" stroke-dasharray="5 5"/>
+  <rect x="28" y="76" width="1024" height="83" rx="10" fill="#e4effb"/>
+  <rect x="28" y="174" width="1024" height="83" rx="10" fill="#e0f3f0"/>
+  <g transform="translate(49 95)" stroke="#216ca8" stroke-width="2" stroke-linejoin="round">
+    <path d="M2 36L12 5L34 0L48 29L26 46Z" fill="#b4d7f4"/>
+    <path d="M2 36L23 22L48 29M12 5L23 22L34 0M23 22L26 46" fill="none"/>
+  </g>
+  <g transform="translate(50 194)" stroke="#127d70" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M13 8L0 21L13 34M33 8L46 21L33 34M28 1L18 41"/>
+  </g>
+  <text x="165" y="112" class="label blue">三角网格</text>
+  <text x="165" y="141">OBJ 等</text>
+  <text x="165" y="210" class="code teal">.shader</text>
+  <text x="165" y="239">HLSL 源码</text>
+  <path class="arrow" d="M232 117H273"/><path class="arrow" d="M232 215H273"/>
+  <text x="393" y="112" class="code blue">meshlet_gen</text>
+  <text x="393" y="141">切块、分区、简化</text>
+  <text x="393" y="210" class="code teal">shader_compile</text>
+  <text x="393" y="239">编译三个阶段</text>
+  <path class="arrow" d="M505 117H546"/><path class="arrow" d="M505 215H546"/>
+  <text x="658" y="112" class="code blue">.meshlet</text>
+  <text x="658" y="141">位置、索引、各级描述符</text>
+  <text x="658" y="210" class="code teal">.gnxasset</text>
+  <text x="658" y="239">着色器与反射信息</text>
+  <path class="arrow" d="M771 117H811"/><path class="arrow" d="M771 215H811"/>
+  <text x="931" y="112" class="label blue">上传缓冲区</text>
+  <text x="931" y="141">另建 200 个实例矩阵</text>
+  <text x="931" y="210" class="label teal">创建图形管线</text>
+  <text x="931" y="239">TS + MS + PS</text>
+  <path class="rule" d="M28 274H1052"/>
+  <text x="30" y="308" class="head">每帧绘制</text>
+  <text x="165" y="307" style="text-anchor:start">CPU 绑定管线与缓冲区，GPU 决定要展开哪些块</text>
+  <rect x="28" y="326" width="1024" height="91" rx="10" fill="#fff" stroke="#c4d5e4"/>
+  <text x="145" y="363" class="code gold">DrawMeshTasks</text>
+  <text x="145" y="393">CPU 提交一次</text>
+  <path class="arrow" d="M260 371H308"/>
+  <text x="410" y="363" class="label blue">Task Shader</text>
+  <text x="410" y="393">选层、剔除、派发</text>
+  <path class="arrow" d="M516 371H564"/>
+  <text x="673" y="363" class="label teal">Mesh Shader</text>
+  <text x="673" y="393">展开顶点与三角形</text>
+  <path class="arrow" d="M791 371H839"/>
+  <text x="938" y="363" class="label">Pixel Shader</text>
+  <text x="938" y="393">输出调试颜色</text>
+</svg>

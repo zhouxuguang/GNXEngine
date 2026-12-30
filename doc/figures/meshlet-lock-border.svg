@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1080" height="410" viewBox="0 0 1080 410" role="img" aria-labelledby="title desc">
+  <title id="title">为什么按组简化能保留相邻分区的接缝</title>
+  <desc id="desc">A、B、C、D 四个 Meshlet 在平面上依次相邻。合并 A 和 B、C 和 D 后，旧块间的内部边可以参与简化。两组接缝上的四个顶点保持不动。示例中每组从十二个三角形变为八个。</desc>
+  <defs>
+    <style>
+      text { font:18px "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif; text-anchor:middle; fill:#415c74 }
+      .title { font-size:23px; font-weight:700; fill:#152e49; text-anchor:start }
+      .head { font-size:20px; font-weight:700; fill:#152e49 }
+      .edge { fill:none; stroke:#4c7182; stroke-width:1.6; stroke-linejoin:round }
+      .old { stroke:#214963; stroke-width:3.5; fill:none }
+      .cut { stroke:#a44808; stroke-width:4; fill:none }
+      .lock { stroke:#fff; stroke-width:2; fill:#ad4909 }
+      .dot { stroke:#fff; stroke-width:1.5; fill:#315f78 }
+      .step { stroke:#7491aa; stroke-width:2.6; fill:none; stroke-linecap:round; stroke-linejoin:round }
+    </style>
+    <g id="dense">
+      <path class="edge" d="M0 0H132V168H0ZM0 56H132M0 112H132M66 0V168M0 56L66 0M0 112L132 0M0 168L132 56M66 168L132 112"/>
+    </g>
+    <g id="simple">
+      <path class="edge" d="M0 0H132V168H0ZM0 56L66 0L0 112L66 168L132 112L66 0L132 56M66 0V168"/>
+    </g>
+    <g id="groups">
+      <rect width="132" height="168" fill="#b5e4dc"/>
+      <rect x="132" width="132" height="168" fill="#ffe0aa"/>
+    </g>
+    <g id="seam">
+      <path class="cut" d="M132 0V168"/>
+      <g class="lock">
+        <circle cx="132" cy="0" r="6"/><circle cx="132" cy="56" r="6"/>
+        <circle cx="132" cy="112" r="6"/><circle cx="132" cy="168" r="6"/>
+      </g>
+    </g>
+    <path id="arrow" class="step" d="M0 0H46M36 -9L46 0L36 9"/>
+  </defs>
+  <rect width="1080" height="410" rx="16" fill="#f5f8fc"/>
+  <text x="30" y="41" class="title">同组内部可以减面，两组交界处要对齐</text>
+  <text x="1050" y="40" style="text-anchor:end">平面示意，未按马模型比例绘制</text>
+  <path d="M28 61H1052" stroke="#c4d5e4" stroke-width="1.4"/>
+  <text x="180" y="99" class="head">4 个相邻的 Meshlet</text>
+  <text x="540" y="99" class="head">按分区合并</text>
+  <text x="900" y="99" class="head">锁住边界，简化内部</text>
+  <g transform="translate(48 128)">
+    <rect width="66" height="168" fill="#9ed1f2"/><rect x="66" width="66" height="168" fill="#b5e4dc"/>
+    <rect x="132" width="66" height="168" fill="#ffe0aa"/><rect x="198" width="66" height="168" fill="#f4c1b6"/>
+    <use xlink:href="#dense"/><use xlink:href="#dense" x="132"/>
+    <path class="old" d="M66 0V168M132 0V168M198 0V168"/>
+    <g fill="#fff">
+      <circle cx="33" cy="84" r="17"/><circle cx="99" cy="84" r="17"/>
+      <circle cx="165" cy="84" r="17"/><circle cx="231" cy="84" r="17"/>
+    </g>
+    <text x="33" y="91" class="head">A</text><text x="99" y="91" class="head">B</text>
+    <text x="165" y="91" class="head">C</text><text x="231" y="91" class="head">D</text>
+  </g>
+  <use xlink:href="#arrow" x="337" y="212"/>
+  <g transform="translate(408 128)">
+    <use xlink:href="#groups"/><use xlink:href="#dense"/><use xlink:href="#dense" x="132"/>
+    <g class="dot">
+      <circle cx="66" cy="56" r="5"/><circle cx="66" cy="112" r="5"/>
+      <circle cx="198" cy="56" r="5"/><circle cx="198" cy="112" r="5"/>
+    </g>
+    <use xlink:href="#seam"/>
+  </g>
+  <use xlink:href="#arrow" x="697" y="212"/>
+  <g transform="translate(768 128)">
+    <use xlink:href="#groups"/><use xlink:href="#simple"/><use xlink:href="#simple" x="132"/>
+    <use xlink:href="#seam"/>
+  </g>
+  <text x="180" y="335" class="head">每块 6 个三角形</text>
+  <text x="540" y="335" class="head">每组 12 个三角形</text>
+  <text x="900" y="335" class="head">每组剩 8 个三角形</text>
+  <text x="180" y="374">A 与 B 共享 3 条边，权重为 3</text>
+  <text x="540" y="374">蓝点成为组内顶点，可折叠</text>
+  <text x="900" y="374">橙色接缝上的 4 个点保持对齐</text>
+</svg>

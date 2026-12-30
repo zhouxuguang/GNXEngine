@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="496" viewBox="0 0 1080 496" role="img" aria-labelledby="title desc">
+  <title id="title">全局 Meshlet 编号、实例内候选槽与 Task 线程</title>
+  <desc id="desc">文件中 421 个描述符由 241、120、60 个 Meshlet 组成。每个实例都有 421 个候选槽，偶数实例取前 241 槽，奇数实例取前 120 槽再加 241。第 13 号任务组跨越实例边界，全局线程 421 对应实例 1 的槽 0 和描述符 241。</desc>
+  <defs>
+    <style>
+      text { font:18px "Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif; fill:#415c74; text-anchor:middle }
+      .title { font-size:23px; font-weight:700; fill:#152e49; text-anchor:start }
+      .label { font-size:20px; font-weight:700; fill:#152e49; text-anchor:start }
+      .mono { font:18px Menlo,Consolas,"Liberation Mono",monospace }
+      .bar { font-size:19px; font-weight:600; fill:white }
+      .rule { stroke:#c4d5e4; stroke-width:1.4; fill:none }
+      .teal { fill:#056c61 } .muted { fill:#435c73 }
+    </style>
+    <pattern id="lanes" width="30" height="40" patternUnits="userSpaceOnUse" x="60">
+      <path d="M0 0V40" stroke="#fff" stroke-width="4"/>
+    </pattern>
+  </defs>
+  <rect width="1080" height="496" rx="16" fill="#f5f8fc"/>
+  <text class="title" x="30" y="40">同样是 421 个位置，文件和线程按不同方式编号</text>
+  <path class="rule" d="M28 59H1052"/>
+  <text class="label" x="32" y="119">全局描述符</text>
+  <g class="mono">
+    <text class="mono" x="202" y="86">0</text>
+    <text class="mono" x="684" y="86">241</text>
+    <text class="mono" x="924" y="86">361</text>
+    <text class="mono" x="1044" y="86">421</text>
+  </g>
+  <rect x="202" y="95" width="482" height="40" fill="#2165a6"/>
+  <rect x="684" y="95" width="240" height="40" fill="#0a7b70"/>
+  <rect x="924" y="95" width="120" height="40" fill="#94621d"/>
+  <text class="bar" x="443" y="122">LOD 0 · 241 块</text>
+  <text class="bar" x="804" y="122">LOD 1 · 120 块</text>
+  <text class="bar" x="984" y="122">LOD 2 · 60</text>
+  <text class="label" x="32" y="196">实例 0 的槽</text>
+  <text class="label" x="32" y="252">实例 1 的槽</text>
+  <rect x="202" y="169" width="482" height="40" fill="#2165a6"/>
+  <rect x="684" y="169" width="360" height="40" fill="#dce6ef"/>
+  <rect x="202" y="225" width="240" height="40" fill="#0a7b70"/>
+  <rect x="442" y="225" width="602" height="40" fill="#dce6ef"/>
+  <text class="bar" x="443" y="196">槽 0–240 → 描述符 0–240</text>
+  <text x="864" y="196">180 个槽跳过</text>
+  <text class="bar" x="322" y="252">槽 0–119，加 241</text>
+  <text x="743" y="252">301 个槽跳过</text>
+  <path class="rule" d="M28 286H1052"/>
+  <text class="label" x="32" y="321">放大 Task 组 13 的 32 个线程</text>
+  <text x="1044" y="321" style="text-anchor:end">全局线程号从 0 开始</text>
+  <text class="mono" x="75" y="358">416</text>
+  <text class="mono" x="189" y="358">420</text>
+  <text class="mono teal" x="244" y="358" style="font-weight:bold">421</text>
+  <text class="mono" x="1005" y="358">447</text>
+  <rect x="60" y="368" width="150" height="34" fill="#c6d4e1"/>
+  <rect x="210" y="368" width="810" height="34" fill="#0a7b70"/>
+  <rect x="60" y="368" width="960" height="34" fill="url(#lanes)"/>
+  <rect x="211" y="367" width="28" height="36" fill="#ffcb67" stroke="#794900" stroke-width="2"/>
+  <path d="M225 366L231 360" stroke="#794900" stroke-width="1.5"/>
+  <text x="132" y="432">实例 0 · 跳过 5 槽</text>
+  <text x="615" y="432" class="teal">实例 1 · 27 个槽进入包围球测试</text>
+  <text x="540" y="474" style="font-size:20px;font-weight:700;fill:#152e49">线程 421 → 实例 1 的槽 0 → LOD 1 的首块 → Meshlets[241]</text>
+</svg>
