@@ -22,6 +22,8 @@
 //  9. uint32_t[tvc]  meshletVertices         顶点索引平坦数组
 //  10. uint32_t      totalTrianglesCount     三角形索引总数
 //  11. uint32_t[ttc] meshletTriangles        打包三角形索引平坦数组
+//  12. uint32_t      numPartitions           分组数（0 表示无分区表）
+//  13. uint32_t[totalMeshletCount] meshletPartitions（仅 numPartitions > 0）
 //
 
 #ifndef GNXENGINE_MESHLET_FILE_INCLUDE_H
@@ -56,12 +58,13 @@ struct MeshletFileData
     // 所有 LOD 的 meshlet 三角形索引 (packed)
     std::vector<uint32_t>  meshletTriangles;
 
-    // LOD 信息
+    // 逻辑 LOD 0 始终最细。分页排序后粗层在前，按 offset 和 count 取范围。
     uint32_t              lodCount = 0;
     std::vector<uint32_t> lodMeshletOffsets;   // [lodCount]
     std::vector<uint32_t> lodMeshletCounts;    // [lodCount]
 
-    // METIS 分区结果: part[i] ∈ [0, numPartitions-1]
+    // 构建时为各级局部 METIS 编号，numPartitions 仅指当前级。
+    // SortMeshletsForPaging 后为按物理顺序编号的全局组，同组簇连续。
     uint32_t              numPartitions = 0;
     std::vector<uint32_t> meshletPartitions;   // [meshletCount]
 

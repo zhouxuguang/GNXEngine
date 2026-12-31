@@ -416,13 +416,17 @@ void MeshletBuilder::MergeGroups(
 bool MeshletBuilder::BuildNextLOD(
     MeshletFileData& inOutData)
 {
-    //return false;
-    const size_t currentMeshletCount = inOutData.meshlets.size();
+    // 追加构建要求最粗层位于数组尾部。分页排序后各层已按相反顺序排列。
+    if (inOutData.lodCount == 0 ||
+        inOutData.lodMeshletOffsets.size() != inOutData.lodCount ||
+        inOutData.lodMeshletCounts.size() != inOutData.lodCount)
+        return false;
 
-    // 获取最后一级 LOD 的 meshlet 数量
-    size_t lastLodCount = currentMeshletCount;
-    if (inOutData.lodMeshletOffsets.size() > 0)
-        lastLodCount = currentMeshletCount - inOutData.lodMeshletOffsets.back();
+    const size_t currentMeshletCount = inOutData.meshlets.size();
+    const size_t lodStart = inOutData.lodMeshletOffsets.back();
+    const size_t lastLodCount = inOutData.lodMeshletCounts.back();
+    if (lodStart > currentMeshletCount || currentMeshletCount - lodStart != lastLodCount)
+        return false;
 
     // 停止条件：最后一级 LOD 的 meshlet 数量低于阈值
     if (lastLodCount < mMinMeshletsForPartition || currentMeshletCount < 2)
@@ -433,14 +437,8 @@ bool MeshletBuilder::BuildNextLOD(
     }
 
     // --- Step 1: 合并同组 meshlet ---
-    // 找到当前 LOD 的 meshlet slice：最后一个 LOD 的起始偏移
-    size_t lodStart = currentMeshletCount;  // 默认：所有 meshlet
-    if (inOutData.lodMeshletOffsets.size() > 0)
-        lodStart = inOutData.lodMeshletOffsets.back();
-    size_t lodMeshletCount = currentMeshletCount - lodStart;
-
     std::vector<MergedGroup> mergedGroups;
-    MergeGroups(inOutData, lodStart, lodMeshletCount, mergedGroups);
+    MergeGroups(inOutData, lodStart, lastLodCount, mergedGroups);
 
     const size_t numGroups = mergedGroups.size();
     if (numGroups == 0) return false;

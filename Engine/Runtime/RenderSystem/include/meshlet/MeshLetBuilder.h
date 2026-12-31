@@ -227,6 +227,10 @@ public:
     bool BuildNextLOD(
         struct MeshletFileData& inOutData);
 
+    // 所有 LOD 构建完成后调用。按粗到细、组和簇的 AABB 中心 Morton 码重排，
+    // 保留逻辑 LOD 编号，重建物理偏移及全局连续组号。失败时输入保持不变。
+    static bool SortMeshletsForPaging(struct MeshletFileData& data);
+
 private:
 
     // 单 LOD meshlet 构建
