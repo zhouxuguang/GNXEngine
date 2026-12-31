@@ -68,3 +68,8 @@ add_executable(test_meshlet_sort test_meshlet_sort.cpp)
 target_link_libraries(test_meshlet_sort PRIVATE Catch2::Catch2WithMain GNXEngine meshoptimizer)
 set_property(TARGET test_meshlet_sort PROPERTY FOLDER "unittest")
 add_test(NAME test_meshlet_sort COMMAND test_meshlet_sort)
+
+add_executable(test_meshlet_pages test_meshlet_pages.cpp)
+target_link_libraries(test_meshlet_pages PRIVATE Catch2::Catch2WithMain GNXEngine meshoptimizer)
+set_property(TARGET test_meshlet_pages PROPERTY FOLDER "unittest")
+add_test(NAME test_meshlet_pages COMMAND test_meshlet_pages)
