@@ -53,6 +53,9 @@ void MeshletFrameWork::Initlize()
     mRenderDevice = GetRenderDevice();
 
     LoadMeshletData();
+    if (mMeshletData.GetLODCount() == 0)
+        return;
+
     InitCullingData();
     CreatePipeline();
 
@@ -78,17 +81,13 @@ void MeshletFrameWork::Initlize()
         params.meshletCount  = mMeshletCount;
         params.numPartitions = mMeshletData.numPartitions;
         
-        params.LODMeshletOffsets[0][0] = mMeshletData.lodMeshletOffsets[0];
-        params.LODMeshletOffsets[1][0] = mMeshletData.lodMeshletOffsets[1];
-        /*params.LODMeshletOffsets[2][0] = mMeshletData.lodMeshletOffsets[2];
-        params.LODMeshletOffsets[3][0] = mMeshletData.lodMeshletOffsets[3];
-        params.LODMeshletOffsets[4][0] = mMeshletData.lodMeshletOffsets[4];*/
-        
-        params.LODMeshletCounts[0][0] = mMeshletData.lodMeshletCounts[0];
-        params.LODMeshletCounts[1][0] = mMeshletData.lodMeshletCounts[1];
-        /*params.LODMeshletCounts[2][0] = mMeshletData.lodMeshletCounts[2];
-        params.LODMeshletCounts[3][0] = mMeshletData.lodMeshletCounts[3];
-        params.LODMeshletCounts[4][0] = mMeshletData.lodMeshletCounts[4];*/
+        // Task Shader 交替访问槽位 0 和 1，单层资产两个槽位都用 LOD0。
+        for (uint32_t slot = 0; slot < 2; ++slot)
+        {
+            const uint32_t lod = slot < mMeshletData.GetLODCount() ? slot : 0;
+            params.LODMeshletOffsets[slot][0] = mMeshletData.lodMeshletOffsets[lod];
+            params.LODMeshletCounts[slot][0] = mMeshletData.lodMeshletCounts[lod];
+        }
         
         mMeshletParamsUBO = mRenderDevice->CreateUniformBufferWithSize(sizeof(cbMeshletParams));
         mMeshletParamsUBO->SetData(&params, 0, sizeof(cbMeshletParams));
@@ -129,6 +128,13 @@ void MeshletFrameWork::LoadMeshletData()
 
     LOG_INFO("Loaded meshlet: %u vertices, %u meshlets",
              mVertexCount, mMeshletCount);
+    if (!mMeshletData.pages.empty())
+    {
+        LOG_INFO("Meshlet page layout: %u root, %zu streaming, %zu group parts",
+                 mMeshletData.GetRootPageCount(),
+                 mMeshletData.pages.size() - mMeshletData.GetRootPageCount(),
+                 mMeshletData.groupParts.size());
+    }
 }
 
 void MeshletFrameWork::InitCullingData()
