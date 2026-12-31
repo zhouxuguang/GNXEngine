@@ -108,7 +108,7 @@ def projection_x(sphere, d):
 
 def trace(nodes, clusters, d, width):
     scale = 0.5 * width * sqrt(3)  # vertical FOV 60 degrees
-    frontier = [0]  # explicit assumption about Batches[8192..8195]
+    frontier = [0]  # The first GPU pass writes the root ID at Batches + 8192.
     rounds, candidates, visible = [], [], []
     for _ in range(4):
         children, stats = [], []

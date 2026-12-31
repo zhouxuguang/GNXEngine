@@ -30,8 +30,8 @@
   <text x="276" y="171" class="c" text-anchor="end">[0, 0]</text>
   <text x="43" y="202">A / B 起点与数量</text>
   <text x="276" y="202" class="c" text-anchor="end">[0, 1]</text>
-  <text x="43" y="239" class="sub">清空 ID，未写入节点编号</text>
-  <text x="43" y="264" class="sub">根节点编号需预先为 0</text>
+  <text x="43" y="239" class="sub">清空 ID，设置队列范围</text>
+  <text x="43" y="264" class="sub">下一步由第 0 轮写入根编号</text>
 
   <path d="M307 174H339" class="link"/>
   <rect x="350" y="62" width="422" height="224" rx="12" class="box"/>
