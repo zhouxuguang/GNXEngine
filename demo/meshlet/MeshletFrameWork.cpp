@@ -6,7 +6,7 @@
 //
 //  Pipeline:
 //    MS: reads Meshlet descriptor + vertex positions + packed triangle indices
-//        outputs triangles with per-vertex normals (flat shaded)
+//        outputs triangles with cluster group colors
 //    FS: simple color output
 //
 
@@ -21,7 +21,6 @@
 #include "Runtime/RenderSystem/include/ShaderAssetLoader.h"
 #include "Runtime/BaseLib/include/LogService.h"
 #include "Runtime/BaseLib/include/FileUtil.h"
-#include "Runtime/RenderSystem/include/RenderEngine.h"
 #include "Runtime/RenderSystem/include/SceneManager.h"
 
 using namespace RenderCore;
@@ -40,8 +39,9 @@ struct cbMeshletParams
     uint32_t pad[1];  // 对齐到 16 字节边界
 };
 
-MeshletFrameWork::MeshletFrameWork(const GNXEngine::WindowProps& props)
+MeshletFrameWork::MeshletFrameWork(const GNXEngine::WindowProps& props, const std::string& meshletPath)
     : GNXEngine::AppFrameWork(props)
+    , mMeshletPath(meshletPath)
 {
     mWidth  = props.width;
     mHeight = props.height;
@@ -78,7 +78,6 @@ void MeshletFrameWork::Initlize()
     {
         cbMeshletParams params{};
         params.instanceCount = mInstancesCount;
-        params.meshletCount  = mMeshletCount;
         params.numPartitions = mMeshletData.numPartitions;
         
         // Task Shader 交替访问槽位 0 和 1，单层资产两个槽位都用 LOD0。
@@ -87,7 +86,9 @@ void MeshletFrameWork::Initlize()
             const uint32_t lod = slot < mMeshletData.GetLODCount() ? slot : 0;
             params.LODMeshletOffsets[slot][0] = mMeshletData.lodMeshletOffsets[lod];
             params.LODMeshletCounts[slot][0] = mMeshletData.lodMeshletCounts[lod];
+            params.meshletCount = std::max(params.meshletCount, mMeshletData.lodMeshletCounts[lod]);
         }
+        mTaskGroupCountX = (params.meshletCount + 31) / 32;
         
         mMeshletParamsUBO = mRenderDevice->CreateUniformBufferWithSize(sizeof(cbMeshletParams));
         mMeshletParamsUBO->SetData(&params, 0, sizeof(cbMeshletParams));
@@ -102,19 +103,33 @@ void MeshletFrameWork::Initlize()
 
 void MeshletFrameWork::LoadMeshletData()
 {
-    // Use standard project asset directory (consistent with other demos)
-    std::string meshletPath = GetProjectAssetDir() + "meshlet/horse_statue_01_1k.meshlet";
+    // 可直接预览 meshlet_gen 输出，不覆盖原有示例资产。
+    if (mMeshletPath.empty())
+        mMeshletPath = GetProjectAssetDir() + "meshlet/horse_statue_01_1k.meshlet";
 
-    if (!LoadMeshletFile(meshletPath, mMeshletData))
+    if (!LoadMeshletFile(mMeshletPath, mMeshletData))
     {
-        LOG_ERROR("Failed to load .meshlet file: %s. Use meshlet_gen tool first.", meshletPath.c_str());
+        LOG_ERROR("Failed to load .meshlet file: %s. Use meshlet_gen tool first.", mMeshletPath.c_str());
+        GNXEngine::GetRenderWindow()->RequestClose();
         return;
     }
 
     mMeshletCount = mMeshletData.GetMeshletCount();
     mVertexCount  = mMeshletData.GetVertexCount();
 
-    // ---- 计算整个模型的 AABB ----
+    // LOD0 组覆盖全部原始几何。旧资产没有组包围盒，保留顶点扫描路径。
+    if (!mMeshletData.groups.empty())
+    {
+        MeshletBounds bounds;
+        for (const auto& group : mMeshletData.groups)
+            if (group.lodLevel == 0)
+                bounds.Include(group.bounds);
+        mMeshAABB = AxisAlignedBoxf({bounds.lower[0], bounds.lower[1], bounds.lower[2]},
+                                    {bounds.upper[0], bounds.upper[1], bounds.upper[2]});
+        LOG_INFO("Cluster hierarchy: %u LODs, %zu groups, %u attributes per vertex",
+                 mMeshletData.lodCount, mMeshletData.groups.size(), mMeshletData.vertexAttributeCount);
+    }
+    else
     {
         std::vector<mathutil::Vector3f> positions;
         positions.reserve(mVertexCount);
@@ -198,16 +213,18 @@ void MeshletFrameWork::InitCullingData()
     }
 
     // ---- 5. Meshlet partition SSBO (uint32_t[]) ----
-    if (mMeshletData.numPartitions > 0 && !mMeshletData.meshletPartitions.empty())
+    // 单簇资产省略分区表，也需要为着色器绑定一个有效的描述符。
     {
-        size_t partBytes = mMeshletData.meshletPartitions.size() * sizeof(uint32_t);
+        const uint32_t implicitGroup = 0;
+        const auto& ids = mMeshletData.meshletPartitions;
+        const size_t partBytes = ids.empty() ? sizeof(implicitGroup) : ids.size() * sizeof(uint32_t);
         RCBufferDesc desc((uint32_t)partBytes, RCBufferUsage::StorageBuffer, StorageModeShared);
         mMeshletPartitionSSBO = mRenderDevice->CreateBuffer(desc);
         mMeshletPartitionSSBO->SetName("Meshlet_Partitions");
         void* dst = mMeshletPartitionSSBO->Map();
         if (dst)
         {
-            memcpy(dst, mMeshletData.meshletPartitions.data(), partBytes);
+            memcpy(dst, ids.empty() ? &implicitGroup : ids.data(), partBytes);
             mMeshletPartitionSSBO->Unmap();
         }
         LOG_INFO("Uploaded %u meshlet partitions (%u groups)",
@@ -216,7 +233,7 @@ void MeshletFrameWork::InitCullingData()
 
     LOG_INFO("Uploaded %u meshlet descriptors, %zu vertex indices, %zu packed triangles",
              mMeshletCount,
-             mMeshletData.meshletVertices.size() / 64 * 64,
+             mMeshletData.meshletVertices.size(),
              mMeshletData.meshletTriangles.size());
 }
 
@@ -360,9 +377,8 @@ void MeshletFrameWork::RenderFrame()
             renderEncoder->SetStorageBuffer("MeshletPartitions", mMeshletPartitionSSBO, ShaderStage_Mesh);
         }
 
-        // Each task group processes up to 32 instance/meshlet pairs.
-        uint32_t threadGroupCountX = (mMeshletCount * mInstancesCount + 31) / 32;
-        renderEncoder->DrawMeshTasks(threadGroupCountX, 1, 1);
+        // X 仅覆盖当前展示层的簇，Y 对应实例，避免将多层总簇数乘实例数塞入 X。
+        renderEncoder->DrawMeshTasks(mTaskGroupCountX, mInstancesCount, 1);
 
         renderEncoder->EndEncode();
     }

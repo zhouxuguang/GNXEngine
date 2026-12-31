@@ -23,7 +23,7 @@
 class MeshletFrameWork : public GNXEngine::AppFrameWork
 {
 public:
-    MeshletFrameWork(const GNXEngine::WindowProps& props);
+    MeshletFrameWork(const GNXEngine::WindowProps& props, const std::string& meshletPath = {});
 
     virtual void Initlize() override;
     virtual void Resize(uint32_t width, uint32_t height) override;
@@ -53,11 +53,13 @@ private:
     // cbMeshletParams UBO (gInstanceCount, gMeshletCount → Task Shader)
     RenderCore::UniformBufferPtr mMeshletParamsUBO = nullptr;
 
+    std::string mMeshletPath;
     RenderSystem::MeshletFileData mMeshletData;
 
     mathutil::AxisAlignedBoxf mMeshAABB;              // 整个模型的 AABB
 
     uint32_t mMeshletCount = 0;
+    uint32_t mTaskGroupCountX = 0;
     uint32_t mInstancesCount = 0;
     uint32_t mVertexCount  = 0;
     uint32_t mWidth  = 1280;

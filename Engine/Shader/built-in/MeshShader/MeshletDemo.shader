@@ -65,8 +65,7 @@ groupshared uint sVisibleCount;
 [numthreads(AS_GROUP_SIZE, 1, 1)]
 void TS(
     uint gtid : SV_GroupThreadID,
-    uint dtid : SV_DispatchThreadID,
-    uint gid  : SV_GroupID
+    uint3 dtid : SV_DispatchThreadID
 )
 {
     if (gtid == 0)
@@ -76,10 +75,10 @@ void TS(
     uint visible = 0;
     uint lod = 0;  // 在 if 块外声明，Payload 赋值时需要访问
 
-    uint instanceIndex = dtid / gMeshletCount;
-    uint meshletIndex  = dtid % gMeshletCount;
+    uint instanceIndex = dtid.y;
+    uint meshletIndex  = dtid.x;
     
-    if (instanceIndex < gInstanceCount) 
+    if (instanceIndex < gInstanceCount && meshletIndex < gMeshletCount)
     {
         // Alternate the two demo LODs across columns for side-by-side comparison.
         lod = instanceIndex % 2;
