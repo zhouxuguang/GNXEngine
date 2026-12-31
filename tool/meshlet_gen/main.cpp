@@ -5,7 +5,7 @@
 //  Meshlet Generation Tool
 //
 //  Loads a 3D mesh via the engine's MeshImporter (assimp-based),
-//  deduplicates vertex positions to match unique position count (like MeshLab),
+//  deduplicates vertex positions and optional attributes,
 //  builds meshlets, and writes the result to a binary file.
 //
 //  See MeshLetFile.h for the binary layout and logical LOD indexing.
@@ -34,11 +34,13 @@ using namespace mathutil;
 // -----------------------------------------------------------------------
 static void PrintUsage(const char* appName)
 {
-    std::cerr << "Usage: " << appName << " <input_mesh> <output_file>" << std::endl;
+    std::cerr << "Usage: " << appName << " <input_mesh> <output_file> [--attributes]" << std::endl;
     std::cerr << std::endl;
     std::cerr << "  Reads a mesh from <input_mesh> (obj/fbx/gltf/glb) using the" << std::endl;
     std::cerr << "  engine's MeshImporter, deduplicates positions, builds" << std::endl;
     std::cerr << "  meshlets, and writes them to <output_file>." << std::endl;
+    std::cerr << "  --attributes preserves normal.xyz and uv0.xy (zero for missing channels)." << std::endl;
+    std::cerr << "  If simplification stalls above the root budget, coarse LODs may weld normal seams." << std::endl;
 }
 
 // 在 Morton 排序前判断最粗层是否一定能装入根页。每次换页浪费的空间
@@ -49,7 +51,7 @@ static bool FitsRootBudget(const MeshletFileData& data)
     uint64_t largest = 0;
     for (size_t i = data.lodMeshletOffsets.back(); i < data.meshlets.size(); ++i)
     {
-        const uint64_t bytes = MeshletStorageBytes(data.meshlets[i]);
+        const uint64_t bytes = MeshletStorageBytes(data.meshlets[i], data.vertexAttributeCount);
         total += bytes;
         largest = std::max(largest, bytes);
     }
@@ -57,24 +59,27 @@ static bool FitsRootBudget(const MeshletFileData& data)
 }
 
 // -----------------------------------------------------------------------
-// Deduplicate vertex positions using meshoptimizer, rebuild indices.
-// The engine's MeshImporter expands vertices per (pos+normal+uv+tangent),
-// but we only need unique vertex positions for meshlet building.
+// 属性模式下将法线和 UV 一起作为去重键，保留硬边和纹理接缝。
 // -----------------------------------------------------------------------
-static void DeduplicatePositions(
+static void DeduplicateVertices(
     const std::vector<float>& expandedPositions,
+    const std::vector<float>& expandedAttributes,
     const std::vector<uint32_t>& expandedIndices,
     std::vector<float>& outPositions,
+    std::vector<float>& outAttributes,
     std::vector<uint32_t>& outIndices)
 {
     const size_t vertexCount = expandedPositions.size() / 3;
 
     std::vector<uint32_t> remap(vertexCount);
-    const size_t uniqueCount = meshopt_generateVertexRemap(
+    const meshopt_Stream streams[] = {
+        {expandedPositions.data(), 3 * sizeof(float), 3 * sizeof(float)},
+        {expandedAttributes.data(), 5 * sizeof(float), 5 * sizeof(float)}
+    };
+    const size_t uniqueCount = meshopt_generateVertexRemapMulti(
         remap.data(),
         expandedIndices.data(), expandedIndices.size(),
-        expandedPositions.data(), vertexCount,
-        sizeof(float) * 3);
+        vertexCount, streams, expandedAttributes.empty() ? 1 : 2);
 
     outIndices.resize(expandedIndices.size());
     meshopt_remapIndexBuffer(outIndices.data(), expandedIndices.data(),
@@ -83,6 +88,12 @@ static void DeduplicatePositions(
     outPositions.resize(uniqueCount * 3);
     meshopt_remapVertexBuffer(outPositions.data(), expandedPositions.data(),
                               vertexCount, sizeof(float) * 3, remap.data());
+    if (!expandedAttributes.empty())
+    {
+        outAttributes.resize(uniqueCount * 5);
+        meshopt_remapVertexBuffer(outAttributes.data(), expandedAttributes.data(),
+                                  vertexCount, sizeof(float) * 5, remap.data());
+    }
 }
 
 // -----------------------------------------------------------------------
@@ -90,7 +101,8 @@ static void DeduplicatePositions(
 // -----------------------------------------------------------------------
 int main(int argc, char* argv[])
 {
-    if (argc < 3)
+    const bool withAttributes = argc == 4 && std::string(argv[3]) == "--attributes";
+    if (argc != 3 && !withAttributes)
     {
         PrintUsage(argv[0]);
         return 1;
@@ -150,14 +162,39 @@ int main(int argc, char* argv[])
     std::cout << "  Expanded vertices (from engine MeshImporter): " << expandedVertexCount << std::endl;
 
     // ===================================================================
-    // 3. Deduplicate to unique positions only
+    // 3. Deduplicate only vertices with identical exported data
     // ===================================================================
-    std::vector<float>    dedupPositions;
+    std::vector<float> expandedAttributes;
+    if (withAttributes)
+    {
+        expandedAttributes.resize(size_t(expandedVertexCount) * 5);
+        if (mesh.HasChannel(kShaderChannelNormal))
+        {
+            auto normal = mesh.GetNormalBegin<Vector3f>();
+            for (size_t i = 0; i < expandedVertexCount; ++i, ++normal)
+            {
+                expandedAttributes[5 * i] = normal->x;
+                expandedAttributes[5 * i + 1] = normal->y;
+                expandedAttributes[5 * i + 2] = normal->z;
+            }
+        }
+        if (mesh.HasChannel(kShaderChannelTexCoord0))
+        {
+            auto uv = mesh.GetUvBegin();
+            for (size_t i = 0; i < expandedVertexCount; ++i, ++uv)
+            {
+                expandedAttributes[5 * i + 3] = uv->x;
+                expandedAttributes[5 * i + 4] = uv->y;
+            }
+        }
+    }
+    std::vector<float>    dedupPositions, dedupAttributes;
     std::vector<uint32_t> dedupIndices;
-    DeduplicatePositions(expandedPositions, expandedIndices, dedupPositions, dedupIndices);
+    DeduplicateVertices(expandedPositions, expandedAttributes, expandedIndices,
+                        dedupPositions, dedupAttributes, dedupIndices);
 
     const uint32_t dedupVertexCount = static_cast<uint32_t>(dedupPositions.size() / 3);
-    std::cout << "  Unique positions (after dedup): " << dedupVertexCount << std::endl;
+    std::cout << "  Unique vertices (after dedup):  " << dedupVertexCount << std::endl;
     std::cout << "  Index count:                    " << dedupIndices.size() << std::endl;
 
     // ===================================================================
@@ -169,7 +206,7 @@ int main(int argc, char* argv[])
     MeshletFileData outData;
     if (!builder.Build(dedupPositions.data(), dedupVertexCount,
                        dedupIndices.data(), dedupIndices.size(),
-                       outData))
+                       outData, dedupAttributes))
     {
         std::cerr << "Error: MeshletBuilder::Build failed." << std::endl;
         return 1;
@@ -187,10 +224,20 @@ int main(int argc, char* argv[])
     {
         std::cout << "\n--- Building LOD Hierarchy ---" << std::endl;
 
+        uint32_t weldPrefix = 0;
         while (outData.lodCount < static_cast<uint32_t>(builder.GetMaxLodLevels()) &&
-               (outData.lodMeshletCounts.back() > kMeshletMaxGroupSize || !FitsRootBudget(outData)) &&
-               builder.BuildNextLOD(outData))
+               (outData.lodMeshletCounts.back() > kMeshletMaxGroupSize || !FitsRootBudget(outData)))
         {
+            if (!builder.BuildNextLOD(outData, weldPrefix))
+            {
+                // 硬法线可能让所有顶点都成为锁边。保留已生成的各层和 UV 接缝，
+                // 仅根页放不下时才允许后续粗层合并同位置、同 UV 的法线变体。
+                if (!withAttributes || weldPrefix || FitsRootBudget(outData))
+                    break;
+                weldPrefix = 3;
+                std::cout << "  Retrying coarse LODs with normal seams welded, preserving UVs." << std::endl;
+                continue;
+            }
             std::cout << "  LOD " << outData.lodCount - 1 << ": "
                       << outData.lodMeshletCounts.back() << " meshlets"
                       << std::endl;
