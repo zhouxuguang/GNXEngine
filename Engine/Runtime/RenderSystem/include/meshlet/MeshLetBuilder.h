@@ -231,6 +231,10 @@ public:
     // 保留逻辑 LOD 编号，重建物理偏移及全局连续组号。失败时输入保持不变。
     static bool SortMeshletsForPaging(struct MeshletFileData& data);
 
+    // 论文 §4.4.2，按排序后的物理顺序为整簇分配页。只更新页表和组切片，
+    // 不修改几何及 LOD。失败时保留原来的分页结果。
+    static bool AllocatePages(struct MeshletFileData& data);
+
 private:
 
     // 单 LOD meshlet 构建

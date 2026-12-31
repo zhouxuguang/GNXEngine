@@ -63,8 +63,13 @@ bool MeshletBuilder::Build(
                    outData.vertexPositions.data(), vertexCount,
                    lodMeshlets, lodMeshletVerts, lodMeshletTris);
 
-    outData.lodMeshletOffsets.push_back(0);
-    outData.lodMeshletCounts.push_back(static_cast<uint32_t>(lodMeshlets.size()));
+    // 复用输出对象时，清除上次构建产生的层级、分区和页分配。
+    outData.lodMeshletOffsets = {0};
+    outData.lodMeshletCounts = {static_cast<uint32_t>(lodMeshlets.size())};
+    outData.numPartitions = 0;
+    outData.meshletPartitions.clear();
+    outData.pages.clear();
+    outData.groupParts.clear();
 
     outData.meshlets = std::move(lodMeshlets);
     outData.meshletVertices = std::move(lodMeshletVerts);
@@ -417,7 +422,7 @@ bool MeshletBuilder::BuildNextLOD(
     MeshletFileData& inOutData)
 {
     // 追加构建要求最粗层位于数组尾部。分页排序后各层已按相反顺序排列。
-    if (inOutData.lodCount == 0 ||
+    if (inOutData.lodCount == 0 || !inOutData.pages.empty() ||
         inOutData.lodMeshletOffsets.size() != inOutData.lodCount ||
         inOutData.lodMeshletCounts.size() != inOutData.lodCount)
         return false;
