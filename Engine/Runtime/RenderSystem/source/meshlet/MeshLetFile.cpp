@@ -4,9 +4,12 @@
 //
 
 #include "meshlet/MeshLetFile.h"
+#include "MeshLetBounds.h"
 #include "Runtime/BaseLib/include/FileUtil.h"
 
 #include <cstring>
+#include <cmath>
+#include <type_traits>
 #include <utility>
 
 NS_RENDERSYSTEM_BEGIN
@@ -14,8 +17,27 @@ NS_RENDERSYSTEM_BEGIN
 namespace
 {
 constexpr uint32_t kPageTag = 0x3147504d; // "MPG1" (little-endian)
+constexpr uint32_t kClusterTag = 0x3247504d; // "MPG2"
 static_assert(sizeof(Meshlet) == 64 && sizeof(MeshletVertex) == 12);
 static_assert(sizeof(MeshletPage) == 20 && sizeof(MeshletGroupPart) == 20);
+
+// 只写固定宽度的数值，容器和数学库对象的内部布局不进入新增文件段。
+struct StoredCluster
+{
+    MeshletBounds bounds;
+    float lodBounds[4];
+    uint32_t memberOfGroup;
+    uint32_t generatedByGroup;
+};
+
+struct StoredGroup
+{
+    uint32_t lodLevel;
+    MeshletBounds bounds;
+    float parentLodError;
+    float parentLodBounds[4];
+};
+static_assert(sizeof(StoredCluster) == 48 && sizeof(StoredGroup) == 48);
 
 // 检查实际引用范围。页中的位置按簇内索引展开，因此全局顶点号和
 // 三角形中的三个局部顶点号都必须有效。
@@ -66,12 +88,36 @@ bool ValidGeometry(const MeshletFileData& data)
     return vertices == data.meshletVertices.size() && triangles == data.meshletTriangles.size();
 }
 
+bool InLod(const MeshletFileData& data, uint32_t id, uint32_t lod)
+{
+    return lod < data.lodCount && id >= data.lodMeshletOffsets[lod] &&
+           id - data.lodMeshletOffsets[lod] < data.lodMeshletCounts[lod];
+}
+
+bool ValidSphere(const mathutil::Vector4f& s)
+{
+    return std::isfinite(s.x) && std::isfinite(s.y) && std::isfinite(s.z) && std::isfinite(s.w) && s.w >= 0;
+}
+
+bool SameSphere(const mathutil::Vector4f& a, const mathutil::Vector4f& b)
+{
+    return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+}
+
+bool Contains(const mathutil::Vector4f& s, const float* p, float radius)
+{
+    const double r = double(s.w) - radius + 4 * FLT_EPSILON * s.w;
+    return r >= 0 && meshlet_detail::DistanceSquared(s.GetPtr(), p) <= r * r;
+}
+
 struct Reader
 {
     std::span<const uint8_t> remaining;
 
-    bool Read(uint32_t& value)
+    template <typename T>
+    bool Read(T& value)
     {
+        static_assert(std::is_trivially_copyable_v<T>);
         if (remaining.size() < sizeof(value))
             return false;
         std::memcpy(&value, remaining.data(), sizeof(value));
@@ -93,24 +139,142 @@ struct Reader
     }
 
     template <typename T>
-    bool ReadCounted(std::vector<T>& values)
+    bool ReadCounted(std::vector<T>& values, size_t limit = UINT32_MAX)
     {
         uint32_t count;
-        return Read(count) && ReadArray(values, count);
+        return Read(count) && count <= limit && ReadArray(values, count);
     }
 };
+
+bool ReadClusters(Reader& reader, MeshletFileData& data)
+{
+    if (!reader.Read(data.vertexAttributeCount) ||
+        !reader.ReadArray(data.vertexAttributes, uint64_t(data.GetVertexCount()) * data.vertexAttributeCount) ||
+        data.meshlets.size() > reader.remaining.size() / sizeof(StoredCluster))
+        return false;
+    data.clusters.resize(data.meshlets.size());
+    for (MeshletCluster& c : data.clusters)
+    {
+        StoredCluster record;
+        if (!reader.Read(record))
+            return false;
+        c.bounds = record.bounds;
+        c.lodBounds = mathutil::Vector4f(record.lodBounds);
+        c.memberOfGroup = record.memberOfGroup;
+        c.generatedByGroup = record.generatedByGroup;
+    }
+
+    uint32_t groupCount;
+    if (!reader.Read(groupCount) || groupCount == 0 || groupCount > data.meshlets.size() ||
+        groupCount > reader.remaining.size() / (sizeof(StoredGroup) + 3 * sizeof(uint32_t)))
+        return false;
+    data.groups.resize(groupCount);
+    for (MeshletGroup& g : data.groups)
+    {
+        StoredGroup record;
+        if (!reader.Read(record) || !reader.ReadCounted(g.children, kMeshletMaxGroupSize) ||
+            !reader.ReadCounted(g.parents, data.meshlets.size()))
+            return false;
+        g.lodLevel = record.lodLevel;
+        g.bounds = record.bounds;
+        g.parentLodError = record.parentLodError;
+        g.parentLodBounds = mathutil::Vector4f(record.parentLodBounds);
+    }
+    return data.HasValidClusterHierarchy();
+}
 } // namespace
+
+bool MeshletFileData::HasValidClusterHierarchy() const
+{
+    const size_t count = meshlets.size();
+    if (!ValidGeometry(*this) || clusters.size() != count || groups.empty() || groups.size() > count ||
+        uint64_t(vertexAttributeCount) * GetVertexCount() != vertexAttributes.size() ||
+        !std::all_of(vertexAttributes.begin(), vertexAttributes.end(), [](float f) { return std::isfinite(f); }))
+        return false;
+    if (numPartitions == 0 ? (count != 1 || !meshletPartitions.empty())
+                           : (numPartitions != groups.size() || meshletPartitions.size() != count))
+        return false;
+
+    // 同一个簇作为成员和作为生成结果各有且只有一个来源，只有最细层没有生成组。
+    std::vector<bool> member(count, false), generated(count, false);
+    for (size_t g = 0; g < groups.size(); ++g)
+    {
+        const MeshletGroup& group = groups[g];
+        if (group.lodLevel >= lodCount || group.children.empty() ||
+            group.children.size() > kMeshletMaxGroupSize || !ValidSphere(group.parentLodBounds))
+            return false;
+        const bool root = group.lodLevel == lodCount - 1;
+        if (root != group.parents.empty() ||
+            (root ? group.parentLodError != std::numeric_limits<float>::infinity()
+                  : !std::isfinite(group.parentLodError)))
+            return false;
+
+        MeshletBounds groupBox;
+        for (uint32_t id : group.children)
+        {
+            if (!InLod(*this, id, group.lodLevel) || member[id])
+                return false;
+            member[id] = true;
+            const Meshlet& m = meshlets[id];
+            const MeshletCluster& c = clusters[id];
+            if (c.memberOfGroup != g || (numPartitions && meshletPartitions[id] != g) ||
+                !ValidSphere(m.boundingSphere) || !ValidSphere(c.lodBounds) ||
+                !std::isfinite(m.lodError) || m.lodError < 0 || m.lodError > group.parentLodError ||
+                m.parentLodError != group.parentLodError || !SameSphere(m.parentBoundingSphere, group.parentLodBounds) ||
+                !Contains(group.parentLodBounds, c.lodBounds.GetPtr(), c.lodBounds.w))
+                return false;
+            if (group.lodLevel == 0)
+            {
+                if (c.generatedByGroup != kInvalidMeshletGroup || m.lodError != 0 ||
+                    !SameSphere(c.lodBounds, m.boundingSphere))
+                    return false;
+            }
+            else if (c.generatedByGroup >= groups.size())
+                return false;
+
+            MeshletBounds box;
+            for (uint32_t v = 0; v < m.vertexCount; ++v)
+            {
+                const size_t index = meshletVertices[m.vertexOffset + v];
+                const float* pos = vertexPositions.data() + 3 * index;
+                if (!Contains(m.boundingSphere, pos, 0) || !Contains(c.lodBounds, pos, 0))
+                    return false;
+                box.Include(pos);
+            }
+            if (box != c.bounds)
+                return false;
+            groupBox.Include(box);
+        }
+        if (groupBox != group.bounds)
+            return false;
+
+        for (uint32_t id : group.parents)
+        {
+            if (!InLod(*this, id, group.lodLevel + 1) || generated[id] ||
+                clusters[id].generatedByGroup != g || meshlets[id].lodError != group.parentLodError ||
+                !SameSphere(clusters[id].lodBounds, group.parentLodBounds))
+                return false;
+            generated[id] = true;
+        }
+    }
+    for (size_t id = 0; id < count; ++id)
+        if (!member[id] || generated[id] != (clusters[id].generatedByGroup != kInvalidMeshletGroup))
+            return false;
+    return true;
+}
 
 bool SerializeMeshletFile(const MeshletFileData& data, std::vector<uint8_t>& bytes)
 {
-    if (!ValidGeometry(data) || !data.HasValidPageLayout())
+    const bool hasClusters = data.HasClusterData();
+    if (!(hasClusters ? data.HasValidClusterHierarchy() : ValidGeometry(data)) || !data.HasValidPageLayout())
         return false;
 
     bytes.clear();
     auto write = [&](std::span<const uint8_t> src) {
         bytes.insert(bytes.end(), src.begin(), src.end());
     };
-    auto writeU32 = [&](uint32_t value) {
+    auto writeValue = [&](const auto& value) {
+        static_assert(std::is_trivially_copyable_v<std::decay_t<decltype(value)>>);
         write({reinterpret_cast<const uint8_t*>(&value), sizeof(value)});
     };
     auto writeArray = [&](const auto& values) {
@@ -118,24 +282,42 @@ bool SerializeMeshletFile(const MeshletFileData& data, std::vector<uint8_t>& byt
             write({reinterpret_cast<const uint8_t*>(values.data()), values.size() * sizeof(values[0])});
     };
     auto writeCounted = [&](const auto& values) {
-        writeU32(static_cast<uint32_t>(values.size()));
+        writeValue(static_cast<uint32_t>(values.size()));
         writeArray(values);
     };
 
-    writeU32(data.GetVertexCount());
+    writeValue(data.GetVertexCount());
     writeArray(data.vertexPositions);
-    writeU32(data.lodCount);
+    writeValue(data.lodCount);
     writeArray(data.lodMeshletOffsets);
     writeArray(data.lodMeshletCounts);
     writeCounted(data.meshlets);
     writeCounted(data.meshletVertices);
     writeCounted(data.meshletTriangles);
-    writeU32(data.numPartitions);
+    writeValue(data.numPartitions);
     writeArray(data.meshletPartitions);
 
-    writeU32(kPageTag);
+    writeValue(hasClusters ? kClusterTag : kPageTag);
     writeCounted(data.pages);
     writeCounted(data.groupParts);
+    if (hasClusters)
+    {
+        writeValue(data.vertexAttributeCount);
+        writeArray(data.vertexAttributes);
+        for (const MeshletCluster& c : data.clusters)
+        {
+            const auto& s = c.lodBounds;
+            writeValue(StoredCluster{c.bounds, {s.x, s.y, s.z, s.w}, c.memberOfGroup, c.generatedByGroup});
+        }
+        writeValue(static_cast<uint32_t>(data.groups.size()));
+        for (const MeshletGroup& g : data.groups)
+        {
+            const auto& s = g.parentLodBounds;
+            writeValue(StoredGroup{g.lodLevel, g.bounds, g.parentLodError, {s.x, s.y, s.z, s.w}});
+            writeCounted(g.children);
+            writeCounted(g.parents);
+        }
+    }
     return true;
 }
 
@@ -153,12 +335,14 @@ bool DeserializeMeshletFile(std::span<const uint8_t> bytes, MeshletFileData& out
         !ValidGeometry(data))
         return false;
 
-    // 旧文件以分区数据结尾。只有明确匹配 MPG1 的完整附加段才可作为页表。
+    // 旧文件不含生成关系，不能从分区号推断出父簇。MPG2 必须完整包含两张表。
     if (!reader.remaining.empty())
     {
         uint32_t tag;
-        if (!reader.Read(tag) || tag != kPageTag || !reader.ReadCounted(data.pages) ||
-            !reader.ReadCounted(data.groupParts) || !reader.remaining.empty() ||
+        if (!reader.Read(tag) || (tag != kPageTag && tag != kClusterTag) ||
+            !reader.ReadCounted(data.pages, data.meshlets.size()) ||
+            !reader.ReadCounted(data.groupParts, data.meshlets.size()) ||
+            (tag == kClusterTag && !ReadClusters(reader, data)) || !reader.remaining.empty() ||
             !data.HasValidPageLayout())
             return false;
     }

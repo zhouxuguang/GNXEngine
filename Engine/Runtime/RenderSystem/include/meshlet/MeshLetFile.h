@@ -22,15 +22,23 @@
 //  12. uint32_t      numPartitions           分组数（0 表示无分区表）
 //  13. uint32_t[totalMeshletCount] meshletPartitions（仅 numPartitions > 0）
 //  [分页元数据，旧文件到第 13 项结束]
-//  14. "MPG1"        页分配格式标识，含版本。页容量和根页数上限见下方常量
+//  14. "MPG1" 或 "MPG2" 页分配格式标识。页容量和根页数上限见下方常量
 //  15. uint32_t pageCount, MeshletPage[pageCount]
 //  16. uint32_t partCount, MeshletGroupPart[partCount]
+//  [仅 MPG2，§4.2.1]
+//  17. uint32_t vertexAttributeCount, float[vertexCount][vertexAttributeCount]
+//  18. MeshletCluster[totalMeshletCount]
+//  19. uint32_t groupCount，每组依次存 lodLevel、bounds、parentLodError、
+//      parentLodBounds、带 uint32_t 数量前缀的 children 和 parents 全局簇 ID 数组。
 //
 
 #ifndef GNXENGINE_MESHLET_FILE_INCLUDE_H
 #define GNXENGINE_MESHLET_FILE_INCLUDE_H
 
+#include <algorithm>
+#include <cfloat>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 #include <string>
@@ -49,12 +57,55 @@ constexpr uint32_t MeshletPageCapacity(uint32_t pageIndex)
 }
 
 // 按图 4.10 的页内布局预算。局部顶点直接存 float3，无需再存全局顶点索引。
-// 当前没有其他顶点属性，每个三角形的三个局部索引占一个 uint32_t。
-constexpr uint64_t MeshletStorageBytes(const Meshlet& meshlet)
+// 可选属性按每顶点 float 个数计费，每个三角形的三个局部索引占一个 uint32_t。
+constexpr uint64_t MeshletStorageBytes(const Meshlet& meshlet, uint32_t vertexAttributeCount = 0)
 {
-    return sizeof(Meshlet) + uint64_t(meshlet.vertexCount) * sizeof(MeshletVertex)
+    return sizeof(Meshlet) + uint64_t(meshlet.vertexCount) * (sizeof(MeshletVertex) + sizeof(float) * vertexAttributeCount)
          + uint64_t(meshlet.triangleCount) * sizeof(uint32_t);
 }
+
+struct MeshletBounds
+{
+    float lower[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
+    float upper[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+
+    void Include(const float* position)
+    {
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            lower[axis] = std::min(lower[axis], position[axis]);
+            upper[axis] = std::max(upper[axis], position[axis]);
+        }
+    }
+
+    void Include(const MeshletBounds& bounds)
+    {
+        Include(bounds.lower);
+        Include(bounds.upper);
+    }
+
+    bool operator==(const MeshletBounds&) const = default;
+};
+
+// 与 meshlets 一一对应。几何范围和 lodError 保留在 64 字节 GPU 描述符中。
+// 同一批父簇共享 lodBounds，但重新分组后可以有不同的 memberOfGroup。
+struct MeshletCluster
+{
+    MeshletBounds bounds;
+    mathutil::Vector4f lodBounds;
+    uint32_t memberOfGroup = kInvalidMeshletGroup;
+    uint32_t generatedByGroup = kInvalidMeshletGroup; // LOD0 没有生成组
+};
+
+struct MeshletGroup
+{
+    uint32_t lodLevel = 0;
+    MeshletBounds bounds;                  // children 实际几何 AABB 的并集
+    float parentLodError = std::numeric_limits<float>::infinity();
+    mathutil::Vector4f parentLodBounds;
+    std::vector<uint32_t> children;         // 本层成员，1～32 个
+    std::vector<uint32_t> parents;          // 本组简化后生成的下一层簇，根组为空
+};
 
 // 两个范围都使用全局数组下标。页号为 pages 数组下标，前两页为根页。
 // usedBytes 只计算将来要放入 GPU 页的几何数据，页表和组切片存放在页外。
@@ -89,6 +140,9 @@ struct MeshletFileData
 {
     // 顶点位置 (float[vertexCount][3]) — 所有 LOD 共享
     std::vector<float>    vertexPositions;
+    // 可选顶点属性与位置使用同一全局索引。每个顶点连续存 vertexAttributeCount 个 float。
+    uint32_t vertexAttributeCount = 0;
+    std::vector<float> vertexAttributes;
 
     // 所有 LOD 的 meshlet 平坦数组
     std::vector<Meshlet> meshlets;
@@ -104,8 +158,11 @@ struct MeshletFileData
     std::vector<uint32_t> lodMeshletOffsets;   // [lodCount]
     std::vector<uint32_t> lodMeshletCounts;    // [lodCount]
 
-    // 构建时为各级局部 METIS 编号，numPartitions 仅指当前级。
-    // SortMeshletsForPaging 后为按物理顺序编号的全局组，同组簇连续。
+    // §4.2.1 的全局簇/组索引，旧文件缺少生成关系，两表为空。
+    std::vector<MeshletCluster> clusters;
+    std::vector<MeshletGroup> groups;
+
+    // 新构建使用全局组号。单簇模型仍可省略 GPU 分区表，CPU 端保留根组 0。
     uint32_t              numPartitions = 0;
     std::vector<uint32_t> meshletPartitions;   // [meshletCount]
 
@@ -116,6 +173,11 @@ struct MeshletFileData
     uint32_t GetVertexCount() const { return static_cast<uint32_t>(vertexPositions.size() / 3); }
     uint32_t GetMeshletCount() const { return static_cast<uint32_t>(meshlets.size()); }
     uint32_t GetLODCount() const { return lodCount; }
+    bool HasClusterData() const
+    {
+        return !clusters.empty() || !groups.empty() || vertexAttributeCount != 0 || !vertexAttributes.empty();
+    }
+    RENDERSYSTEM_API bool HasValidClusterHierarchy() const;
     RENDERSYSTEM_API bool HasValidPageLayout() const;
 
     uint32_t GetRootPageCount() const

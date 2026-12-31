@@ -54,7 +54,7 @@ bool WalkPageLayout(const MeshletFileData& data, OnPage onPage, OnPart onPart)
                 ++groupCount;
             }
 
-            const uint64_t bytes = MeshletStorageBytes(m);
+            const uint64_t bytes = MeshletStorageBytes(m, data.vertexAttributeCount);
             const bool newPage = page.usedBytes + bytes > MeshletPageCapacity(pageIndex);
             // 换页时即便没有换组也要结束切片，换组时则继续利用当前页剩余空间。
             if (newPage || newGroup)
@@ -90,6 +90,9 @@ bool WalkPageLayout(const MeshletFileData& data, OnPage onPage, OnPart onPart)
 
 bool MeshletBuilder::AllocatePages(MeshletFileData& data)
 {
+    if (data.HasClusterData() && !data.HasValidClusterHierarchy())
+        return false;
+
     std::vector<MeshletPage> pages;
     std::vector<MeshletGroupPart> parts;
     if (!WalkPageLayout(data,
