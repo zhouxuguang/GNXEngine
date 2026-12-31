@@ -558,6 +558,12 @@ bool MeshletBuilder::BuildNextLOD(
         return false;
     }
 
+    // 锁边或误差阈值可能使简化无法继续，避免为满足根页预算重复追加相同几何。
+    const size_t lastTriangleCount =
+        inOutData.meshletTriangles.size() - inOutData.meshlets[lodStart].triangleOffset;
+    if (nextLodTriangles.size() >= lastTriangleCount)
+        return false;
+
     // --- Step 3: 追加到 inOutData（更新全局偏移）---
     uint32_t lodMeshletOffset = static_cast<uint32_t>(inOutData.meshlets.size());
     uint32_t lodVertOffset    = static_cast<uint32_t>(inOutData.meshletVertices.size());

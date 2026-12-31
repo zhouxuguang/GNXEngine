@@ -11,6 +11,7 @@
 //  See MeshLetFile.h for the binary layout and logical LOD indexing.
 //
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -41,14 +42,19 @@ static void PrintUsage(const char* appName)
     std::cerr << "  meshlets, and writes them to <output_file>." << std::endl;
 }
 
-// -----------------------------------------------------------------------
-// Helper: append a single value to a byte vector
-// -----------------------------------------------------------------------
-template<typename T>
-static void AppendToBytes(std::vector<uint8_t>& bytes, const T& value)
+// 在 Morton 排序前判断最粗层是否一定能装入根页。每次换页浪费的空间
+// 小于本层最大的簇，预留这部分空间后，组内排序不会影响容量保证。
+static bool FitsRootBudget(const MeshletFileData& data)
 {
-    const uint8_t* p = reinterpret_cast<const uint8_t*>(&value);
-    bytes.insert(bytes.end(), p, p + sizeof(T));
+    uint64_t total = 0;
+    uint64_t largest = 0;
+    for (size_t i = data.lodMeshletOffsets.back(); i < data.meshlets.size(); ++i)
+    {
+        const uint64_t bytes = MeshletStorageBytes(data.meshlets[i]);
+        total += bytes;
+        largest = std::max(largest, bytes);
+    }
+    return total + (kMeshletMaxRootPages - 1) * largest <= kMeshletMaxRootPages * kMeshletRootPageBytes;
 }
 
 // -----------------------------------------------------------------------
@@ -161,8 +167,9 @@ int main(int argc, char* argv[])
     std::cout << "\n--- Building Meshlets with MeshletBuilder ---" << std::endl;
 
     MeshletBuilder builder;
-    builder.SetGroupTargetSize(120);          // 每组约 120 个 meshlet，自适应分区数
-    builder.SetMinMeshletsForPartition(120);  // 最后一个 LOD 少于 120 个 meshlet 就停止
+    constexpr uint32_t groupSize = 120;
+    builder.SetGroupTargetSize(groupSize);
+    builder.SetMinMeshletsForPartition(2); // 必要时继续简化到根页容得下最粗层。
     MeshletFileData outData;
     if (!builder.Build(dedupPositions.data(), dedupVertexCount,
                        dedupIndices.data(), dedupIndices.size(),
@@ -184,13 +191,13 @@ int main(int argc, char* argv[])
     {
         std::cout << "\n--- Building LOD Hierarchy ---" << std::endl;
 
-        int lodLevel = 1;
-        while (builder.BuildNextLOD(outData))
+        while (outData.lodCount < static_cast<uint32_t>(builder.GetMaxLodLevels()) &&
+               (outData.lodMeshletCounts.back() >= groupSize || !FitsRootBudget(outData)) &&
+               builder.BuildNextLOD(outData))
         {
-            std::cout << "  LOD " << lodLevel << ": "
+            std::cout << "  LOD " << outData.lodCount - 1 << ": "
                       << outData.lodMeshletCounts.back() << " meshlets"
                       << std::endl;
-            lodLevel++;
         }
 
         // ---- 根节点特殊处理：最后一级 LOD 的 meshlet 设置 lodError = INF ----
@@ -219,61 +226,32 @@ int main(int argc, char* argv[])
               << outData.numPartitions << " groups, Morton sorted." << std::endl;
 
     // ===================================================================
-    // 7. Serialize to binary
+    // 7. 论文 §4.4.2，分配根页和流送页，建立页内组切片。
     // ===================================================================
-    std::vector<uint8_t> bytes;
-
-    // ---- Header ----
-    AppendToBytes(bytes, vertexCount);
-    bytes.insert(bytes.end(),
-        reinterpret_cast<const uint8_t*>(outData.vertexPositions.data()),
-        reinterpret_cast<const uint8_t*>(outData.vertexPositions.data())
-            + outData.vertexPositions.size() * sizeof(float));
-
-    AppendToBytes(bytes, outData.lodCount);
-
-    // ---- LOD 数组 ----
-    bytes.insert(bytes.end(),
-        reinterpret_cast<const uint8_t*>(outData.lodMeshletOffsets.data()),
-        reinterpret_cast<const uint8_t*>(outData.lodMeshletOffsets.data())
-            + outData.lodMeshletOffsets.size() * sizeof(uint32_t));
-    bytes.insert(bytes.end(),
-        reinterpret_cast<const uint8_t*>(outData.lodMeshletCounts.data()),
-        reinterpret_cast<const uint8_t*>(outData.lodMeshletCounts.data())
-            + outData.lodMeshletCounts.size() * sizeof(uint32_t));
-
-    // ---- Meshlet 平坦数组 ----
-    AppendToBytes(bytes, static_cast<uint32_t>(outData.meshlets.size()));
-    bytes.insert(bytes.end(),
-        reinterpret_cast<const uint8_t*>(outData.meshlets.data()),
-        reinterpret_cast<const uint8_t*>(outData.meshlets.data())
-            + outData.meshlets.size() * sizeof(Meshlet));
-
-    AppendToBytes(bytes, static_cast<uint32_t>(outData.meshletVertices.size()));
-    bytes.insert(bytes.end(),
-        reinterpret_cast<const uint8_t*>(outData.meshletVertices.data()),
-        reinterpret_cast<const uint8_t*>(outData.meshletVertices.data())
-            + outData.meshletVertices.size() * sizeof(uint32_t));
-
-    AppendToBytes(bytes, static_cast<uint32_t>(outData.meshletTriangles.size()));
-    bytes.insert(bytes.end(),
-        reinterpret_cast<const uint8_t*>(outData.meshletTriangles.data()),
-        reinterpret_cast<const uint8_t*>(outData.meshletTriangles.data())
-            + outData.meshletTriangles.size() * sizeof(uint32_t));
-
-    // ---- 排序后的全局组号 ----
-    AppendToBytes(bytes, outData.numPartitions);
-    if (outData.numPartitions > 0)
+    if (!MeshletBuilder::AllocatePages(outData))
     {
-        bytes.insert(bytes.end(),
-            reinterpret_cast<const uint8_t*>(outData.meshletPartitions.data()),
-            reinterpret_cast<const uint8_t*>(outData.meshletPartitions.data())
-                + outData.meshletPartitions.size() * sizeof(uint32_t));
+        std::cerr << "Error: Invalid meshlet or group order during page allocation." << std::endl;
+        return 1;
+    }
+    const uint32_t roots = outData.GetRootPageCount();
+    std::cout << "Pages: " << roots << " root, " << outData.pages.size() - roots
+              << " streaming, " << outData.groupParts.size() << " group parts." << std::endl;
+    if (!outData.RootPagesCoverCoarsestLOD())
+    {
+        std::cerr << "Error: The coarsest LOD does not fit in " << kMeshletMaxRootPages
+                  << " root pages of " << kMeshletRootPageBytes << " bytes." << std::endl;
+        return 1;
     }
 
     // ===================================================================
     // 8. Write to file
     // ===================================================================
+    std::vector<uint8_t> bytes;
+    if (!SerializeMeshletFile(outData, bytes))
+    {
+        std::cerr << "Error: Invalid meshlet geometry or page layout." << std::endl;
+        return 1;
+    }
     if (!baselib::FileUtil::WriteBinaryFile(outputFile, bytes))
         return 1;
 
