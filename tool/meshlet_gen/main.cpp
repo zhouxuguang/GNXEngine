@@ -8,15 +8,7 @@
 //  deduplicates vertex positions to match unique position count (like MeshLab),
 //  builds meshlets, and writes the result to a binary file.
 //
-//  Output binary format (little-endian):
-//  1. uint32_t       vertexCount             number of vertices
-//  2. float[vc][3]   vertexPositions         vertex position data (vc = vertexCount)
-//  3. uint32_t       meshletCount            number of meshlets
-//  4. meshopt_Meshlet[meshletCount]          meshlet array
-//  5. uint32_t       meshletVerticesCount    number of meshlet vertex indices
-//  6. uint32_t[mvc]  meshletVertices         meshlet vertex index array (mvc = meshletVerticesCount)
-//  7. uint32_t       meshletTrianglesCount   number of packed meshlet triangle indices (in uint32_t units)
-//  8. uint32_t[mtc]  meshletTriangles        packed triangle index array (mtc = meshletTrianglesCount, each uint32_t packs 3 uint8_t indices)
+//  See MeshLetFile.h for the binary layout and logical LOD indexing.
 //
 
 #include <cstdint>
@@ -170,7 +162,7 @@ int main(int argc, char* argv[])
 
     MeshletBuilder builder;
     builder.SetGroupTargetSize(120);          // 每组约 120 个 meshlet，自适应分区数
-    builder.SetMinMeshletsForPartition(120);    // 最后一个 LOD 少于 4 个 meshlet 就停止
+    builder.SetMinMeshletsForPartition(120);  // 最后一个 LOD 少于 120 个 meshlet 就停止
     MeshletFileData outData;
     if (!builder.Build(dedupPositions.data(), dedupVertexCount,
                        dedupIndices.data(), dedupIndices.size(),
@@ -216,7 +208,18 @@ int main(int argc, char* argv[])
     }
 
     // ===================================================================
-    // 6. Serialize to binary
+    // 6. 所有层级构建完毕后，按论文 4.4.1 的分页顺序重排。
+    // ===================================================================
+    if (!MeshletBuilder::SortMeshletsForPaging(outData))
+    {
+        std::cerr << "Error: Invalid meshlet data while sorting for paging." << std::endl;
+        return 1;
+    }
+    std::cout << "Paging order: " << outData.lodCount << " LODs (coarse to fine), "
+              << outData.numPartitions << " groups, Morton sorted." << std::endl;
+
+    // ===================================================================
+    // 7. Serialize to binary
     // ===================================================================
     std::vector<uint8_t> bytes;
 
@@ -258,7 +261,7 @@ int main(int argc, char* argv[])
         reinterpret_cast<const uint8_t*>(outData.meshletTriangles.data())
             + outData.meshletTriangles.size() * sizeof(uint32_t));
 
-    // ---- METIS 分区数据 ----
+    // ---- 排序后的全局组号 ----
     AppendToBytes(bytes, outData.numPartitions);
     if (outData.numPartitions > 0)
     {
@@ -269,7 +272,7 @@ int main(int argc, char* argv[])
     }
 
     // ===================================================================
-    // 7. Write to file
+    // 8. Write to file
     // ===================================================================
     if (!baselib::FileUtil::WriteBinaryFile(outputFile, bytes))
         return 1;
