@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
 #include <string>
 #include <vector>
 #include <iostream>
@@ -167,9 +166,6 @@ int main(int argc, char* argv[])
     std::cout << "\n--- Building Meshlets with MeshletBuilder ---" << std::endl;
 
     MeshletBuilder builder;
-    constexpr uint32_t groupSize = 120;
-    builder.SetGroupTargetSize(groupSize);
-    builder.SetMinMeshletsForPartition(2); // 必要时继续简化到根页容得下最粗层。
     MeshletFileData outData;
     if (!builder.Build(dedupPositions.data(), dedupVertexCount,
                        dedupIndices.data(), dedupIndices.size(),
@@ -182,7 +178,7 @@ int main(int argc, char* argv[])
     const uint32_t vertexCount = static_cast<uint32_t>(outData.vertexPositions.size() / 3);
     std::cout << "  Vertex count:   " << vertexCount << std::endl;
     std::cout << "  LOD 0 meshlets: " << outData.meshlets.size() << std::endl;
-    std::cout << "  Groups:         " << outData.numPartitions << std::endl;
+    std::cout << "  Groups:         " << outData.groups.size() << std::endl;
 
     // ===================================================================
     // 5. 递归构建 LOD 层级：MergeGroups → Simplify → BuildMeshlets
@@ -192,25 +188,12 @@ int main(int argc, char* argv[])
         std::cout << "\n--- Building LOD Hierarchy ---" << std::endl;
 
         while (outData.lodCount < static_cast<uint32_t>(builder.GetMaxLodLevels()) &&
-               (outData.lodMeshletCounts.back() >= groupSize || !FitsRootBudget(outData)) &&
+               (outData.lodMeshletCounts.back() > kMeshletMaxGroupSize || !FitsRootBudget(outData)) &&
                builder.BuildNextLOD(outData))
         {
             std::cout << "  LOD " << outData.lodCount - 1 << ": "
                       << outData.lodMeshletCounts.back() << " meshlets"
                       << std::endl;
-        }
-
-        // ---- 根节点特殊处理：最后一级 LOD 的 meshlet 设置 lodError = INF ----
-        if (outData.lodCount > 1)
-        {
-            uint32_t lastLodStart = outData.lodMeshletOffsets.back();
-            uint32_t lastLodCount = outData.lodMeshletCounts.back();
-            for (uint32_t i = lastLodStart; i < lastLodStart + lastLodCount; ++i)
-            {
-                outData.meshlets[i].lodError = std::numeric_limits<float>::infinity();
-            }
-            std::cout << "  Root LOD (" << outData.lodCount - 1 << "): "
-                      << lastLodCount << " meshlets, lodError=inf" << std::endl;
         }
     }
 
@@ -249,7 +232,7 @@ int main(int argc, char* argv[])
     std::vector<uint8_t> bytes;
     if (!SerializeMeshletFile(outData, bytes))
     {
-        std::cerr << "Error: Invalid meshlet geometry or page layout." << std::endl;
+        std::cerr << "Error: Invalid meshlet geometry, cluster hierarchy or page layout." << std::endl;
         return 1;
     }
     if (!baselib::FileUtil::WriteBinaryFile(outputFile, bytes))

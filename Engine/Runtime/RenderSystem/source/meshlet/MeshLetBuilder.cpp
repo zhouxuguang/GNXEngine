@@ -7,6 +7,7 @@
 
 #include "meshlet/MeshLetBuilder.h"
 #include "meshlet/MeshLetFile.h"
+#include "MeshLetBounds.h"
 #include "meshoptimizer.h"
 #include <metis.h>
 
@@ -14,9 +15,10 @@
 #include "Runtime/MathUtil/include/Sphere.h"
 
 #include <algorithm>
-#include <cassert>
+#include <cmath>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <utility>
 
 NS_RENDERSYSTEM_BEGIN
@@ -28,103 +30,44 @@ using Edge = std::pair<uint32_t, uint32_t>;
 // MeshletBuilder 实现
 // =======================================================================
 
-MeshletBuilder::MeshletBuilder()
-    : mMaxVertices(kMeshletMaxVertices)
-    , mMaxTriangles(kMeshletMaxTriangles)
-    , mTargetError(0.01f)
-    , mMaxLodLevels(20)
-    , mMinTriangles(kMeshletMaxTriangles)
-    , mLodSimplifyRatio(0.5f)
-{
-}
-
-MeshletBuilder::~MeshletBuilder()
-{
-}
+MeshletBuilder::MeshletBuilder() = default;
+MeshletBuilder::~MeshletBuilder() = default;
 
 bool MeshletBuilder::Build(
     const float*    positions,
     size_t          vertexCount,
     const uint32_t* indices,
     size_t          indexCount,
-    MeshletFileData& outData)
+    MeshletFileData& outData,
+    std::span<const float> attributes)
 {
-    if (!positions || vertexCount == 0 || !indices || indexCount == 0)
+    if (!positions || vertexCount == 0 || vertexCount > UINT32_MAX || !indices ||
+        indexCount == 0 || indexCount % 3 != 0 || indexCount > UINT32_MAX ||
+        attributes.size() % vertexCount || attributes.size() / vertexCount > UINT32_MAX ||
+        !std::all_of(positions, positions + 3 * vertexCount, [](float v) { return std::isfinite(v); }) ||
+        !std::all_of(attributes.begin(), attributes.end(), [](float v) { return std::isfinite(v); }))
         return false;
 
-    // --- 1. 保存原始顶点位置 ---
-    outData.vertexPositions.assign(positions, positions + vertexCount * 3);
+    MeshletFileData data;
+    data.vertexPositions.assign(positions, positions + vertexCount * 3);
+    data.vertexAttributeCount = static_cast<uint32_t>(attributes.size() / vertexCount);
+    data.vertexAttributes.assign(attributes.begin(), attributes.end());
+    BuildSingleLod(indices, indexCount, positions, vertexCount,
+                   data.meshlets, data.meshletVertices, data.meshletTriangles);
+    if (data.meshlets.empty())
+        return false;
 
-    // --- 2. 构建原始网格的 meshlet（单 LOD） ---
-    std::vector<Meshlet>   lodMeshlets;
-    std::vector<uint32_t>  lodMeshletVerts;
-    std::vector<uint32_t>  lodMeshletTris;
-    BuildSingleLod(indices, indexCount,
-                   outData.vertexPositions.data(), vertexCount,
-                   lodMeshlets, lodMeshletVerts, lodMeshletTris);
+    data.lodCount = 1;
+    data.lodMeshletOffsets = {0};
+    data.lodMeshletCounts = {data.GetMeshletCount()};
+    data.clusters.resize(data.meshlets.size());
+    for (size_t i = 0; i < data.meshlets.size(); ++i)
+        data.clusters[i].lodBounds = data.meshlets[i].boundingSphere;
 
-    // 复用输出对象时，清除上次构建产生的层级、分区和页分配。
-    outData.lodMeshletOffsets = {0};
-    outData.lodMeshletCounts = {static_cast<uint32_t>(lodMeshlets.size())};
-    outData.numPartitions = 0;
-    outData.meshletPartitions.clear();
-    outData.pages.clear();
-    outData.groupParts.clear();
-
-    outData.meshlets = std::move(lodMeshlets);
-    outData.meshletVertices = std::move(lodMeshletVerts);
-    outData.meshletTriangles = std::move(lodMeshletTris);
-    outData.lodCount = 1;
-
-    // ---- LOD 0 叶节点初始化：lodError=0, 父信息=自身 ----
-    for (auto& m : outData.meshlets)
-    {
-        m.lodError = 0.0f;
-        m.parentLodError = 0.0f;
-        m.parentBoundingSphere = m.boundingSphere;
-    }
-
-    LOG_INFO("Original mesh: %zu triangles -> %zu meshlets",
-        indexCount / 3, outData.meshlets.size());
-
-    // --- 3. 构建连通图并用 METIS 分区 ---
-    if (outData.meshlets.size() > 1)
-    {
-        std::vector<metis_idx_t> xadj, adjncy, adjwgt;
-        BuildConnectivityGraph(outData.meshlets,
-                               outData.meshletVertices,
-                               outData.meshletTriangles,
-                               indices,
-                               indexCount,
-                               xadj, adjncy, adjwgt);
-
-        // 分区数：按每组目标 meshlet 数自适应
-        metis_idx_t numParts;
-        if (mNumPartitions > 0)
-            // mNumPartitions = 每组目标 meshlet 数, 实际分区 = ceil(N / target), 至少 2
-            numParts = std::max<metis_idx_t>(2,
-                static_cast<metis_idx_t>(outData.meshlets.size()) / static_cast<metis_idx_t>(mNumPartitions));
-        else
-            numParts = std::max<metis_idx_t>(1,
-                static_cast<metis_idx_t>(std::sqrt(static_cast<double>(outData.meshlets.size()))));
-
-        std::vector<metis_idx_t> part(outData.meshlets.size());
-        if (PartitionWithMetis(static_cast<metis_idx_t>(outData.meshlets.size()),
-                               xadj, adjncy, adjwgt, numParts, part))
-        {
-            outData.numPartitions = static_cast<uint32_t>(numParts);
-            outData.meshletPartitions.resize(outData.meshlets.size());
-            for (size_t i = 0; i < outData.meshlets.size(); ++i)
-            {
-                outData.meshletPartitions[i] = static_cast<uint32_t>(part[i]);
-            }
-
-            LOG_INFO("METIS partition completed: %lld groups for %lld meshlets.",
-                static_cast<long long>(numParts),
-                static_cast<long long>(outData.meshlets.size()));
-        }
-    }
-
+    GroupLastLOD(data);
+    if (!data.HasValidClusterHierarchy())
+        return false;
+    outData = std::move(data);
     return true;
 }
 
@@ -143,7 +86,7 @@ void MeshletBuilder::BuildSingleLod(
 {
     BuildMeshlets(indices, indexCount,
                   positions, vertexCount, sizeof(float) * 3,
-                  outMeshlets, outVertices, outTriangles);
+                  outMeshlets, outVertices, outTriangles, mMaxVertices, mMaxTriangles);
 }
 
 // =======================================================================
@@ -188,11 +131,9 @@ void MeshletBuilder::BuildSingleLod(
 // =======================================================================
 
 void MeshletBuilder::BuildConnectivityGraph(
-    const std::vector<Meshlet>&    meshlets,
+    std::span<const Meshlet>       meshlets,
     const std::vector<uint32_t>&   meshletVertices,
     const std::vector<uint32_t>&   meshletTriangles,
-    const uint32_t*                globalIndices,
-    size_t                         indexCount,
     std::vector<metis_idx_t>&      outXadj,
     std::vector<metis_idx_t>&      outAdjncy,
     std::vector<metis_idx_t>&      outAdjwgt)
@@ -358,9 +299,171 @@ bool MeshletBuilder::PartitionWithMetis(
     return (result == METIS_OK);
 }
 
-// =======================================================================
-// MergeGroups
-// =======================================================================
+// 每个新层先作为根层。只有下一轮确实减少了三角形，才提交其父簇和有限替换误差。
+void MeshletBuilder::GroupLastLOD(MeshletFileData& data)
+{
+    const uint32_t start = data.lodMeshletOffsets.back();
+    const uint32_t count = data.lodMeshletCounts.back();
+    const uint32_t partCount = 1 + (count - 1) / mGroupTargetSize;
+    std::vector<metis_idx_t> partition(count, 0);
+    if (partCount > 1 && partCount < count)
+    {
+        std::vector<metis_idx_t> xadj, adjncy, adjwgt;
+        BuildConnectivityGraph(std::span<const Meshlet>(data.meshlets).subspan(start, count),
+                               data.meshletVertices, data.meshletTriangles, xadj, adjncy, adjwgt);
+        // 无共享边或分区失败时按原始切簇顺序均分，不能让无邻居的簇丢失。
+        if (adjncy.empty() || !PartitionWithMetis(count, xadj, adjncy, adjwgt, partCount, partition))
+            for (uint32_t i = 0; i < count; ++i)
+                partition[i] = uint64_t(i) * partCount / count;
+    }
+
+    std::vector<std::vector<uint32_t>> members(partCount);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const uint32_t id = start + i;
+        members[partCount == count ? i : partition[i]].push_back(id);
+        const Meshlet& m = data.meshlets[id];
+        for (uint32_t v = 0; v < m.vertexCount; ++v)
+        {
+            const size_t vertex = data.meshletVertices[m.vertexOffset + v];
+            data.clusters[id].bounds.Include(&data.vertexPositions[3 * vertex]);
+        }
+    }
+
+    if (data.meshlets.size() > 1)
+        data.meshletPartitions.resize(data.meshlets.size());
+
+    for (const auto& part : members)
+    {
+        // METIS 只保证近似均衡。跳过空分区，超限时均分，避免将 33 个簇切成 32 + 1。
+        const size_t pieces = (part.size() + kMeshletMaxGroupSize - 1) / kMeshletMaxGroupSize;
+        for (size_t p = 0; p < pieces; ++p)
+        {
+            const uint32_t groupId = static_cast<uint32_t>(data.groups.size());
+            MeshletGroup& group = data.groups.emplace_back();
+            group.lodLevel = data.lodCount - 1;
+            group.children.assign(part.begin() + p * part.size() / pieces,
+                                  part.begin() + (p + 1) * part.size() / pieces);
+
+            mathutil::Sphered merged;
+            for (uint32_t id : group.children)
+            {
+                MeshletCluster& child = data.clusters[id];
+                child.memberOfGroup = groupId;
+                if (!data.meshletPartitions.empty())
+                    data.meshletPartitions[id] = groupId;
+                group.bounds.Include(child.bounds);
+                const auto& s = child.lodBounds;
+                const mathutil::Sphered sphere({s.x, s.y, s.z}, s.w);
+                merged = id == group.children.front() ? sphere : mathutil::Sphered::Merge(merged, sphere);
+            }
+
+            auto& bounds = group.parentLodBounds;
+            bounds = {float(merged.mCenter.x), float(merged.mCenter.y), float(merged.mCenter.z), 0.f};
+            double radius = 0;
+            for (uint32_t id : group.children)
+            {
+                const auto& s = data.clusters[id].lodBounds;
+                radius = std::max(radius, std::sqrt(meshlet_detail::DistanceSquared(bounds.GetPtr(), s.GetPtr())) + s.w);
+            }
+            bounds.w = meshlet_detail::EnclosingRadius(radius);
+            for (uint32_t id : group.children)
+            {
+                data.meshlets[id].parentLodError = group.parentLodError;
+                data.meshlets[id].parentBoundingSphere = group.parentLodBounds;
+            }
+        }
+    }
+    data.numPartitions = data.meshletPartitions.empty() ? 0u : static_cast<uint32_t>(data.groups.size());
+}
+
+namespace
+{
+// 局部索引贯穿简化和重切，避免为每个簇组反复分配全模型大小的邻接表。
+struct LocalGroup
+{
+    std::vector<float> positions;
+    std::vector<uint32_t> globalIds;
+    std::vector<uint32_t> indices;
+    float error = 0;
+};
+
+LocalGroup SimplifyGroup(const MergedGroup& source, const float* positions, size_t vertexCount,
+                         size_t targetIndexCount, float targetError,
+                         std::span<const float> attributes = {}, uint32_t weldPrefix = 0)
+{
+    LocalGroup group;
+    if (!positions || source.triangleIndices.empty() || source.triangleIndices.size() % 3 ||
+        !std::isfinite(targetError) || targetError < 0)
+        return group;
+
+    std::unordered_map<uint32_t, uint32_t> local;
+    group.indices.reserve(source.triangleIndices.size());
+    for (uint32_t id : source.triangleIndices)
+    {
+        if (id >= vertexCount)
+            return {};
+        auto [it, inserted] = local.try_emplace(id, static_cast<uint32_t>(group.globalIds.size()));
+        if (inserted)
+        {
+            group.globalIds.push_back(id);
+            const float* p = positions + size_t(id) * 3;
+            group.positions.insert(group.positions.end(), p, p + 3);
+        }
+        group.indices.push_back(it->second);
+    }
+
+    if (weldPrefix)
+    {
+        // 只在当前组内部选代表顶点，位置和所有保留属性必须相同。
+        const size_t stride = attributes.size() / vertexCount;
+        const size_t kept = stride - weldPrefix;
+        std::vector<float> keptAttributes;
+        keptAttributes.reserve(group.globalIds.size() * kept);
+        for (uint32_t id : group.globalIds)
+        {
+            const auto first = attributes.begin() + id * stride + weldPrefix;
+            keptAttributes.insert(keptAttributes.end(), first, first + kept);
+        }
+        const meshopt_Stream streams[] = {
+            {group.positions.data(), 3 * sizeof(float), 3 * sizeof(float)},
+            {keptAttributes.data(), kept * sizeof(float), kept * sizeof(float)}
+        };
+        meshopt_generateShadowIndexBufferMulti(group.indices.data(), group.indices.data(), group.indices.size(),
+                                                group.globalIds.size(), streams, kept ? 2 : 1);
+    }
+
+    const size_t target = std::clamp(targetIndexCount / 3 * 3, size_t(3), group.indices.size());
+    std::vector<uint32_t> simplified(group.indices.size());
+    float relativeError = 0;
+    // 焊接后，未引用的同位置顶点不能再被简化器计入接缝。焊接不改变位置范围。
+    const unsigned options = meshopt_SimplifyLockBorder | (weldPrefix ? meshopt_SimplifySparse : 0);
+    const size_t count = meshopt_simplify(simplified.data(), group.indices.data(), group.indices.size(),
+        group.positions.data(), group.globalIds.size(), 3 * sizeof(float),
+        target, targetError, options, &relativeError);
+    // 简化为空时保留输入几何，避免其它组取得进展时丢掉这一组。
+    if (count != 0)
+    {
+        simplified.resize(count);
+        group.indices.swap(simplified);
+        // 每一组单独归一化，先转回模型空间再跨组、跨层比较。
+        group.error = relativeError * meshopt_simplifyScale(
+            group.positions.data(), group.globalIds.size(), 3 * sizeof(float));
+    }
+    return group;
+}
+} // namespace
+
+std::vector<uint32_t> MergedGroup::Simplify(const float* globalPositions, size_t globalVertexCount,
+                                           size_t targetIndexCount, float targetError, float* outError) const
+{
+    auto group = SimplifyGroup(*this, globalPositions, globalVertexCount, targetIndexCount, targetError);
+    if (outError)
+        *outError = group.error;
+    for (uint32_t& id : group.indices)
+        id = group.globalIds[id];
+    return std::move(group.indices);
+}
 
 void MeshletBuilder::MergeGroups(
     const MeshletFileData&   inData,
@@ -368,276 +471,112 @@ void MeshletBuilder::MergeGroups(
     size_t                   meshletCount,
     std::vector<MergedGroup>& outGroups)
 {
-    const uint32_t numGroups = inData.numPartitions;
-    if (numGroups == 0 || inData.meshletPartitions.empty())
+    outGroups.clear();
+    if (meshletStart > inData.meshlets.size() || meshletCount > inData.meshlets.size() - meshletStart)
         return;
 
-    outGroups.resize(numGroups);
-
-    const size_t endIdx = meshletStart + meshletCount;
-
-    for (uint32_t g = 0; g < numGroups; ++g)
+    // 每簇只解码一次，保留跨层全局组号。兼容仅有分区表的旧数据。
+    std::unordered_map<uint32_t, size_t> groupIndices;
+    for (size_t id = meshletStart; id < meshletStart + meshletCount; ++id)
     {
-        MergedGroup& group = outGroups[g];
-        group.groupId = g;
+        const uint32_t groupId = inData.meshletPartitions.empty() ? 0 : inData.meshletPartitions[id];
+        auto [it, inserted] = groupIndices.try_emplace(groupId, outGroups.size());
+        if (inserted)
+            outGroups.emplace_back().groupId = groupId;
 
-        // 只遍历指定范围内的 meshlet
-        for (size_t m = meshletStart; m < endIdx; ++m)
+        auto& indices = outGroups[it->second].triangleIndices;
+        const Meshlet& m = inData.meshlets[id];
+        for (uint32_t t = 0; t < m.triangleCount; ++t)
         {
-            if (inData.meshletPartitions[m] != g)
-                continue;
-
-            const Meshlet& meshlet = inData.meshlets[m];
-
-            for (uint32_t t = 0; t < meshlet.triangleCount; ++t)
-            {
-                // 解码 packed triangle → 3 个 local 顶点索引
-                uint32_t packed    = inData.meshletTriangles[meshlet.triangleOffset + t];
-                uint32_t localIdx0 = (packed >>  0) & 0xFF;
-                uint32_t localIdx1 = (packed >>  8) & 0xFF;
-                uint32_t localIdx2 = (packed >> 16) & 0xFF;
-
-                // local → global 顶点索引，直接存入（无需去重——重复出现的顶点就是共享顶点）
-                uint32_t globalIdx0 = inData.meshletVertices[meshlet.vertexOffset + localIdx0];
-                uint32_t globalIdx1 = inData.meshletVertices[meshlet.vertexOffset + localIdx1];
-                uint32_t globalIdx2 = inData.meshletVertices[meshlet.vertexOffset + localIdx2];
-
-                group.triangleIndices.push_back(globalIdx0);
-                group.triangleIndices.push_back(globalIdx1);
-                group.triangleIndices.push_back(globalIdx2);
-            }
+            const uint32_t packed = inData.meshletTriangles[m.triangleOffset + t];
+            for (uint32_t k = 0; k < 3; ++k)
+                indices.push_back(inData.meshletVertices[m.vertexOffset + ((packed >> (8 * k)) & 255)]);
         }
-
-        LOG_INFO("Merged group %u: %zu triangles (global indices)",
-            g,
-            group.triangleIndices.size() / 3);
     }
 }
 
-// =======================================================================
-// BuildNextLOD
-// =======================================================================
-
-bool MeshletBuilder::BuildNextLOD(
-    MeshletFileData& inOutData)
+bool MeshletBuilder::BuildNextLOD(MeshletFileData& data, uint32_t weldAttributePrefix)
 {
-    // 追加构建要求最粗层位于数组尾部。分页排序后各层已按相反顺序排列。
-    if (inOutData.lodCount == 0 || !inOutData.pages.empty() ||
-        inOutData.lodMeshletOffsets.size() != inOutData.lodCount ||
-        inOutData.lodMeshletCounts.size() != inOutData.lodCount)
+    // 分页后层级顺序已翻转，不能再向末尾追加。
+    if (!data.pages.empty() || !data.groupParts.empty() || mMaxLodLevels <= 0 ||
+        weldAttributePrefix > data.vertexAttributeCount ||
+        (weldAttributePrefix && (data.vertexAttributeCount - weldAttributePrefix) * sizeof(float) > 256) ||
+        data.lodCount >= static_cast<uint32_t>(mMaxLodLevels) ||
+        !data.HasValidClusterHierarchy() || data.lodMeshletCounts.back() < mMinMeshletsForPartition ||
+        uint64_t(data.lodMeshletOffsets.back()) + data.lodMeshletCounts.back() != data.meshlets.size())
         return false;
 
-    const size_t currentMeshletCount = inOutData.meshlets.size();
-    const size_t lodStart = inOutData.lodMeshletOffsets.back();
-    const size_t lastLodCount = inOutData.lodMeshletCounts.back();
-    if (lodStart > currentMeshletCount || currentMeshletCount - lodStart != lastLodCount)
+    const uint32_t start = data.lodMeshletOffsets.back();
+    std::vector<MergedGroup> merged;
+    MergeGroups(data, start, data.lodMeshletCounts.back(), merged);
+
+    std::vector<Meshlet> next;
+    std::vector<MeshletCluster> clusters;
+    std::vector<uint32_t> vertices, triangles;
+    for (const MergedGroup& source : merged)
+    {
+        const MeshletGroup& group = data.groups[source.groupId];
+        const size_t target = static_cast<size_t>(source.triangleIndices.size() * mLodSimplifyRatio);
+        const auto local = SimplifyGroup(source, data.vertexPositions.data(), data.GetVertexCount(),
+                                         target, mTargetError, data.vertexAttributes, weldAttributePrefix);
+        if (local.indices.empty() || !std::isfinite(local.error))
+            return false;
+        float error = local.error;
+
+        // 算法 4.4。新簇的自身 LOD 球来自生成组，几何球由重新切簇独立计算。
+        for (uint32_t child : group.children)
+            error = std::max(error, data.meshlets[child].lodError);
+
+        std::vector<Meshlet> groupMeshlets;
+        std::vector<uint32_t> groupVertices, groupTriangles;
+        BuildSingleLod(local.indices.data(), local.indices.size(), local.positions.data(), local.globalIds.size(),
+                       groupMeshlets, groupVertices, groupTriangles);
+        if (groupMeshlets.empty() || data.meshlets.size() + next.size() + groupMeshlets.size() > UINT32_MAX ||
+            data.meshletVertices.size() + vertices.size() + groupVertices.size() > UINT32_MAX ||
+            data.meshletTriangles.size() + triangles.size() + groupTriangles.size() > UINT32_MAX)
+            return false;
+
+        for (Meshlet& m : groupMeshlets)
+        {
+            m.vertexOffset += static_cast<uint32_t>(data.meshletVertices.size() + vertices.size());
+            m.triangleOffset += static_cast<uint32_t>(data.meshletTriangles.size() + triangles.size());
+            m.lodError = error;
+            next.push_back(m);
+            MeshletCluster& parent = clusters.emplace_back();
+            parent.generatedByGroup = source.groupId;
+            parent.lodBounds = group.parentLodBounds;
+        }
+        for (uint32_t id : groupVertices)
+            vertices.push_back(local.globalIds[id]);
+        triangles.insert(triangles.end(), groupTriangles.begin(), groupTriangles.end());
+    }
+
+    // 未取得进展时保留上一层根组的无穷大误差和空 parents。
+    const size_t lastTriangles = data.meshletTriangles.size() - data.meshlets[start].triangleOffset;
+    if (triangles.empty() || triangles.size() >= lastTriangles)
         return false;
 
-    // 停止条件：最后一级 LOD 的 meshlet 数量低于阈值
-    if (lastLodCount < mMinMeshletsForPartition || currentMeshletCount < 2)
+    const uint32_t offset = data.GetMeshletCount();
+    for (uint32_t i = 0; i < next.size(); ++i)
     {
-        LOG_INFO("BuildNextLOD: only %zu meshlets in last LOD (< %u), stop.",
-            lastLodCount, mMinMeshletsForPartition);
-        return false;
-    }
-
-    // --- Step 1: 合并同组 meshlet ---
-    std::vector<MergedGroup> mergedGroups;
-    MergeGroups(inOutData, lodStart, lastLodCount, mergedGroups);
-
-    const size_t numGroups = mergedGroups.size();
-    if (numGroups == 0) return false;
-
-    // --- Step 2: 每组合并后简化，再重新切 meshlet ---
-    const uint32_t globalVtxCount = inOutData.GetVertexCount();
-    const float*   globalPositions = inOutData.vertexPositions.data();
-
-    // 收集 LOD N+1 的所有 meshlet 数据
-    std::vector<Meshlet>    nextLodMeshlets;
-    std::vector<uint32_t>   nextLodVertices;
-    std::vector<uint32_t>   nextLodTriangles;
-
-    for (size_t g = 0; g < numGroups; ++g)
-    {
-        MergedGroup& group = mergedGroups[g];
-        if (group.triangleIndices.size() < 3)
-            continue;
-
-        // ---- Step 1-8: 计算 group 的 parent LOD 信息 ----
-        // 遍历该 group 所有子 meshlet，合并包围球 + 取最大 lodError
-        float              groupParentLodError = 0.0f;
-        mathutil::Vector4f groupParentBounds = {0, 0, 0, 0};
+        MeshletGroup& group = data.groups[clusters[i].generatedByGroup];
+        if (group.parents.empty())
         {
-            // 使用 Spheref::Merge() 逐个累积合并子包围球（Ritter 精确算法）
-            mathutil::Spheref merged;
-            bool firstChild = true;
-            for (size_t ci = lodStart; ci < currentMeshletCount; ++ci)
-            {
-                if (inOutData.meshletPartitions[ci] != g) continue;
-                const Meshlet& child = inOutData.meshlets[ci];
-                groupParentLodError = std::max(groupParentLodError, child.lodError);
-
-                mathutil::Spheref childSphere(
-                    mathutil::Vector3f(child.boundingSphere.x, child.boundingSphere.y, child.boundingSphere.z),
-                    child.boundingSphere.w);
-
-                if (firstChild)
-                {
-                    merged = childSphere;
-                    firstChild = false;
-                }
-                else
-                {
-                    merged = mathutil::Spheref::Merge(merged, childSphere);
-                }
-            }
-            if (!firstChild)
-            {
-                groupParentBounds = mathutil::Vector4f(
-                    merged.mCenter.x, merged.mCenter.y, merged.mCenter.z, merged.mRadius);
-            }
+            group.parentLodError = next[i].lodError;
+            for (uint32_t child : group.children)
+                data.meshlets[child].parentLodError = group.parentLodError;
         }
-
-        // 简化目标：保留 mLodSimplifyRatio 比例的三角形
-        size_t targetIdxCount = static_cast<size_t>(
-            group.triangleIndices.size() * mLodSimplifyRatio);
-        if (targetIdxCount < 3) targetIdxCount = 3;
-
-        float error = 0.0f;
-        std::vector<uint32_t> simplifiedGlobal = group.Simplify(
-            globalPositions, globalVtxCount,
-            targetIdxCount, mTargetError, &error);
-
-        if (simplifiedGlobal.size() < 3) continue;
-
-        // 在简化后的 group 内部重新切 meshlet
-        std::vector<Meshlet>    groupMeshlets;
-        std::vector<uint32_t>   groupVertices;
-        std::vector<uint32_t>   groupTriangles;
-        BuildMeshlets(
-            simplifiedGlobal.data(),
-            simplifiedGlobal.size(),
-            globalPositions,
-            globalVtxCount,
-            sizeof(float) * 3,
-            groupMeshlets,
-            groupVertices,
-            groupTriangles);
-
-        // ---- 算法 4.4 Step 9-12: 赋 parent 值给所有父 meshlet ----
-        groupParentLodError = std::max(groupParentLodError, error);  // max(子error, 本层简化error)
-        for (auto& m : groupMeshlets)
-        {
-            m.lodError             = error;
-            m.parentLodError       = groupParentLodError;
-            m.parentBoundingSphere = groupParentBounds;
-        }
-
-        // 合并进 LOD N+1 数组
-        for (auto& m : groupMeshlets)
-        {
-            m.vertexOffset   += static_cast<uint32_t>(nextLodVertices.size());
-            m.triangleOffset += static_cast<uint32_t>(nextLodTriangles.size());
-            nextLodMeshlets.push_back(m);
-        }
-        nextLodVertices.insert(nextLodVertices.end(),
-            groupVertices.begin(), groupVertices.end());
-        nextLodTriangles.insert(nextLodTriangles.end(),
-            groupTriangles.begin(), groupTriangles.end());
-
-        LOG_INFO("  Group %zu: %zu tri → %zu tri (err=%.4f) → %zu meshlets",
-            g, group.triangleIndices.size() / 3,
-            simplifiedGlobal.size() / 3,
-            error,
-            groupMeshlets.size());
+        group.parents.push_back(offset + i);
     }
 
-    if (nextLodMeshlets.empty())
-    {
-        LOG_INFO("BuildNextLOD: no meshlets generated.");
-        return false;
-    }
-
-    // 锁边或误差阈值可能使简化无法继续，避免为满足根页预算重复追加相同几何。
-    const size_t lastTriangleCount =
-        inOutData.meshletTriangles.size() - inOutData.meshlets[lodStart].triangleOffset;
-    if (nextLodTriangles.size() >= lastTriangleCount)
-        return false;
-
-    // --- Step 3: 追加到 inOutData（更新全局偏移）---
-    uint32_t lodMeshletOffset = static_cast<uint32_t>(inOutData.meshlets.size());
-    uint32_t lodVertOffset    = static_cast<uint32_t>(inOutData.meshletVertices.size());
-    uint32_t lodTriOffset     = static_cast<uint32_t>(inOutData.meshletTriangles.size());
-
-    for (auto& m : nextLodMeshlets)
-    {
-        m.vertexOffset   += lodVertOffset;
-        m.triangleOffset += lodTriOffset;
-    }
-
-    inOutData.meshlets.insert(inOutData.meshlets.end(),
-        nextLodMeshlets.begin(), nextLodMeshlets.end());
-    inOutData.meshletVertices.insert(inOutData.meshletVertices.end(),
-        nextLodVertices.begin(), nextLodVertices.end());
-    inOutData.meshletTriangles.insert(inOutData.meshletTriangles.end(),
-        nextLodTriangles.begin(), nextLodTriangles.end());
-
-    uint32_t nextLodCount = static_cast<uint32_t>(nextLodMeshlets.size());
-    inOutData.lodMeshletOffsets.push_back(lodMeshletOffset);
-    inOutData.lodMeshletCounts.push_back(nextLodCount);
-    inOutData.lodCount++;
-
-    // --- Step 4: 对新生成的 LOD 做 METIS 分区，为下一轮递归做准备 ---
-    if (nextLodCount > 1)
-    {
-        // 复用 BuildConnectivityGraph，传入新 LOD 的 meshlet 切片
-        // meshletVertices/meshletTriangles 已在全局 flat arrays 中
-        std::vector<metis_idx_t> xadj, adjncy, adjwgt;
-        BuildConnectivityGraph(
-            nextLodMeshlets,
-            inOutData.meshletVertices,
-            inOutData.meshletTriangles,
-            nullptr, 0,  // 原始三角形索引不需要（函数体内不使用）
-            xadj, adjncy, adjwgt);
-
-        // 分区数同上
-        metis_idx_t numPartsForNext;
-        if (mNumPartitions > 0)
-            numPartsForNext = std::max<metis_idx_t>(2,
-                static_cast<metis_idx_t>(nextLodCount) / static_cast<metis_idx_t>(mNumPartitions));
-        else
-            numPartsForNext = std::max<metis_idx_t>(2,
-                static_cast<metis_idx_t>(std::sqrt(static_cast<double>(nextLodCount))));
-
-        std::vector<metis_idx_t> newPart(nextLodCount);
-        if (PartitionWithMetis(static_cast<metis_idx_t>(nextLodCount),
-                               xadj, adjncy, adjwgt, numPartsForNext, newPart))
-        {
-            inOutData.numPartitions = static_cast<uint32_t>(numPartsForNext);
-            inOutData.meshletPartitions.resize(inOutData.meshlets.size(), 0);
-            for (size_t i = 0; i < newPart.size(); ++i)
-            {
-                inOutData.meshletPartitions[lodMeshletOffset + i] = static_cast<uint32_t>(newPart[i]);
-            }
-
-            LOG_INFO("  Re-partitioned LOD %u meshlets into %lld groups for next level.",
-                inOutData.lodCount - 1, static_cast<long long>(numPartsForNext));
-        }
-        else
-        {
-            inOutData.meshletPartitions.resize(inOutData.meshlets.size(), 0);
-            inOutData.numPartitions = 0;
-        }
-    }
-    else
-    {
-        inOutData.meshletPartitions.resize(inOutData.meshlets.size(), 0);
-        inOutData.numPartitions = 0;
-    }
-
-    LOG_INFO("BuildNextLOD: generated %u LOD %u meshlets (total LODs: %u)",
-        nextLodCount, inOutData.lodCount - 1, inOutData.lodCount);
-
+    data.meshlets.insert(data.meshlets.end(), next.begin(), next.end());
+    data.clusters.insert(data.clusters.end(), clusters.begin(), clusters.end());
+    data.meshletVertices.insert(data.meshletVertices.end(), vertices.begin(), vertices.end());
+    data.meshletTriangles.insert(data.meshletTriangles.end(), triangles.begin(), triangles.end());
+    data.lodMeshletOffsets.push_back(offset);
+    data.lodMeshletCounts.push_back(static_cast<uint32_t>(next.size()));
+    ++data.lodCount;
+    GroupLastLOD(data);
     return true;
 }
 
