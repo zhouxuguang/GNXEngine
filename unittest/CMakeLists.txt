@@ -63,3 +63,8 @@ target_link_libraries(test_clustered_lighting PRIVATE Catch2::Catch2WithMain GNX
 target_compile_definitions(test_clustered_lighting PRIVATE MATH3D_EXPORTS)
 set_property(TARGET test_clustered_lighting PROPERTY FOLDER "unittest")
 add_test(NAME test_clustered_lighting COMMAND test_clustered_lighting)
+
+add_executable(test_meshlet_sort test_meshlet_sort.cpp)
+target_link_libraries(test_meshlet_sort PRIVATE Catch2::Catch2WithMain GNXEngine meshoptimizer)
+set_property(TARGET test_meshlet_sort PROPERTY FOLDER "unittest")
+add_test(NAME test_meshlet_sort COMMAND test_meshlet_sort)
