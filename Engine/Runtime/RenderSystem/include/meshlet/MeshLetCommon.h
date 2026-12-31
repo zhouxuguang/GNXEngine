@@ -18,10 +18,11 @@ NS_RENDERSYSTEM_BEGIN
 // Meshlet 常量
 // -----------------------------------------------------------------------
 
-// NVIDIA 建议的通用最大值：126 三角形 / 64 顶点
-// meshopt 要求三角形数按 4 对齐，因此使用 124
-static constexpr uint32_t kMeshletMaxVertices  = 64;
-static constexpr uint32_t kMeshletMaxTriangles = 124;
+// 论文 §4.2.1。局部索引占 8 位，包含索引 255。
+inline constexpr uint32_t kMeshletMaxVertices = 256;
+inline constexpr uint32_t kMeshletMaxTriangles = 128;
+inline constexpr uint32_t kMeshletMaxGroupSize = 32;
+inline constexpr uint32_t kInvalidMeshletGroup = UINT32_MAX;
 
 // Mesh Shader 每个线程组的线程数（足够覆盖最大三角形数）
 static constexpr uint32_t kMeshletThreadGroupSize = 128;
@@ -44,11 +45,11 @@ struct Meshlet
     uint32_t triangleOffset;    // meshletTrianglesBuffer 中的偏移量（以 uint32_t 为单位，每个 uint32_t 打包了 3 个 uint8_t 索引）
     uint32_t vertexCount;       // 本 meshlet 使用的顶点数（≤ kMeshletMaxVertices）
     uint32_t triangleCount;     // 本 meshlet 使用的三角形数（≤ kMeshletMaxTriangles）
-    mathutil::Vector4f boundingSphere;    // 包围球（16 bytes）
-    float              lodError = 0.0f;   // 本 meshlet 的 LOD 几何误差（简化引入的误差）
-    float              parentLodError = 0.0f; // 父级最大 LOD 误差（单调不减，≥ 所有子节点）
+    mathutil::Vector4f boundingSphere;    // 本簇实际几何的剔除球
+    float              lodError = 0.0f;   // 自身 LOD 误差，模型空间长度
+    float              parentLodError = 0.0f; // 所属组的替换误差，根组为正无穷
     float              pad[2];            // 对齐到 float4（16 字节边界）
-    mathutil::Vector4f parentBoundingSphere; // 父级包围球（所有子 meshlet 包围球合并）
+    mathutil::Vector4f parentBoundingSphere; // 所属组所有成员的 LOD 球合并
 };
 
 // -----------------------------------------------------------------------
@@ -84,7 +85,9 @@ RENDERSYSTEM_API void BuildMeshlets(
     size_t          positionStride,
     std::vector<Meshlet>&           outMeshlets,
     std::vector<uint32_t>&          outVertices,
-    std::vector<uint32_t>&          outTriangles);
+    std::vector<uint32_t>&          outTriangles,
+    uint32_t maxVertices = kMeshletMaxVertices,
+    uint32_t maxTriangles = kMeshletMaxTriangles);
 
 /**
  * 使用 meshopt_simplify 简化网格

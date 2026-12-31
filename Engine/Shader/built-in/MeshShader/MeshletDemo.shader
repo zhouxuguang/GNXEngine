@@ -117,7 +117,7 @@ void MS(uint gtid : SV_GroupThreadID,
     uint gid : SV_GroupID, 
     in payload Payload payload,
     out indices uint3 triangles[128], 
-    out vertices MeshOutput vertices[64]) 
+    out vertices MeshOutput vertices[256])
 {
     // 这里gid相当于只是一个索引，mesh shader中一个work group 对应一个meshlet
     uint meshletIndex = payload.MeshletIndices[gid];
@@ -145,9 +145,10 @@ void MS(uint gtid : SV_GroupThreadID,
         triangles[gtid] = uint3(vIdx0, vIdx1, vIdx2);
     }
 
-    if (gtid < m.VertexCount) 
+    // §4.2.1 允许 256 个顶点。每个线程最多写两个不同的输出槽。
+    for (uint v = gtid; v < m.VertexCount; v += 128)
     {
-        uint vertexIndex = m.VertexOffset + gtid;        
+        uint vertexIndex = m.VertexOffset + v;
         vertexIndex = VertexIndices[vertexIndex];
 
         // Transform to world space.
@@ -158,7 +159,7 @@ void MS(uint gtid : SV_GroupThreadID,
         posW = mul(posW, MATRIX_V);
         posW = mul(posW, MATRIX_P);
 
-        vertices[gtid].Position = posW;
+        vertices[v].Position = posW;
 
         float3 color;
         if (gNumPartitions > 0)
@@ -186,7 +187,7 @@ void MS(uint gtid : SV_GroupThreadID,
                 float(meshletIndex & 3) / 4,
                 float(meshletIndex & 7) / 8);
         }
-        vertices[gtid].Color = color;
+        vertices[v].Color = color;
     }
 }
 
