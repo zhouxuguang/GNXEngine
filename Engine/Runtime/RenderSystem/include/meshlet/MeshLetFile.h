@@ -2,10 +2,7 @@
 //  MeshLetFile.h
 //  GNXEngine
 //
-//  Meshlet binary file reader utility.
-//
-//  用于读取 meshlet_gen 工具生成的二进制 meshlet 文件，
-//  运行时直接加载即可使用。
+//  meshlet_gen 与运行时共享的文件布局。
 //
 //  文件格式（小端序）：
 //  [Header]
@@ -24,17 +21,19 @@
 //  11. uint32_t[ttc] meshletTriangles        打包三角形索引平坦数组
 //  12. uint32_t      numPartitions           分组数（0 表示无分区表）
 //  13. uint32_t[totalMeshletCount] meshletPartitions（仅 numPartitions > 0）
+//  [分页元数据，旧文件到第 13 项结束]
+//  14. "MPG1"        页分配格式标识，含版本。页容量和根页数上限见下方常量
+//  15. uint32_t pageCount, MeshletPage[pageCount]
+//  16. uint32_t partCount, MeshletGroupPart[partCount]
 //
 
 #ifndef GNXENGINE_MESHLET_FILE_INCLUDE_H
 #define GNXENGINE_MESHLET_FILE_INCLUDE_H
 
 #include <cstdint>
-#include <cstdio>
+#include <span>
 #include <vector>
 #include <string>
-#include <cassert>
-#include <cstring>
 
 #include "MeshLetCommon.h"
 
@@ -133,127 +132,10 @@ struct MeshletFileData
     }
 };
 
-// -----------------------------------------------------------------------
-// LoadMeshletFile
-// -----------------------------------------------------------------------
-// 从 meshlet_gen 工具生成的二进制文件中加载 meshlet 数据。
-// 参数:
-//   filePath   - 二进制文件路径
-//   outData    - [输出] 加载后的 meshlet 数据
-// 返回: true 表示加载成功
-inline bool LoadMeshletFile(const std::string& filePath, MeshletFileData& outData)
-{
-    FILE* fp = fopen(filePath.c_str(), "rb");
-    if (!fp)
-    {
-        return false;
-    }
-
-    // 读取整个文件到内存
-    fseek(fp, 0, SEEK_END);
-    const size_t fileSize = static_cast<size_t>(ftell(fp));
-    fseek(fp, 0, SEEK_SET);
-
-    std::vector<uint8_t> buffer(fileSize);
-    if (fread(buffer.data(), 1, fileSize, fp) != fileSize)
-    {
-        fclose(fp);
-        return false;
-    }
-    fclose(fp);
-
-    // 解析
-    size_t offset = 0;
-
-    // 1. 顶点个数
-    if (offset + sizeof(uint32_t) > fileSize) return false;
-    const uint32_t vertexCount = *reinterpret_cast<const uint32_t*>(buffer.data() + offset);
-    offset += sizeof(uint32_t);
-
-    // 2. 顶点位置数据 (float[vertexCount][3])
-    const size_t posBytes = static_cast<size_t>(vertexCount) * 3 * sizeof(float);
-    if (offset + posBytes > fileSize) return false;
-    outData.vertexPositions.resize(static_cast<size_t>(vertexCount) * 3);
-    std::memcpy(outData.vertexPositions.data(), buffer.data() + offset, posBytes);
-    offset += posBytes;
-
-    // 3. LOD 数量
-    if (offset + sizeof(uint32_t) > fileSize) return false;
-    outData.lodCount = *reinterpret_cast<const uint32_t*>(buffer.data() + offset);
-    offset += sizeof(uint32_t);
-
-    // 4. LOD meshlet offsets
-    {
-        const size_t lodBytes = static_cast<size_t>(outData.lodCount) * sizeof(uint32_t);
-        if (offset + lodBytes > fileSize) return false;
-        outData.lodMeshletOffsets.resize(outData.lodCount);
-        std::memcpy(outData.lodMeshletOffsets.data(), buffer.data() + offset, lodBytes);
-        offset += lodBytes;
-    }
-
-    // 5. LOD meshlet counts
-    {
-        const size_t lodBytes = static_cast<size_t>(outData.lodCount) * sizeof(uint32_t);
-        if (offset + lodBytes > fileSize) return false;
-        outData.lodMeshletCounts.resize(outData.lodCount);
-        std::memcpy(outData.lodMeshletCounts.data(), buffer.data() + offset, lodBytes);
-        offset += lodBytes;
-    }
-
-    // 6. meshlet 总数
-    if (offset + sizeof(uint32_t) > fileSize) return false;
-    const uint32_t meshletCount = *reinterpret_cast<const uint32_t*>(buffer.data() + offset);
-    offset += sizeof(uint32_t);
-
-    // 7. meshlet 平坦数组 (Meshlet[meshletCount])
-    const size_t meshletBytes = static_cast<size_t>(meshletCount) * sizeof(Meshlet);
-    if (offset + meshletBytes > fileSize) return false;
-    outData.meshlets.resize(meshletCount);
-    std::memcpy(outData.meshlets.data(), buffer.data() + offset, meshletBytes);
-    offset += meshletBytes;
-
-    // 8. meshletVertices 总数
-    if (offset + sizeof(uint32_t) > fileSize) return false;
-    const uint32_t meshletVerticesCount = *reinterpret_cast<const uint32_t*>(buffer.data() + offset);
-    offset += sizeof(uint32_t);
-
-    // 9. meshletVertices 平坦数组 (uint32_t[meshletVerticesCount])
-    const size_t mvBytes = static_cast<size_t>(meshletVerticesCount) * sizeof(uint32_t);
-    if (offset + mvBytes > fileSize) return false;
-    outData.meshletVertices.resize(meshletVerticesCount);
-    std::memcpy(outData.meshletVertices.data(), buffer.data() + offset, mvBytes);
-    offset += mvBytes;
-
-    // 10. meshletTriangles 总数
-    if (offset + sizeof(uint32_t) > fileSize) return false;
-    const uint32_t meshletTrianglesCount = *reinterpret_cast<const uint32_t*>(buffer.data() + offset);
-    offset += sizeof(uint32_t);
-
-    // 11. meshletTriangles 平坦数组 (uint32_t[meshletTrianglesCount])
-    const size_t mtBytes = static_cast<size_t>(meshletTrianglesCount) * sizeof(uint32_t);
-    if (offset + mtBytes > fileSize) return false;
-    outData.meshletTriangles.resize(meshletTrianglesCount);
-    std::memcpy(outData.meshletTriangles.data(), buffer.data() + offset, mtBytes);
-    offset += mtBytes;
-
-    // 12. numPartitions
-    if (offset + sizeof(uint32_t) > fileSize) return false;
-    outData.numPartitions = *reinterpret_cast<const uint32_t*>(buffer.data() + offset);
-    offset += sizeof(uint32_t);
-
-    // 13. meshletPartitions (uint32_t[meshletCount])
-    if (outData.numPartitions > 0)
-    {
-        const size_t partBytes = static_cast<size_t>(meshletCount) * sizeof(uint32_t);
-        if (offset + partBytes > fileSize) return false;
-        outData.meshletPartitions.resize(meshletCount);
-        std::memcpy(outData.meshletPartitions.data(), buffer.data() + offset, partBytes);
-        offset += partBytes;
-    }
-
-    assert(offset == fileSize);
-    return true;
-}
+// 写出带分页表的文件。读取时也兼容没有分页表的旧文件，失败不覆盖输出。
+RENDERSYSTEM_API bool SerializeMeshletFile(const MeshletFileData& data, std::vector<uint8_t>& bytes);
+RENDERSYSTEM_API bool DeserializeMeshletFile(std::span<const uint8_t> bytes, MeshletFileData& outData);
+RENDERSYSTEM_API bool LoadMeshletFile(const std::string& filePath, MeshletFileData& outData);
 
 NS_RENDERSYSTEM_END
 
