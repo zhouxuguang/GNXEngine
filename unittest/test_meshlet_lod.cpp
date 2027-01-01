@@ -81,6 +81,36 @@ TEST_CASE("At equality only the coarser replacement is accepted", "[meshlet][lod
     CHECK(PassesCut(0, Inf, 0));
 }
 
+TEST_CASE("At a zero-error tie the BVH selects only the coarsest replacement", "[meshlet][lod][bvh]")
+{
+    // Make all finite errors exactly equal across several LODs. The root's
+    // virtual parent retains infinite error, even with the eye inside a sphere.
+    auto data = TestAsset();
+    for (auto& group : data.groups)
+    {
+        if (!group.parents.empty())
+            group.parentLodError = 0;
+        for (uint32_t id : group.children)
+        {
+            data.meshlets[id].lodError = 0;
+            data.meshlets[id].parentLodError = group.parentLodError;
+        }
+    }
+    REQUIRE(RenderSystem::MeshletBuilder::BuildHierarchy(data, data.hierarchy));
+    REQUIRE(data.HasValidHierarchy());
+    auto p = MakeParams(data);
+    p.frustumCull = 0;
+    p.threshold = 0;
+    const std::array instances{MakeInstance(Identity())};
+    const Camera camera{Identity(), Matrix4x4f::CreateInfiniteReverseZPerspective(45, 1.f, 0.1f), 720, 0.1f};
+    TraversalStats stats;
+    const auto cut = TraverseBVH(data, MakeBVHLayout(data), p, instances, camera, nullptr, &stats);
+    REQUIRE(cut == Reference(data, p, instances, camera));
+    CHECK(cut.front() == data.lodMeshletCounts.back());
+    CHECK(stats.testedClusters == data.lodMeshletCounts.back());
+    CHECK(HasExactCoverage(data, std::span(cut).subspan(p.FeedbackWords(Capture::Counts))));
+}
+
 TEST_CASE("Instance bounds use maximum geometric stretch, independent of translation", "[meshlet][lod]")
 {
     CHECK(MakeInstance(Matrix4x4f::CreateTranslate(10000, 0, -17)).scale == 1);
@@ -281,6 +311,128 @@ TEST_CASE("BVH keeps a visible cluster sphere even when its triangle box misses 
     REQUIRE(trace.size() == 1);
     CHECK(trace.front().state == VisitState::Leaf);
     CHECK(trace.front().selected == 1);
+}
+
+TEST_CASE("The BVH broad phase preserves float sphere tangency at the near plane", "[meshlet][lod][bvh]")
+{
+    const float xyz[] = {-0.1f,0,0, 0.1f,0,0, 0,0.1f,0};
+    const uint32_t indices[] = {0, 1, 2};
+    RenderSystem::MeshletBuilder builder;
+    MeshletFileData data;
+    REQUIRE(builder.Build(xyz, 3, indices, 3, data));
+    REQUIRE(builder.SortMeshletsForPaging(data));
+    REQUIRE(builder.AllocatePages(data));
+    REQUIRE(builder.BuildHierarchy(data, data.hierarchy));
+    const auto layout = MakeBVHLayout(data);
+    const auto p = MakeParams(data);
+    const Camera camera{Identity(), Matrix4x4f::CreateInfiniteReverseZPerspective(45, 1.f, 0.1f), 720, 0.1f};
+    // The scaled radius rounds up in float. Its exact double product is
+    // slightly smaller, which used to reject the node before testing the leaf.
+    constexpr float scale = 0.34f;
+    const auto world = Matrix4x4f::CreateScale(scale, scale, scale);
+    const float z = MakeInstance(world).WorldSphere(data.meshlets[0].boundingSphere).w - camera.nearZ;
+    for (float depth : {std::nextafter(z, -1.f), z, std::nextafter(z, 1.f)})
+    {
+        const std::array instances{MakeInstance(Matrix4x4f::CreateTranslate(0, 0, depth) * world)};
+        const auto reference = Reference(data, p, instances, camera);
+        REQUIRE(reference.front() == (depth <= z ? 1 : 0));
+        CHECK(TraverseBVH(data, layout, p, instances, camera) == reference);
+    }
+}
+
+TEST_CASE("BVH resolves split groups through page offsets and prunes entire subtrees", "[meshlet][lod][bvh]")
+{
+    auto source = TestAsset();
+    // Increase the vertex stride so this small grid spans many logical pages.
+    source.vertexAttributeCount = 64;
+    source.vertexAttributes.resize(size_t(source.GetVertexCount()) * source.vertexAttributeCount);
+    REQUIRE(RenderSystem::MeshletBuilder::AllocatePages(source));
+    REQUIRE(RenderSystem::MeshletBuilder::BuildHierarchy(source, source.hierarchy));
+    // Scan the original clusters but traverse only the deserialized tree.
+    std::vector<uint8_t> bytes;
+    MeshletFileData data;
+    REQUIRE(SerializeMeshletFile(source, bytes));
+    REQUIRE(DeserializeMeshletFile(bytes, data));
+    REQUIRE(data.groupParts == source.groupParts);
+    REQUIRE(data.hierarchy.nodes == source.hierarchy.nodes);
+    REQUIRE(data.groupParts.size() > data.groups.size());
+    REQUIRE(std::any_of(data.hierarchy.nodes.begin(), data.hierarchy.nodes.end(),
+                        [](const auto& node) { return node.pageClusterOffset > 0; }));
+    const auto layout = MakeBVHLayout(data);
+    const std::array instances{MakeInstance(Identity()), MakeInstance(Matrix4x4f::CreateTranslate(500, 0, 0))};
+    const Camera camera{Matrix4x4f::CreateTranslate(0, 0, -6),
+                        Matrix4x4f::CreateInfiniteReverseZPerspective(45, 16.f / 9, 0.1f), 1280, 0.1f};
+    auto p = MakeParams(data);
+    p.frustumCull = 0;
+    TraversalStats stats;
+    std::vector<Visit> trace;
+    for (float threshold : {0.f, 1.f, 10000.f})
+    {
+        CAPTURE(threshold);
+        p.threshold = threshold;
+        const auto cut = TraverseBVH(data, layout, p, instances, camera, &trace, &stats);
+        REQUIRE(cut == Reference(source, p, instances, camera));
+        CHECK(HasExactCoverage(data, std::span(cut).subspan(p.FeedbackWords(Capture::Counts))));
+        uint64_t nodes = 0, leaves = 0, tested = 0;
+        for (size_t i = 0; i < trace.size(); ++i)
+        {
+            nodes += trace[i].state != VisitState::Skipped;
+            if (trace[i].state == VisitState::Leaf)
+            {
+                const auto& part = data.groupParts[data.hierarchy.nodes[i].groupPartIndex];
+                ++leaves;
+                tested += part.meshletCount;
+            }
+        }
+        CHECK(stats.visitedNodes == nodes);
+        CHECK(stats.visitedLeaves == leaves);
+        CHECK(stats.testedClusters == tested);
+        CHECK(stats.testedClusters <= data.GetMeshletCount());
+        CHECK(stats.frustumCulled == 0);
+    }
+    CHECK(stats.errorCulled > 0);
+    CHECK(stats.visitedNodes < data.hierarchy.nodes.size());
+    CHECK(stats.testedClusters == data.lodMeshletCounts.back());
+
+    p.firstInstance = 1;
+    p.frustumCull = 1;
+    const auto hidden = TraverseBVH(data, layout, p, instances, camera, nullptr, &stats);
+    REQUIRE(hidden == Reference(source, p, instances, camera));
+    CHECK(stats.visitedNodes == 1);
+    CHECK(stats.frustumCulled == 1);
+    CHECK(stats.visitedLeaves == 0);
+    CHECK(stats.testedClusters == 0);
+    CHECK(stats.errorCulled == 0);
+
+    p.instanceCount = 2; // The requested instance range no longer fits.
+    CHECK(TraverseBVH(data, layout, p, instances, camera, nullptr, &stats).empty());
+    CHECK(Reference(data, p, instances, camera).empty());
+    CHECK(stats.visitedNodes == 0);
+    CHECK_FALSE(SelectionDifference(p, {}, {}).empty());
+}
+
+TEST_CASE("Selection comparison detects equal-count ID swaps and counter-only mismatches", "[meshlet][lod][bvh]")
+{
+    Params p;
+    p.instanceCount = 2;
+    p.levelCount = 3;
+    p.maskWords = 3;
+    std::vector<uint32_t> reference(p.FeedbackWords(Capture::Selection));
+    const size_t word = p.FeedbackWords(Capture::Counts) + p.maskWords + 1;
+    reference[2] = reference[3] = reference[6] = 1;
+    reference[word] = 1u << 31;
+    auto actual = reference;
+    CHECK(SelectionDifference(p, reference, actual).empty());
+    actual[word] = 1u << 30;
+    CHECK(SelectionDifference(p, reference, actual).find("instance=1 cluster=62") != std::string::npos);
+    for (auto [index, label] : {std::pair{2, "instance=1 clusters"}, {3, "instance=1 triangles"}, {6, "LOD=2"}})
+    {
+        actual = reference;
+        ++actual[index];
+        CHECK(SelectionDifference(p, reference, actual).find(label) != std::string::npos);
+    }
+    actual.pop_back();
+    CHECK_FALSE(SelectionDifference(p, reference, actual).empty());
 }
 
 TEST_CASE("Task dispatch covers every group part, even when a dispatch row overflows", "[meshlet][lod]")
