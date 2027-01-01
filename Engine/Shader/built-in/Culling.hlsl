@@ -52,8 +52,9 @@ bool SphereInFrustum(float3 center, float radius, float4 planes[6])
     [unroll]
     for (int i = 0; i < 6; i++)
     {
-        // 带符号距离 + 半径 < 0 → 整个球在平面背面
-        if (dot(planes[i].xyz, center) + planes[i].w + radius < 0)
+        // 与 CPU 一样先算有符号距离，再加半径。DXC 重排加法会改变相切处的舍入结果。
+        precise float support = dot(planes[i].xyz, center) + planes[i].w + radius;
+        if (support < 0)
             return false;
     }
     return true;

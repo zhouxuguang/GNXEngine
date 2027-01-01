@@ -40,6 +40,14 @@ bool BoxInFrustum(const Node& node, double padding, const Instance& inst, const 
     const auto& m = inst.world;
     const auto& c = node.boundsCenter;
     const auto center = m * Vector4f(c[0], c[1], c[2], 1);
+    // The final sphere test rounds the transform, radius and plane dot to
+    // float. A double support radius can be slightly smaller at tangency.
+    // Bound rounding by the input magnitudes (also under cancellation) and
+    // leave borderline decisions to the unchanged per-cluster test.
+    double magnitude = padding * inst.scale;
+    for (int k = 0; k < 3; ++k)
+        magnitude += (std::abs(double(c[k])) + node.boundsExtent[k]) * inst.scale + std::abs(m[k][3]);
+    constexpr double roundoff = 8 * std::numeric_limits<float>::epsilon();
     for (int i = 0; i < 6; ++i)
     {
         const auto& p = frustum.GetPlanes()[i];
@@ -48,7 +56,8 @@ bool BoxInFrustum(const Node& node, double padding, const Instance& inst, const 
         for (int k = 0; k < 3; ++k)
             radius += std::abs(double(p.x) * m[0][k] + double(p.y) * m[1][k] + double(p.z) * m[2][k])
                     * node.boundsExtent[k];
-        if (p.x * center.x + p.y * center.y + p.z * center.z + p.w + radius < 0)
+        const double margin = roundoff * (magnitude + std::abs(p.w));
+        if (p.x * center.x + p.y * center.y + p.z * center.z + p.w + radius < -margin)
             return false;
     }
     return true;
