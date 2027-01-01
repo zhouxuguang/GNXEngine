@@ -27,7 +27,7 @@ NS_RENDERSYSTEM_BEGIN
 // triangleIndices 直接存储全局 vertexPositions 的索引，不复制顶点数据。
 //
 // 组边界（与其他组的共享边）在内部 compact 后自然变成 mesh border，
-// Simplify() 内部使用 meshopt_SimplifyLockBorder 自动锁定。
+// Simplify() 使用 meshopt_SimplifyLockBorder 锁边，并保护正反向数量不匹配的非流形边。
 struct MergedGroup
 {
     std::vector<uint32_t> triangleIndices;   // 三角形索引，直接指向全局 vertexPositions
@@ -55,7 +55,7 @@ public:
     MeshletBuilder();
     ~MeshletBuilder();
 
-    // 可用更小的目标做实验，但不能突破 §4.2.1 的硬上限。
+    // 允许使用较小的实验预算，不得突破 Mesh Shader 的输出上限。
     void SetMaxVertices(uint32_t maxVerts) { mMaxVertices = std::clamp(maxVerts, 3u, kMeshletMaxVertices); }
     uint32_t GetMaxVertices() const { return mMaxVertices; }
 
@@ -70,7 +70,7 @@ public:
     void SetMaxLodLevels(int levels) { mMaxLodLevels = levels; }
     int GetMaxLodLevels() const { return mMaxLodLevels; }
 
-    // 设置最小三角形数（默认 128）
+    // 设置最小三角形数（默认 kMeshletMaxTriangles）
     void SetMinTriangles(size_t minTris) { mMinTriangles = minTris; }
     size_t GetMinTriangles() const { return mMinTriangles; }
 

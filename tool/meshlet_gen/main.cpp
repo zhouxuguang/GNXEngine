@@ -45,7 +45,7 @@ static void PrintUsage(const char* appName)
 
 // 在 Morton 排序前判断最粗层是否一定能装入根页。每次换页浪费的空间
 // 小于本层最大的簇，预留这部分空间后，组内排序不会影响容量保证。
-static bool FitsRootBudget(const MeshletFileData& data)
+static uint64_t RequiredRootBytes(const MeshletFileData& data)
 {
     uint64_t total = 0;
     uint64_t largest = 0;
@@ -55,7 +55,7 @@ static bool FitsRootBudget(const MeshletFileData& data)
         total += bytes;
         largest = std::max(largest, bytes);
     }
-    return total + (kMeshletMaxRootPages - 1) * largest <= kMeshletMaxRootPages * kMeshletRootPageBytes;
+    return total + (kMeshletMaxRootPages - 1) * largest;
 }
 
 // -----------------------------------------------------------------------
@@ -220,27 +220,33 @@ int main(int argc, char* argv[])
     // ===================================================================
     // 5. 递归构建 LOD 层级：MergeGroups → Simplify → BuildMeshlets
     // ===================================================================
-    if (outData.numPartitions > 0)
+    if (outData.GetMeshletCount() > 1)
     {
         std::cout << "\n--- Building LOD Hierarchy ---" << std::endl;
 
+        constexpr uint64_t rootCapacity = kMeshletMaxRootPages * kMeshletRootPageBytes;
+        uint64_t required = RequiredRootBytes(outData);
         uint32_t weldPrefix = 0;
         while (outData.lodCount < static_cast<uint32_t>(builder.GetMaxLodLevels()) &&
-               (outData.lodMeshletCounts.back() > kMeshletMaxGroupSize || !FitsRootBudget(outData)))
+               (outData.lodMeshletCounts.back() > kMeshletMaxGroupSize || required > rootCapacity))
         {
-            if (!builder.BuildNextLOD(outData, weldPrefix))
+            const uint64_t previous = required;
+            const bool built = builder.BuildNextLOD(outData, weldPrefix);
+            if (built)
             {
-                // 硬法线可能让所有顶点都成为锁边。保留已生成的各层和 UV 接缝，
-                // 仅根页放不下时才允许后续粗层合并同位置、同 UV 的法线变体。
-                if (!withAttributes || weldPrefix || FitsRootBudget(outData))
-                    break;
+                required = RequiredRootBytes(outData);
+                std::cout << "  LOD " << outData.lodCount - 1 << ": "
+                          << outData.lodMeshletCounts.back() << " meshlets" << std::endl;
+            }
+            // 64 顶点预算下，三角形虽减少，重切引入的重复顶点却可能增加页占用。
+            // 以根页所需字节判断停滞，仅在放不下时对后续粗层焊接法线变体。
+            if (withAttributes && !weldPrefix && required > rootCapacity && required >= previous)
+            {
                 weldPrefix = 3;
                 std::cout << "  Retrying coarse LODs with normal seams welded, preserving UVs." << std::endl;
-                continue;
             }
-            std::cout << "  LOD " << outData.lodCount - 1 << ": "
-                      << outData.lodMeshletCounts.back() << " meshlets"
-                      << std::endl;
+            else if (!built)
+                break;
         }
     }
 
@@ -253,7 +259,7 @@ int main(int argc, char* argv[])
         return 1;
     }
     std::cout << "Paging order: " << outData.lodCount << " LODs (coarse to fine), "
-              << outData.numPartitions << " groups, Morton sorted." << std::endl;
+              << outData.groups.size() << " groups, Morton sorted." << std::endl;
 
     // ===================================================================
     // 7. 论文 §4.4.2，分配根页和流送页，建立页内组切片。

@@ -388,6 +388,34 @@ struct LocalGroup
     float error = 0;
 };
 
+// LockBorder 把存在反向边的半边视作已配对。非流形边可能有两条正向、
+// 一条反向，剩下的一条仍是组边界，邻组单独切换 LOD 时必须保留它。
+std::vector<unsigned char> LockUnpairedEdges(const LocalGroup& group)
+{
+    struct Counts { uint32_t forward = 0, reverse = 0; };
+    std::unordered_map<uint64_t, Counts> uses;
+    uses.reserve(group.indices.size() / 2);
+    for (size_t t = 0; t < group.indices.size(); t += 3)
+    {
+        for (size_t k = 0; k < 3; ++k)
+        {
+            const uint32_t a = group.indices[t + k], b = group.indices[t + (k + 1) % 3];
+            const uint64_t key = (uint64_t(std::min(a, b)) << 32) | std::max(a, b);
+            auto& counts = uses[key];
+            ++(a < b ? counts.forward : counts.reverse);
+        }
+    }
+
+    std::vector<unsigned char> locks(group.globalIds.size(), 0);
+    for (const auto& [key, counts] : uses)
+    {
+        // 普通开放边和属性接缝仍由 meshoptimizer 处理，避免锁死可简化的接缝。
+        if (counts.forward && counts.reverse && counts.forward != counts.reverse)
+            locks[key >> 32] = locks[uint32_t(key)] = 1;
+    }
+    return locks;
+}
+
 LocalGroup SimplifyGroup(const MergedGroup& source, const float* positions, size_t vertexCount,
                          size_t targetIndexCount, float targetError,
                          std::span<const float> attributes = {}, uint32_t weldPrefix = 0)
@@ -438,8 +466,9 @@ LocalGroup SimplifyGroup(const MergedGroup& source, const float* positions, size
     float relativeError = 0;
     // 焊接后，未引用的同位置顶点不能再被简化器计入接缝。焊接不改变位置范围。
     const unsigned options = meshopt_SimplifyLockBorder | (weldPrefix ? meshopt_SimplifySparse : 0);
-    const size_t count = meshopt_simplify(simplified.data(), group.indices.data(), group.indices.size(),
-        group.positions.data(), group.globalIds.size(), 3 * sizeof(float),
+    const auto locks = LockUnpairedEdges(group);
+    const size_t count = meshopt_simplifyWithAttributes(simplified.data(), group.indices.data(), group.indices.size(),
+        group.positions.data(), group.globalIds.size(), 3 * sizeof(float), nullptr, 0, nullptr, 0, locks.data(),
         target, targetError, options, &relativeError);
     // 简化为空时保留输入几何，避免其它组取得进展时丢掉这一组。
     if (count != 0)
@@ -472,14 +501,15 @@ void MeshletBuilder::MergeGroups(
     std::vector<MergedGroup>& outGroups)
 {
     outGroups.clear();
-    if (meshletStart > inData.meshlets.size() || meshletCount > inData.meshlets.size() - meshletStart)
+    if (inData.clusters.size() != inData.meshlets.size() || meshletStart > inData.meshlets.size() ||
+        meshletCount > inData.meshlets.size() - meshletStart)
         return;
 
-    // 每簇只解码一次，保留跨层全局组号。兼容仅有分区表的旧数据。
+    // 每簇只解码一次，按照全局所属组号合并。
     std::unordered_map<uint32_t, size_t> groupIndices;
     for (size_t id = meshletStart; id < meshletStart + meshletCount; ++id)
     {
-        const uint32_t groupId = inData.meshletPartitions.empty() ? 0 : inData.meshletPartitions[id];
+        const uint32_t groupId = inData.clusters[id].memberOfGroup;
         auto [it, inserted] = groupIndices.try_emplace(groupId, outGroups.size());
         if (inserted)
             outGroups.emplace_back().groupId = groupId;
