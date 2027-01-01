@@ -74,6 +74,11 @@ target_link_libraries(test_meshlet_pages PRIVATE Catch2::Catch2WithMain GNXEngin
 set_property(TARGET test_meshlet_pages PROPERTY FOLDER "unittest")
 add_test(NAME test_meshlet_pages COMMAND test_meshlet_pages)
 
+add_executable(test_meshlet_hierarchy test_meshlet_hierarchy.cpp)
+target_link_libraries(test_meshlet_hierarchy PRIVATE Catch2::Catch2WithMain GNXEngine meshoptimizer)
+set_property(TARGET test_meshlet_hierarchy PROPERTY FOLDER "unittest")
+add_test(NAME test_meshlet_hierarchy COMMAND test_meshlet_hierarchy)
+
 add_executable(test_meshlet_clusters test_meshlet_clusters.cpp)
 target_link_libraries(test_meshlet_clusters PRIVATE Catch2::Catch2WithMain GNXEngine meshoptimizer)
 set_property(TARGET test_meshlet_clusters PROPERTY FOLDER "unittest")
