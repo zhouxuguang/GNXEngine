@@ -418,6 +418,9 @@ bool MeshletFrameWork::RenderScene()
         return false;
 
     const bool capture = mParams.capture != Capture::Off;
+    const bool checkUpload = mOptions.validate && mValidationFrame == 0;
+    if (checkUpload && !mGpuCull.RecordUploadReadback(mRenderDevice, command))
+        return false;
     const auto bytes = mParams.FeedbackWords(mParams.capture) * sizeof(uint32_t);
     if (capture)
     {
@@ -458,6 +461,8 @@ bool MeshletFrameWork::RenderScene()
     else if (mParams.capture == Capture::Selection)
     {
         command->WaitUntilCompleted();
+        if (checkUpload && !mGpuCull.ValidateUpload(mData, GetBVHLayout()))
+            return false;
         if (!ReadSelection() || (mImageName && !CheckImage()))
             return false;
     }

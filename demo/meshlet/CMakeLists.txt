@@ -4,6 +4,7 @@ add_executable(meshlet
     MeshletFrameWork.h
     MeshletGpuCull.cpp
     MeshletGpuCull.h
+    MeshletGpuCullValidation.cpp
     MeshletLOD.cpp
     MeshletLOD.h
     MeshletBVHView.cpp
