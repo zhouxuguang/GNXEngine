@@ -26,10 +26,13 @@ public:
     void Resize(uint32_t width, uint32_t height) override;
     void RenderFrame() override;
     int ExitCode() const { return mExitCode; }
+    static bool ValidateBVH(std::string path, bool sweep);
 
 private:
     void Fail(const char* reason);
-    bool LoadMeshletData();
+    static bool LoadMeshletData(std::string& path, RenderSystem::MeshletFileData& data,
+                                mathutil::AxisAlignedBoxf& bounds, float& extent);
+    static std::vector<MeshletLOD::Instance> MakeInstances(float extent, bool validation);
     bool InitCullingData();
     bool CreatePipeline();
     void FrameModel();

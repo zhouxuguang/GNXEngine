@@ -36,8 +36,14 @@ void MeshletFrameWork::Initlize()
         !mRenderDevice->GetFeatures().shader.meshShader)
         return Fail("Task and mesh shaders are required");
 
-    if (!LoadMeshletData())
+    if (!LoadMeshletData(mOptions.path, mData, mBounds, mExtent))
         return Fail("Failed to load the meshlet asset");
+    mInstances = MakeInstances(mExtent, mOptions.validate);
+    LOG_INFO("Cluster hierarchy: %u LODs, %zu groups, %u attributes per vertex",
+             mData.lodCount, mData.groups.size(), mData.vertexAttributeCount);
+    if (!mData.pages.empty())
+        LOG_INFO("Meshlet page layout: %u root, %zu streaming, %zu group parts",
+                 mData.GetRootPageCount(), mData.pages.size() - mData.GetRootPageCount(), mData.groupParts.size());
     mParams = MeshletLOD::MakeParams(mData);
     if (mOptions.bvh)
         mParams.mode = ViewMode::BVH;
@@ -58,32 +64,47 @@ void MeshletFrameWork::Initlize()
                 mData.lodCount, mData.GetMeshletCount(), mData.groups.size(), mData.hierarchy.nodes.size());
 }
 
-bool MeshletFrameWork::LoadMeshletData()
+bool MeshletFrameWork::LoadMeshletData(std::string& path, MeshletFileData& data,
+                                       AxisAlignedBoxf& bounds, float& extent)
 {
-    if (mOptions.path.empty())
-        mOptions.path = GetProjectAssetDir() + "meshlet/horse_statue_01_1k.meshlet";
+    if (path.empty())
+        path = GetProjectAssetDir() + "meshlet/horse_statue_01_1k.meshlet";
 
-    if (!LoadMeshletFile(mOptions.path, mData))
+    if (!LoadMeshletFile(path, data))
     {
         std::fprintf(stderr, "Expected a complete MPG3 asset with a BVH (max %u vertices, %u triangles, %u clusters/group). "
                      "Re-export with meshlet_gen: %s\n", kMeshletMaxVertices, kMeshletMaxTriangles,
-                     kMeshletMaxGroupSize, mOptions.path.c_str());
+                     kMeshletMaxGroupSize, path.c_str());
         return false;
     }
 
-    MeshletBounds bounds;
-    for (const auto& group : mData.groups)
+    MeshletBounds box;
+    for (const auto& group : data.groups)
         if (group.lodLevel == 0)
-            bounds.Include(group.bounds);
-    mBounds = AxisAlignedBoxf({bounds.lower[0], bounds.lower[1], bounds.lower[2]},
-                              {bounds.upper[0], bounds.upper[1], bounds.upper[2]});
-    LOG_INFO("Cluster hierarchy: %u LODs, %zu groups, %u attributes per vertex",
-             mData.lodCount, mData.groups.size(), mData.vertexAttributeCount);
-    mExtent = std::max({mBounds.Width(), mBounds.Height(), mBounds.Depth(), 1e-4f});
-    if (!mData.pages.empty())
-        LOG_INFO("Meshlet page layout: %u root, %zu streaming, %zu group parts",
-                 mData.GetRootPageCount(), mData.pages.size() - mData.GetRootPageCount(), mData.groupParts.size());
+            box.Include(group.bounds);
+    bounds = AxisAlignedBoxf({box.lower[0], box.lower[1], box.lower[2]},
+                             {box.upper[0], box.upper[1], box.upper[2]});
+    extent = std::max({bounds.Width(), bounds.Height(), bounds.Depth(), 1e-4f});
     return true;
+}
+
+std::vector<MeshletLOD::Instance> MeshletFrameWork::MakeInstances(float extent, bool validation)
+{
+    // Slot 0 is the single model at the origin. Slots 1..200 are the original grid.
+    std::vector<MeshletLOD::Instance> instances;
+    instances.reserve(GridInstances + 1);
+    Matrix4x4f identity;
+    identity.MakeIdentity();
+    instances.push_back(MeshletLOD::MakeInstance(identity));
+    const float spacing = 1.6f * extent;
+    for (uint32_t i = 0; i < GridInstances; ++i)
+    {
+        auto model = Matrix4x4f::CreateTranslate((i % 20 - 9.5f) * spacing, 0, (i / 20 - 4.5f) * spacing);
+        if (validation && i % 3 == 0)
+            model = model * Matrix4x4f::CreateRotationY(0.45f) * Matrix4x4f::CreateScale(0.6f, 1.3f, 0.85f);
+        instances.push_back(MeshletLOD::MakeInstance(model));
+    }
+    return instances;
 }
 
 bool MeshletFrameWork::InitCullingData()
@@ -109,19 +130,6 @@ bool MeshletFrameWork::InitCullingData()
     for (const auto& g : mData.groups)
         groups.push_back({g.parentLodBounds, g.parentLodError});
     mLeavesSSBO = upload(mData.groupParts, "Meshlet_LODLeaves");
-
-    // Slot 0 is the single model at the origin. Slots 1..200 are the original grid.
-    Matrix4x4f identity;
-    identity.MakeIdentity();
-    mInstances.push_back(MeshletLOD::MakeInstance(identity));
-    const float spacing = 1.6f * mExtent;
-    for (uint32_t i = 0; i < GridInstances; ++i)
-    {
-        auto model = Matrix4x4f::CreateTranslate((i % 20 - 9.5f) * spacing, 0, (i / 20 - 4.5f) * spacing);
-        if (mOptions.validate && i % 3 == 0)
-            model = model * Matrix4x4f::CreateRotationY(0.45f) * Matrix4x4f::CreateScale(0.6f, 1.3f, 0.85f);
-        mInstances.push_back(MeshletLOD::MakeInstance(model));
-    }
 
     mVertexPosSSBO = upload(mData.vertexPositions, "Meshlet_Vertices");
     mMeshletDescSSBO = upload(mData.meshlets, "Meshlet_Descs");

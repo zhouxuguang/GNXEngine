@@ -3,7 +3,6 @@
 #include "Runtime/RenderSystem/include/SceneManager.h"
 #include <imgui.h>
 #include <algorithm>
-#include <bit>
 #include <cstdio>
 #include <filesystem>
 
@@ -12,12 +11,144 @@ using namespace mathutil;
 
 namespace
 {
-constexpr uint32_t FirstImage = 11;
+constexpr uint32_t GridFrame = 9;
+constexpr uint32_t FirstImage = GridFrame + 2;
 constexpr uint32_t FirstBVH = FirstImage + 6;
 constexpr uint32_t BasicFrames = FirstBVH + 4 * 2;
 constexpr float Distances[] = {1, 2, 3, 4, 8, 12};
 constexpr float Thresholds[] = {0.25f, 0.5f, 1, 2, 4};
 constexpr uint32_t SweepFrames = 191 * std::size(Thresholds);
+constexpr uint32_t Width = 1280, Height = 720;
+
+// One set of camera and threshold inputs for the headless and rendered checks.
+struct Sample
+{
+    Vector3f offset{0, 0, 1};
+    float fov = 45;
+    float nearZ = 0.1f;
+    float threshold = 1;
+    bool grid = false;
+};
+
+Sample ValidationSample(uint32_t frame, float extent)
+{
+    Sample s;
+    if (frame < std::size(Distances))
+        s.offset.z = Distances[frame];
+    else if (frame == 6)
+        s.threshold = 0; // equality with the leaf error
+    else if (frame == 7)
+        s.offset.z = 0.05f; // eye inside the near-plane region
+    else if (frame == 8)
+    {
+        s.offset = Vector3f(-0.7f, 0.35f, 1.25f) * extent;
+        s.threshold = 2.5f;
+        s.fov = 68;
+    }
+    else if (frame < FirstImage)
+    {
+        s.grid = true;
+        s.offset = Vector3f(0, 2.5f, 5.5f) * extent;
+    }
+    else if (frame >= BasicFrames)
+    {
+        const uint32_t index = frame - BasicFrames;
+        s.offset.z = float(10 + index / std::size(Thresholds)) / 10.0f;
+        s.threshold = Thresholds[index % std::size(Thresholds)];
+    }
+    return s;
+}
+
+// A valid selection always has at least one instance's counters. An empty
+// vector denotes failure, distinct from a valid all-zero (off-screen) cut.
+std::vector<uint32_t> CheckedSelection(const MeshletLOD::MeshletFileData& data, const MeshletLOD::BVHLayout& layout,
+                                      const MeshletLOD::Params& p, std::span<const MeshletLOD::Instance> instances,
+                                      const MeshletLOD::Camera& view, uint32_t frame,
+                                      MeshletLOD::TraversalStats* stats = nullptr)
+{
+    const auto reference = MeshletLOD::Reference(data, p, instances, view);
+    auto bvh = MeshletLOD::TraverseBVH(data, layout, p, instances, view, nullptr, stats);
+    const auto diff = MeshletLOD::SelectionDifference(p, reference, bvh);
+    if (!diff.empty())
+    {
+        std::fprintf(stderr, "BVH / full scan mismatch: frame=%u cull=%u threshold=%.8g %s\n",
+                     frame, p.frustumCull, p.threshold, diff.c_str());
+        return {};
+    }
+    if (!p.frustumCull)
+    {
+        const size_t masks = p.FeedbackWords(MeshletLOD::Capture::Counts);
+        for (uint32_t i = 0; i < p.instanceCount; ++i)
+        {
+            const auto mask = std::span(bvh).subspan(masks + size_t(i) * p.maskWords, p.maskWords);
+            if (!MeshletLOD::HasExactCoverage(data, mask))
+            {
+                std::fprintf(stderr, "A path has zero or multiple hits: frame=%u instance=%u threshold=%.8g\n",
+                             frame, i, p.threshold);
+                return {};
+            }
+        }
+    }
+    return bvh;
+}
+}
+
+bool MeshletFrameWork::ValidateBVH(std::string path, bool sweep)
+{
+    RenderSystem::MeshletFileData data;
+    AxisAlignedBoxf bounds;
+    float extent;
+    if (!LoadMeshletData(path, data, bounds, extent))
+        return false;
+
+    const auto layout = MeshletLOD::MakeBVHLayout(data);
+    const auto instances = MakeInstances(extent, true);
+    auto p = MeshletLOD::MakeParams(data);
+    std::printf("Meshlet CPU BVH format=MPG3 levels=%u clusters=%u parts=%zu nodes=%zu\n",
+                data.lodCount, data.GetMeshletCount(), data.groupParts.size(), data.hierarchy.nodes.size());
+
+    // The rendered test uses two frames for the same grid pose. Here we
+    // check every pose, including every sweep point, in both culling modes.
+    constexpr uint32_t poses = GridFrame + 1;
+    const uint32_t samples = poses + (sweep ? SweepFrames : 0);
+    for (uint32_t cull : {0u, 1u})
+    {
+        p.frustumCull = cull;
+        uint64_t full = 0, tested = 0, leaves = 0, nodes = 0, errorCuts = 0, frustumCuts = 0;
+        uint32_t mixed = 0;
+        for (uint32_t i = 0; i < samples; ++i)
+        {
+            const uint32_t frame = i < poses ? i : BasicFrames + i - poses;
+            const auto s = ValidationSample(frame, extent);
+            p.threshold = s.threshold;
+            p.firstInstance = s.grid ? 1 : 0;
+            p.instanceCount = s.grid ? GridInstances : 1;
+            const MeshletLOD::Camera view{
+                Matrix4x4f::CreateLookAt(bounds.center + s.offset, bounds.center, {0, 1, 0}),
+                Matrix4x4f::CreateInfiniteReverseZPerspective(s.fov, float(Width) / Height, s.nearZ),
+                float(Width), s.nearZ};
+            MeshletLOD::TraversalStats stats;
+            const auto cut = CheckedSelection(data, layout, p, instances, view, frame, &stats);
+            if (cut.empty())
+                return false;
+            full += uint64_t(p.instanceCount) * data.GetMeshletCount();
+            tested += stats.testedClusters;
+            leaves += stats.visitedLeaves;
+            nodes += stats.visitedNodes;
+            errorCuts += stats.errorCulled;
+            frustumCuts += stats.frustumCulled;
+            const auto levels = std::span(cut).subspan(2 * p.instanceCount, p.levelCount);
+            if (i >= poses && std::count_if(levels.begin(), levels.end(), [](uint32_t n) { return n > 0; }) > 1)
+                ++mixed;
+        }
+        std::printf("cull=%u frames=%u full=%llu tested=%llu nodes=%llu leaves=%llu "
+                    "errorCulled=%llu frustumCulled=%llu mixed=%u ids=match\n",
+                    cull, samples, (unsigned long long)full, (unsigned long long)tested,
+                    (unsigned long long)nodes, (unsigned long long)leaves, (unsigned long long)errorCuts,
+                    (unsigned long long)frustumCuts, mixed);
+    }
+    std::printf("PASS cpu-bvh checks=%u exactPathFrames=%u sweep=%u\n", samples * 2, samples, samples - poses);
+    return true;
 }
 
 void MeshletFrameWork::ConfigureValidationFrame()
@@ -25,42 +156,16 @@ void MeshletFrameWork::ConfigureValidationFrame()
     auto camera = RenderSystem::SceneManager::GetInstance()->GetCamera("MainCamera");
     const auto center = mBounds.center;
     const uint32_t frame = mValidationFrame;
-    float fov = 45;
-    float nearZ = 0.1f;
-    Vector3f offset(0, 0, 1);
-    mSingle = true;
+    auto s = ValidationSample(frame, mExtent);
+    mSingle = !s.grid;
     mWireframe = false;
     // Let ImGui measure the auto-sized panel before taking its screenshot.
     mShowPanel = frame < FirstImage;
     mImageName = nullptr;
     mParams.capture = MeshletLOD::Capture::Selection;
-    mParams.frustumCull = 0;
-    mParams.threshold = 1;
-    mParams.mode = MeshletLOD::Params{}.mode;
-    if (frame < std::size(Distances))
-        offset.z = Distances[frame];
-    else if (frame == 6)
-        mParams.threshold = 0; // exact equality with the leaf error
-    else if (frame == 7)
-    {
-        offset.z = 0.05f; // near-plane intersection, including the eye inside a sphere
-        mParams.mode = ViewMode::BVH;
-    }
-    else if (frame == 8)
-    {
-        offset = Vector3f(-0.7f, 0.35f, 1.25f) * mExtent;
-        mParams.threshold = 2.5f;
-        fov = 68;
-    }
-    else if (frame == 9 || frame == 10)
-    {
-        mSingle = false;
-        mParams.frustumCull = frame == 10;
-        if (frame == 10)
-            mParams.mode = ViewMode::BVH;
-        offset = Vector3f(0, 2.5f, 5.5f) * mExtent;
-    }
-    else if (frame < BasicFrames)
+    mParams.frustumCull = frame == GridFrame + 1;
+    mParams.mode = frame == 7 || frame == GridFrame + 1 ? ViewMode::BVH : MeshletLOD::Params{}.mode;
+    if (frame >= FirstImage && frame < BasicFrames)
     {
         // Identical geometry, different shading. Verify the actual RGBA8 attachment
         // independently of the mask written by the mesh shader.
@@ -76,8 +181,8 @@ void MeshletFrameWork::ConfigureValidationFrame()
         mWireframe = view == 4;
         mShowPanel = view >= 5 && IsImGuiEnabled();
         mParams.frustumCull = 1;
-        offset = Vector3f(0, 0.08f, 1.65f) * mExtent;
-        nearZ = std::min(0.1f, mExtent * 0.05f);
+        s.offset = Vector3f(0, 0.08f, 1.65f) * mExtent;
+        s.nearZ = std::min(0.1f, mExtent * 0.05f);
         if (view >= 6)
         {
             mParams.mode = ViewMode::BVH;
@@ -85,31 +190,26 @@ void MeshletFrameWork::ConfigureValidationFrame()
             mBVH.selectVisibleLeaf = view >= 8;
             mBVH.onlySelected = view >= 8;
             mBVH.showSphere = view == 9;
-            offset = Vector3f(0.55f, 0.28f, 1.65f) * mExtent;
+            s.offset = Vector3f(0.55f, 0.28f, 1.65f) * mExtent;
             if (view == 7)
-                mParams.threshold = 4;
+                s.threshold = 4;
         }
     }
-    else
-    {
-        const uint32_t sample = frame - BasicFrames;
-        offset.z = float(10 + sample / std::size(Thresholds)) / 10.0f;
-        mParams.threshold = Thresholds[sample % std::size(Thresholds)];
-    }
-    camera->LookAt(center + offset, center, {0, 1, 0});
-    camera->SetLens(fov, 1280, 720, nearZ, std::max(1000.0f, 100 * mExtent));
+    mParams.threshold = s.threshold;
+    camera->LookAt(center + s.offset, center, {0, 1, 0});
+    camera->SetLens(s.fov, Width, Height, s.nearZ, std::max(1000.0f, 100 * mExtent));
 }
 
 bool MeshletFrameWork::CompareSelection(std::span<const uint32_t> actual)
 {
-    const auto view = CurrentCamera();
-    const auto expected = MeshletLOD::Reference(mData, mParams, mInstances, view);
-    const auto bvh = MeshletLOD::TraverseBVH(mData, GetBVHLayout(), mParams, mInstances, view);
-    if (bvh != expected)
+    const auto expected = CheckedSelection(mData, GetBVHLayout(), mParams, mInstances, CurrentCamera(), mValidationFrame);
+    if (expected.empty())
+        return false;
+    const auto diff = MeshletLOD::SelectionDifference(mParams, expected, actual);
+    if (!diff.empty())
     {
-        const auto mismatch = std::mismatch(bvh.begin(), bvh.end(), expected.begin(), expected.end());
-        std::fprintf(stderr, "BVH / full scan mismatch: frame=%u feedback word=%zu threshold=%.8g\n",
-                     mValidationFrame, size_t(mismatch.first - bvh.begin()), mParams.threshold);
+        std::fprintf(stderr, "GPU / CPU mismatch: frame=%u cull=%u threshold=%.8g %s\n",
+                     mValidationFrame, mParams.frustumCull, mParams.threshold, diff.c_str());
         return false;
     }
     if (mParams.mode == ViewMode::BVH &&
@@ -121,49 +221,9 @@ bool MeshletFrameWork::CompareSelection(std::span<const uint32_t> actual)
         return false;
     }
     const uint32_t n = mParams.instanceCount;
-    const uint32_t words = mParams.maskWords;
-    const bool checkPaths = !mParams.frustumCull;
-    uint32_t levels = 0;
-    for (uint32_t level = 0; level < mParams.levelCount; ++level)
-    {
-        if (mTotals.levels[level] != expected[2 * n + level])
-        {
-            std::fprintf(stderr, "LOD%u count mismatch: frame=%u CPU=%u GPU=%u\n", level, mValidationFrame,
-                         expected[2 * n + level], mTotals.levels[level]);
-            return false;
-        }
-        levels += mTotals.levels[level] != 0;
-    }
-    for (uint32_t i = 0; i < n; ++i)
-    {
-        const size_t base = mParams.FeedbackWords(MeshletLOD::Capture::Counts) + size_t(i) * words;
-        const auto mask = actual.subspan(base, words);
-        for (uint32_t w = 0; w < words; ++w)
-        {
-            const uint32_t diff = mask[w] ^ expected[base + w];
-            if (diff == 0)
-                continue;
-            const uint32_t bit = std::countr_zero(diff);
-            std::fprintf(stderr, "LOD mismatch: frame=%u instance=%u cluster=%u CPU=%u GPU=%u threshold=%.8g\n",
-                         mValidationFrame, i, 32 * w + bit, (expected[base + w] >> bit) & 1u,
-                         (mask[w] >> bit) & 1u, mParams.threshold);
-            return false;
-        }
-        if (actual[2 * i] != expected[2 * i] || actual[2 * i + 1] != expected[2 * i + 1])
-        {
-            std::fprintf(stderr, "Count mismatch: frame=%u instance=%u CPU=%u/%u GPU=%u/%u\n",
-                         mValidationFrame, i, expected[2 * i], expected[2 * i + 1],
-                         actual[2 * i], actual[2 * i + 1]);
-            return false;
-        }
-        if (checkPaths && !MeshletLOD::HasExactCoverage(mData, mask))
-        {
-            std::fprintf(stderr, "A path has zero or multiple hits: frame=%u instance=%u\n", mValidationFrame, i);
-            return false;
-        }
-    }
-
-    mCoverageFrames += checkPaths;
+    const uint32_t levels = uint32_t(std::count_if(mTotals.levels.begin(), mTotals.levels.end(),
+                                                   [](uint32_t count) { return count > 0; }));
+    mCoverageFrames += !mParams.frustumCull;
     mCheckedPairs += uint64_t(n) * mData.GetMeshletCount();
     ++mCheckedFrames;
     if (mValidationFrame >= BasicFrames && levels > 1)

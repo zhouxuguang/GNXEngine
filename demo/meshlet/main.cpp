@@ -5,12 +5,16 @@
 int main(int argc, char* argv[])
 {
     MeshletOptions options;
-    const char* usage = "meshlet [model.meshlet] [--bvh] [--validate-lod [--sweep] [--capture-dir directory]]\n";
+    bool validateBVH = false;
+    const char* usage = "meshlet [model.meshlet] [--bvh] [--validate-lod [--sweep] [--capture-dir directory]]\n"
+                        "meshlet [model.meshlet] --validate-bvh [--sweep]  (CPU only, no window)\n";
     for (int i = 1; i < argc; ++i)
     {
         const std::string arg = argv[i];
         if (arg == "--validate-lod")
             options.validate = true;
+        else if (arg == "--validate-bvh")
+            validateBVH = true;
         else if (arg == "--bvh")
             options.bvh = true;
         else if (arg == "--sweep")
@@ -30,11 +34,14 @@ int main(int argc, char* argv[])
             return 2;
         }
     }
-    if (!options.validate && (options.sweep || !options.captureDirectory.empty()))
+    if ((validateBVH && (options.validate || options.bvh)) ||
+        (!options.validate && !options.captureDirectory.empty()) || (options.sweep && !options.validate && !validateBVH))
     {
         std::fputs(usage, stderr);
         return 2;
     }
+    if (validateBVH)
+        return MeshletFrameWork::ValidateBVH(options.path, options.sweep) ? 0 : 1;
     if (!options.captureDirectory.empty())
     {
         std::error_code ec;
