@@ -12,6 +12,7 @@
 #include "GraphicsPipeline.h"
 #include "VKShaderFunction.h"
 #include "VKTextureBase.h"
+#include <mutex>
 
 NAMESPACE_RENDERCORE_BEGIN
 
@@ -69,15 +70,12 @@ public:
     
     ~VKGraphicsPipeline()
     {
-        if (mPipeline != VK_NULL_HANDLE)
+        for (const auto& variant : mVariants)
         {
-            SafeDestroyPipeline(*mContext, mPipeline);
-            mPipeline = VK_NULL_HANDLE;
-        }
-        if (mWireframePipeline != VK_NULL_HANDLE)
-        {
-            SafeDestroyPipeline(*mContext, mWireframePipeline);
-            mWireframePipeline = VK_NULL_HANDLE;
+            if (variant.pipeline != VK_NULL_HANDLE)
+                SafeDestroyPipeline(*mContext, variant.pipeline);
+            if (variant.wireframe != VK_NULL_HANDLE)
+                SafeDestroyPipeline(*mContext, variant.wireframe);
         }
         if (mPipelineLayout != VK_NULL_HANDLE)
         {
@@ -103,28 +101,7 @@ public:
     virtual void AttachTaskShader(ShaderFunctionPtr shaderFunction) override;
     virtual void AttachMeshShader(ShaderFunctionPtr shaderFunction) override;
     
-    VkPipeline GetPipeline() const
-    {
-        return mPipeline;
-    }
-    
-    // 获取线框变体 PSO（静态 polygonMode=LINE，用于不支持动态 polygonMode 时）
-    VkPipeline GetWireframePipeline() const
-    {
-        return mWireframePipeline;
-    }
-    
-    // 是否已创建线框变体
-    bool HasWireframePipeline() const
-    {
-        return mWireframePipeline != VK_NULL_HANDLE;
-    }
-    
-    void Generate(const RenderPassFormat& passFormat);
-    
-    void ContructDes(const RenderPassFormat& passFormat);
-    
-    void CreatePipelineLayout();
+    VkPipeline GetPipeline(const RenderPassFormat& format, VkRenderPass renderPass, FillMode fillMode);
     
     VkPipelineLayout GetPipelineLayout() const
     {
@@ -151,28 +128,6 @@ public:
         return mDescriptorSets;
     }*/
     
-    void SetRenderPass(VkRenderPass renderPass)
-    {
-        mPipeCreateInfo.renderPass = renderPass;
-    }
-    
-    bool IsGenerated() const
-    {
-        return mGenerated;
-    }
-    
-    void SetPrimitiveType(VkPrimitiveTopology primitiveTopology)
-    {
-        if (mGenerated)
-        {
-            return;
-        }
-        VkPipelineInputAssemblyStateCreateInfo vertexAssemblyCreateInfo = {};
-        vertexAssemblyCreateInfo.topology = primitiveTopology;
-        vertexAssemblyCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-        mPipeCreateInfo.pInputAssemblyState = &vertexAssemblyCreateInfo;
-    }
-
     void SetCurrentFrameIndex(uint32_t currentFrameIndex)
     {
         mCurrentFrameIndex = currentFrameIndex;
@@ -185,7 +140,6 @@ public:
     VKGraphicsShaderPtr GetCurrentShader() const;
 
     const VertexInputLayout& GetVertexInputLayout() const { return mVertexInputLayout; }
-    const std::vector<ColorAttachmentDesc>& GetColorAttachmentDescs() const { return mColorAttachmentDescs; }
     const std::vector<VkPipelineColorBlendAttachmentState>& GetColorBlendStates() const { return mColorBlendStates; }
     
     // 获取资源绑定索引
@@ -205,20 +159,29 @@ public:
     const PushConstantBindingMap& GetPushConstantBindings() const { return mPushConstantBindings; }
     
 private:
-    VkPipeline mPipeline = VK_NULL_HANDLE;
-    VkPipeline mWireframePipeline = VK_NULL_HANDLE;  // 线框变体（静态 polygonMode=LINE）
+    // 同一组着色器可用于交换链和离屏目标。附件格式属于 PSO，布局和着色器由所有变体共享。
+    struct PipelineVariant
+    {
+        std::vector<VkFormat> colorFormats;
+        VkFormat depthFormat;
+        VkFormat stencilFormat;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkPipeline wireframe = VK_NULL_HANDLE;
+    };
+
+    void CreateVariant(PipelineVariant& variant, VkRenderPass renderPass);
+    void CreatePipelineLayout();
+
+    std::mutex mVariantsMutex;
+    std::vector<PipelineVariant> mVariants;
     VkPipelineLayout mPipelineLayout = VK_NULL_HANDLE;
     VulkanContextPtr mContext = nullptr;
-    VkGraphicsPipelineCreateInfo mPipeCreateInfo;
     uint32_t mCurrentFrameIndex = 0;
     VKGraphicsShaderPtr mShader = nullptr;
     VertexInputLayout mVertexInputLayout;
     std::vector<VkPipelineColorBlendAttachmentState> mColorBlendStates;
     
     GraphicsPipelineDesc mGraphicsPipelineDes;
-    std::vector<ColorAttachmentDesc> mColorAttachmentDescs;
-    
-    bool mGenerated = false;
     
     std::vector<VKShaderFunctionPtr> mShaders;
     

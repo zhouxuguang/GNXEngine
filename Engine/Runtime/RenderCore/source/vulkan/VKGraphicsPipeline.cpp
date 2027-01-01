@@ -161,12 +161,12 @@ static VkPipelineColorBlendAttachmentState CreateColorBlendState(const ColorAtta
 VKGraphicsPipeline::VKGraphicsPipeline(VulkanContextPtr context, const GraphicsPipelineDesc& des) : GraphicsPipeline(des), mGraphicsPipelineDes(des)
 {
     mContext = context;
-    memset(&mPipeCreateInfo, 0, sizeof(mPipeCreateInfo));
     memset(mStageSetOffsets, 0, ShaderStage_Max * DESCRIPTOR_TYPE_MAX * sizeof(uint32_t));
     
+    mColorBlendStates.reserve(des.renderTargetCount);
     for (uint32_t i = 0; i < des.renderTargetCount; i ++)
     {
-        mColorAttachmentDescs.push_back(des.colorAttachmentDescriptors[i]);
+        mColorBlendStates.push_back(CreateColorBlendState(des.colorAttachmentDescriptors[i]));
     }
 }
 
@@ -203,19 +203,34 @@ void VKGraphicsPipeline::AttachMeshShader(ShaderFunctionPtr shaderFunction)
     }
 }
 
-void VKGraphicsPipeline::Generate(const RenderPassFormat& passFormat)
+VkPipeline VKGraphicsPipeline::GetPipeline(const RenderPassFormat& format, VkRenderPass renderPass, FillMode fillMode)
 {
-    if (mGenerated)
+    // 通常只有一两种附件组合。命中时只比较格式，不复制数组，也不按每帧的图像句柄创建 PSO。
+    std::lock_guard<std::mutex> lock(mVariantsMutex);
+    auto it = std::find_if(mVariants.begin(), mVariants.end(), [&](const PipelineVariant& variant)
     {
-        return;
+        return variant.depthFormat == format.depthFormat && variant.stencilFormat == format.stencilFormat &&
+               variant.colorFormats == format.colorFormats;
+    });
+    if (it == mVariants.end())
+    {
+        mVariants.push_back({format.colorFormats, format.depthFormat, format.stencilFormat});
+        it = mVariants.end() - 1;
+        CreateVariant(*it, renderPass);
+        if (it->pipeline == VK_NULL_HANDLE)
+        {
+            mVariants.pop_back();
+            return VK_NULL_HANDLE;
+        }
     }
-    ContructDes(passFormat);
-    mGenerated = true;
+    return fillMode == FillModeWireframe && it->wireframe != VK_NULL_HANDLE ? it->wireframe : it->pipeline;
 }
 
-void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
+void VKGraphicsPipeline::CreateVariant(PipelineVariant& variant, VkRenderPass renderPass)
 {
-    mPipeCreateInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    // 指向本次创建所用的临时状态，不能在创建下一种附件格式时复用这些指针。
+    VkGraphicsPipelineCreateInfo createInfo = {};
+    createInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
 
     // 1、shader信息配置
     std::vector<VkPipelineShaderStageCreateInfo> shaderStages;
@@ -310,22 +325,15 @@ void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
         shaderStages.push_back(fragmentShaderStage);
     }
 
-    mPipeCreateInfo.stageCount = (uint32_t)shaderStages.size();
-    mPipeCreateInfo.pStages = shaderStages.data();
+    createInfo.stageCount = (uint32_t)shaderStages.size();
+    createInfo.pStages = shaderStages.data();
 
     //2、顶点输入状态
     VkPipelineVertexInputStateCreateInfo vertexInputInfo = {};
     vertexInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 
-    // vertexInputLayout 必须在函数作用域内声明，因为 vertexInputInfo 的指针指向它的数据，
-    // 这些数据在 vkCreateGraphicsPipelines 调用时仍需有效
-    if (mGraphicsPipelineDes.pipelineType == PipelineType::Mesh)
-    {
-        // Mesh pipeline 不使用顶点输入，使用空状态
-        vertexInputInfo.vertexBindingDescriptionCount = 0;
-        vertexInputInfo.vertexAttributeDescriptionCount = 0;
-    }
-    else
+    // 顶点布局在首次创建时确定，后续切换附件格式时保留同一份数据。
+    if (mPipelineLayout == VK_NULL_HANDLE && mGraphicsPipelineDes.pipelineType != PipelineType::Mesh)
     {
         mVertexInputLayout = mShader->GetVertexInputLayout();
 
@@ -356,13 +364,7 @@ void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
                 }
             }
         }
-
-        vertexInputInfo.vertexBindingDescriptionCount = (uint32_t)mVertexInputLayout.inputBindings.size();
-        vertexInputInfo.pVertexBindingDescriptions = mVertexInputLayout.inputBindings.data();
-        vertexInputInfo.vertexAttributeDescriptionCount = (uint32_t)mVertexInputLayout.attributeDescriptions.size();
-        vertexInputInfo.pVertexAttributeDescriptions = mVertexInputLayout.attributeDescriptions.data();
     }
-    mPipeCreateInfo.pVertexInputState = &vertexInputInfo;
 
     //3、顶点输入组装
     VkPipelineInputAssemblyStateCreateInfo vertexAssemblyCreateInfo = {};
@@ -370,19 +372,15 @@ void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
     vertexAssemblyCreateInfo.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;     //todo 这里还需要根据实际情况修改
     vertexAssemblyCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
 
-    if (mGraphicsPipelineDes.pipelineType == PipelineType::Mesh)
+    if (mGraphicsPipelineDes.pipelineType != PipelineType::Mesh)
     {
-        // Mesh Pipeline 不使用输入装配状态，设置为 nullptr
-        mPipeCreateInfo.pInputAssemblyState = nullptr;
-        mPipeCreateInfo.pVertexInputState = nullptr;
+        vertexInputInfo.vertexBindingDescriptionCount = (uint32_t)mVertexInputLayout.inputBindings.size();
+        vertexInputInfo.pVertexBindingDescriptions = mVertexInputLayout.inputBindings.data();
+        vertexInputInfo.vertexAttributeDescriptionCount = (uint32_t)mVertexInputLayout.attributeDescriptions.size();
+        vertexInputInfo.pVertexAttributeDescriptions = mVertexInputLayout.attributeDescriptions.data();
+        createInfo.pVertexInputState = &vertexInputInfo;
+        createInfo.pInputAssemblyState = &vertexAssemblyCreateInfo;
     }
-    else
-    {
-        mPipeCreateInfo.pInputAssemblyState = &vertexAssemblyCreateInfo;
-    }
-
-    //4、细分状态
-    mPipeCreateInfo.pTessellationState = NULL;
 
     //5、视口状态
     VkPipelineViewportStateCreateInfo pipelineViewportStateCreateInfo = {};
@@ -407,7 +405,7 @@ void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
     pipelineViewportStateCreateInfo.pViewports = &viewport;
     pipelineViewportStateCreateInfo.pScissors = &rect2D;
 
-    mPipeCreateInfo.pViewportState = &pipelineViewportStateCreateInfo;
+    createInfo.pViewportState = &pipelineViewportStateCreateInfo;
 
     //6、光栅化状态
     VkPipelineRasterizationStateCreateInfo rasterInfo = {};
@@ -424,7 +422,7 @@ void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
     rasterInfo.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;   //注意这里设置为逆时针
     rasterInfo.depthBiasEnable = VK_TRUE;
     rasterInfo.lineWidth = 1;
-    mPipeCreateInfo.pRasterizationState = &rasterInfo;
+    createInfo.pRasterizationState = &rasterInfo;
 
     //7、多重采样信息
     VkSampleMask sampleMask = ~0u;
@@ -436,25 +434,20 @@ void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
     multiSampleInfo.pSampleMask = &sampleMask;
     multiSampleInfo.alphaToCoverageEnable = VK_FALSE;
     multiSampleInfo.alphaToOneEnable = VK_FALSE;
-    mPipeCreateInfo.pMultisampleState = &multiSampleInfo;
+    createInfo.pMultisampleState = &multiSampleInfo;
 
     //8、深度和模板状态
     VKDepthStencilState depthStencilDes = VKDepthStencilState(mGraphicsPipelineDes.depthStencilDescriptor);
-    mPipeCreateInfo.pDepthStencilState = &depthStencilDes.GetDepthStencilStateCreateInfo();
+    createInfo.pDepthStencilState = &depthStencilDes.GetDepthStencilStateCreateInfo();
 
     //9、颜色混合状态
     VkPipelineColorBlendStateCreateInfo colorBlendInfo = {};
     colorBlendInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     colorBlendInfo.logicOpEnable = VK_FALSE;
     colorBlendInfo.logicOp = VK_LOGIC_OP_COPY;
-    colorBlendInfo.attachmentCount = (uint32_t)mColorAttachmentDescs.size();
-    mColorBlendStates.clear();
-    for (size_t i = 0; i < mColorAttachmentDescs.size(); i ++)
-    {
-        mColorBlendStates.push_back(CreateColorBlendState(mColorAttachmentDescs[i]));
-    }
+    colorBlendInfo.attachmentCount = (uint32_t)mColorBlendStates.size();
     colorBlendInfo.pAttachments = mColorBlendStates.data();
-    mPipeCreateInfo.pColorBlendState = &colorBlendInfo;
+    createInfo.pColorBlendState = &colorBlendInfo;
 
     //10、动态状态
     std::vector<VkDynamicState> dynamicStates;
@@ -526,11 +519,19 @@ void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
     dynamicStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
     dynamicStateCreateInfo.dynamicStateCount = (uint32_t)dynamicStates.size();
     dynamicStateCreateInfo.pDynamicStates = dynamicStates.data();
-    mPipeCreateInfo.pDynamicState = &dynamicStateCreateInfo;
+    createInfo.pDynamicState = &dynamicStateCreateInfo;
 
     //11、pipelayout
-    CreatePipelineLayout();
-    mPipeCreateInfo.layout = mPipelineLayout;
+    if (mPipelineLayout == VK_NULL_HANDLE)
+    {
+        CreatePipelineLayout();
+        if (mPipelineLayout == VK_NULL_HANDLE)
+        {
+            LOG_ERROR("VKGraphicsPipeline: failed to create shared pipeline layout");
+            return;
+        }
+    }
+    createInfo.layout = mPipelineLayout;
 
     //12、例如dynamic rendering相关的
     VkPipelineRenderingCreateInfoKHR pipelineRenderingCreateInfo = {};
@@ -538,24 +539,23 @@ void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
     {
         // New create info to define color, depth and stencil attachments at pipeline create time
         pipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
-        pipelineRenderingCreateInfo.colorAttachmentCount = (uint32_t)passFormat.colorFormats.size();
-        pipelineRenderingCreateInfo.pColorAttachmentFormats = passFormat.colorFormats.data();
-        pipelineRenderingCreateInfo.depthAttachmentFormat = passFormat.depthFormat;
-        pipelineRenderingCreateInfo.stencilAttachmentFormat = passFormat.stencilFormat;
-
-        // 动态渲染需要把renderpass设置为空，并把 rendering info 挂到 pNext
-        mPipeCreateInfo.renderPass = VK_NULL_HANDLE;
-        mPipeCreateInfo.pNext = &pipelineRenderingCreateInfo;
+        pipelineRenderingCreateInfo.colorAttachmentCount = (uint32_t)variant.colorFormats.size();
+        pipelineRenderingCreateInfo.pColorAttachmentFormats = variant.colorFormats.data();
+        pipelineRenderingCreateInfo.depthAttachmentFormat = variant.depthFormat;
+        pipelineRenderingCreateInfo.stencilAttachmentFormat = variant.stencilFormat;
+        createInfo.pNext = &pipelineRenderingCreateInfo;
     }
     else
     {
-        // 传统 renderpass 路径：renderPass 由 SetGraphicsPipeline 通过 SetRenderPass 注入，
-        // 这里必须把 pNext 置空，否则会指向空 vector 的悬空指针导致 vkCreateGraphicsPipelines 崩溃
-        mPipeCreateInfo.pNext = nullptr;
+        createInfo.renderPass = renderPass;
     }
     
-    VkResult result = vkCreateGraphicsPipelines(mContext->device, mContext->pipelineCache, 1, &mPipeCreateInfo, nullptr, &mPipeline);
-    assert(result == VK_SUCCESS);
+    VkResult result = vkCreateGraphicsPipelines(mContext->device, mContext->pipelineCache, 1, &createInfo, nullptr, &variant.pipeline);
+    if (result != VK_SUCCESS)
+    {
+        LOG_ERROR("VKGraphicsPipeline: create pipeline failed: %d", (int)result);
+        return;
+    }
 
     // 当 VK_EXT_extended_dynamic_state3 不可用（Adreno 等移动 GPU）时，运行时无法动态切换
     // polygonMode，必须创建静态 polygonMode=LINE 的线框变体 PSO。SetFillMode 时切换到这个变体。
@@ -564,16 +564,16 @@ void VKGraphicsPipeline::ContructDes(const RenderPassFormat& passFormat)
         rasterInfo.polygonMode != VK_POLYGON_MODE_LINE)
     {
         // 复用当前 createInfo，仅把 polygonMode 改为 LINE 创建线框变体
-        VkGraphicsPipelineCreateInfo wireCreateInfo = mPipeCreateInfo;
+        VkGraphicsPipelineCreateInfo wireCreateInfo = createInfo;
         VkPipelineRasterizationStateCreateInfo wireRasterInfo = rasterInfo;
         wireRasterInfo.polygonMode = VK_POLYGON_MODE_LINE;
         wireCreateInfo.pRasterizationState = &wireRasterInfo;
 
-        VkResult wfResult = vkCreateGraphicsPipelines(mContext->device, mContext->pipelineCache, 1, &wireCreateInfo, nullptr, &mWireframePipeline);
+        VkResult wfResult = vkCreateGraphicsPipelines(mContext->device, mContext->pipelineCache, 1, &wireCreateInfo, nullptr, &variant.wireframe);
         if (wfResult != VK_SUCCESS)
         {
             LOG_WARN("VKGraphicsPipeline: create wireframe variant failed: %d", (int)wfResult);
-            mWireframePipeline = VK_NULL_HANDLE;
+            variant.wireframe = VK_NULL_HANDLE;
         }
     }
 }

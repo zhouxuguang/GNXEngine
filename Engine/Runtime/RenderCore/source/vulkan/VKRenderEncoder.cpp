@@ -523,21 +523,13 @@ void VKRenderEncoder::BindPipeline()
     {
         return;
     }
-    if (mGraphicsPipieline && !mGraphicsPipieline->IsGenerated())
-    {
-        mGraphicsPipieline->Generate(mPassFormat);
-    }
-    // 选择 PSO：驱动不支持动态 polygonMode（Adreno 等）时，线框模式用静态 LINE 变体；
-    // 否则用默认 PSO（polygonMode 由 vkCmdSetPolygonModeEXT 动态设置）。
-    VkPipeline pso = mGraphicsPipieline->GetPipeline();
-    if (!mContext->vulkanExtension.enableExtendedDynamicState3 ||
-        !mContext->vulkanExtension.extendedDynamicState3.extendedDynamicState3PolygonMode)
-    {
-        if (mCurrentFillMode == FillModeWireframe && mGraphicsPipieline->HasWireframePipeline())
-            pso = mGraphicsPipieline->GetWireframePipeline();
-    }
+    const VkRenderPass renderPass = mRenderPass ? mRenderPass->GetRenderPass() : VK_NULL_HANDLE;
+    const VkPipeline pso = mGraphicsPipieline->GetPipeline(mPassFormat, renderPass, mCurrentFillMode);
+    // 创建失败时禁止继续使用上一条绘制绑定的 PSO。
+    mHasBoundPipeline = pso != VK_NULL_HANDLE;
+    if (!mHasBoundPipeline)
+        return;
     vkCmdBindPipeline(mCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pso);
-    mHasBoundPipeline = true;
     ApplyExtendedDynamicState();
     ApplyExtendedDynamicState2();
     ApplyExtendedDynamicState3();
@@ -805,12 +797,6 @@ void VKRenderEncoder::SetGraphicsPipeline(GraphicsPipelinePtr graphicsPipeline)
     mGraphicsPipieline->SetCurrentFrameIndex(mCurrentFrameIndex);
     // 重置填充模式为 pipeline 的默认值（驱动不支持动态 polygonMode 时用 PSO 变体）
     mCurrentFillMode = vkGraphicsPipieline->GetDesc().fillMode;
-    
-    // 没有动态渲染时需要设置renderpass
-    if (!mContext->vulkanExtension.enableDynamicRendering)
-    {
-        mGraphicsPipieline->SetRenderPass(mRenderPass->GetRenderPass());
-    }
     
     BindPipeline();
 
@@ -1162,30 +1148,25 @@ void VKRenderEncoder::SetTaskUniformBuffer(const std::string& resourceName, Unif
 
 void VKRenderEncoder::DrawPrimitives(PrimitiveMode mode, int offset, int size)
 {
+    if (!mHasBoundPipeline)
+        return;
     //设置图元拓扑类型，需要使用扩展动态状态
     if (mContext->vulkanExtension.enableExtendedDynamicState)
     {
         SetDynamicPrimitiveTopology(ConvertToVulkanPrimitiveTopology(mode));
     }
-    else
-    {
-        //mGraphicsPipieline->SetPrimitiveType(ConvertToVulkanPrimitiveTopology(mode));
-    }
-    //BindPipeline();
-    
+
     vkCmdDraw(mCommandBuffer, size, 1, offset, 0);
 }
 
 void VKRenderEncoder::DrawInstancePrimitives(PrimitiveMode mode, int offset, int size, uint32_t firstInstance, uint32_t instanceCount)
 {
+    if (!mHasBoundPipeline)
+        return;
 	//设置图元拓扑类型，需要使用扩展动态状态
 	if (mContext->vulkanExtension.enableExtendedDynamicState)
 	{
 		SetDynamicPrimitiveTopology(ConvertToVulkanPrimitiveTopology(mode));
-	}
-	else
-	{
-		//mGraphicsPipieline->SetPrimitiveType(ConvertToVulkanPrimitiveTopology(mode));
 	}
 
 	vkCmdDraw(mCommandBuffer, size, instanceCount, offset, firstInstance);
@@ -1194,7 +1175,7 @@ void VKRenderEncoder::DrawInstancePrimitives(PrimitiveMode mode, int offset, int
 void VKRenderEncoder::DrawIndexedPrimitives(PrimitiveMode mode, int size, RCBufferPtr buffer, int offset,
                                            int baseVertex, IndexType indexType)
 {
-    if (!buffer)
+    if (!mHasBoundPipeline || !buffer)
     {
         return;
     }
@@ -1206,11 +1187,6 @@ void VKRenderEncoder::DrawIndexedPrimitives(PrimitiveMode mode, int size, RCBuff
     {
         SetDynamicPrimitiveTopology(ConvertToVulkanPrimitiveTopology(mode));
     }
-    else
-    {
-        //mGraphicsPipieline->SetPrimitiveType(ConvertToVulkanPrimitiveTopology(mode));
-    }
-    //BindPipeline();
 
     vkCmdDrawIndexed(mCommandBuffer, size, 1, offset, baseVertex, 0);
 }
@@ -1219,7 +1195,7 @@ void VKRenderEncoder::DrawIndexedInstancePrimitives(PrimitiveMode mode, int size
                                                    uint32_t firstInstance, uint32_t instanceCount,
                                                    IndexType indexType)
 {
-    if (!buffer)
+    if (!mHasBoundPipeline || !buffer)
     {
         return;
     }
@@ -1230,10 +1206,6 @@ void VKRenderEncoder::DrawIndexedInstancePrimitives(PrimitiveMode mode, int size
     {
         SetDynamicPrimitiveTopology(ConvertToVulkanPrimitiveTopology(mode));
     }
-    else
-    {
-        //mGraphicsPipieline->SetPrimitiveType(ConvertToVulkanPrimitiveTopology(mode));
-    }
 
     vkCmdDrawIndexed(mCommandBuffer, size, instanceCount, offset, 0, firstInstance);
 }
@@ -1242,7 +1214,7 @@ void VKRenderEncoder::DrawIndexedInstancePrimitives(PrimitiveMode mode, int size
 void VKRenderEncoder::DrawPrimitivesIndirect(PrimitiveMode mode, RCBufferPtr buffer, uint32_t offset, uint32_t drawCount, uint32_t stride)
 {
     VKRCBufferPtr vkBuffer = std::dynamic_pointer_cast<VKRCBuffer>(buffer);
-    if (!vkBuffer || !vkBuffer->GetVkBuffer())
+    if (!mHasBoundPipeline || !vkBuffer || !vkBuffer->GetVkBuffer())
     {
         return;
     }
@@ -1259,6 +1231,8 @@ void VKRenderEncoder::DrawIndexedPrimitivesIndirect(PrimitiveMode mode, RCBuffer
     int indexBufferOffset, RCBufferPtr indirectBuffer, uint32_t indirectBufferOffset,
     uint32_t drawCount, uint32_t stride, IndexType indexType)
 {
+    if (!mHasBoundPipeline)
+        return;
     // Vulkan: index buffer 通过 vkCmdBindIndexBuffer 绑定
     BindIndexBufferFromRC(mCommandBuffer, indexBuffer, indexBufferOffset, indexType);
 
@@ -1294,6 +1268,8 @@ void VKRenderEncoder::DrawIndexedPrimitivesIndirectCount(PrimitiveMode mode, RCB
     RCBufferPtr countBuffer, uint32_t countBufferOffset,
     uint32_t maxDrawCount, uint32_t stride, IndexType indexType)
 {
+    if (!mHasBoundPipeline)
+        return;
 #ifdef ENABLE_NSIGHT_AFTERMATH
     Aftermath_SetCheckpoint(mCommandBuffer, "DrawIndexedPrimitivesIndirectCount");
 #endif
@@ -1397,7 +1373,7 @@ void VKRenderEncoder::SetTaskTextureAndSampler(const std::string& resourceName, 
 
 void VKRenderEncoder::DrawMeshTasks(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
 {
-    if (mContext->vulkanExtension.enableMeshShaderEXT)
+    if (mHasBoundPipeline && mContext->vulkanExtension.enableMeshShaderEXT)
     {
         vkCmdDrawMeshTasksEXT(mCommandBuffer, groupCountX, groupCountY, groupCountZ);
     }
@@ -1406,7 +1382,7 @@ void VKRenderEncoder::DrawMeshTasks(uint32_t groupCountX, uint32_t groupCountY, 
 void VKRenderEncoder::DrawMeshTasksIndirect(RCBufferPtr buffer, uint32_t offset,
                                             uint32_t drawCount, uint32_t stride)
 {
-    if (!buffer)
+    if (!mHasBoundPipeline || !buffer)
     {
         return;
     }
