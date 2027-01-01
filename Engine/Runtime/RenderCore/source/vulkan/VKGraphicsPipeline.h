@@ -20,7 +20,8 @@ struct RenderPassFormat
     std::vector<VkFormat> colorFormats;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     VkFormat stencilFormat = VK_FORMAT_UNDEFINED;
-    bool isPresentStage = false;   // 是否上屏 pass（决定颜色附件 finalLayout）
+    // 动态渲染的结束屏障、传统渲染通道和纹理布局追踪共用同一份最终布局。
+    std::vector<VkImageLayout> colorFinalLayouts;
 
     // 颜色附件 loadOp/storeOp（默认 CLEAR/STORE）。
     // 中间 RT 复用（如 Skybox 保留 DeferredLighting 结果）时 loadOp 应为 LOAD。
@@ -49,7 +50,6 @@ struct RenderPassImage
 
 struct RenderPassTexture
 {
-    bool isPresentStage = false;
     std::vector<VKTextureBasePtr> colorTextures;
     VKTextureBasePtr depthTexture = nullptr;
     VKTextureBasePtr stencilTexture = nullptr;

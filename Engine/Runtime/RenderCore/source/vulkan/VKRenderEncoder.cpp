@@ -44,23 +44,6 @@ static void BindIndexBufferFromRC(VkCommandBuffer commandBuffer, const RCBufferP
                          (VkDeviceSize)offsetInIndices * indexSize, vkIndexType);
 }
 
-static VkImageLayout ResolvePostRenderLayout(const VKTextureBasePtr& texture, bool isPresentStage)
-{
-    if (isPresentStage)
-    {
-        return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    }
-
-    // 纯 RT 纹理不能进入 SHADER_READ_ONLY_OPTIMAL。
-    if (texture &&
-        (texture->GetVKUsage() & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)) == 0)
-    {
-        return VK_IMAGE_LAYOUT_GENERAL;
-    }
-
-    return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-}
-
 VkPrimitiveTopology ConvertToVulkanPrimitiveTopology(PrimitiveMode mode)
 {
     VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
@@ -315,7 +298,7 @@ void VKRenderEncoder::EndDynamicRenderPass()
         VKTextureBasePtr colorTexture =
             (i < mPassTexture.colorTextures.size()) ? mPassTexture.colorTextures[i] : nullptr;
 
-        const VkImageLayout imageLayout = ResolvePostRenderLayout(colorTexture, mPassImage.isPresentStage);
+        const VkImageLayout imageLayout = mPassFormat.colorFinalLayouts[i];
 
         VulkanBufferUtil::InsertImageMemoryBarrier(
             mCommandBuffer,
@@ -428,20 +411,12 @@ void VKRenderEncoder::EndRenderPass()
     //结束renderpass
     vkCmdEndRenderPass(mCommandBuffer);
 
-    // 与动态渲染路径一致：renderpass 结束后颜色附件已转换到 finalLayout
-    // （present pass → PRESENT_SRC_KHR，中间 RT → SHADER_READ_ONLY_OPTIMAL），
-    // 需要同步更新纹理 layout 追踪，否则后续 barrier 布局不匹配。
-    VkImageLayout imageLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    if (!mPassImage.isPresentStage)
-    {
-        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    }
-
+    // 传统渲染通道已完成隐式布局转换，逐附件记录实际的 finalLayout。
     for (size_t i = 0; i < mPassTexture.colorTextures.size(); ++i)
     {
         if (mPassTexture.colorTextures[i])
         {
-            mPassTexture.colorTextures[i]->SetCurrentLayout(imageLayout);
+            mPassTexture.colorTextures[i]->SetCurrentLayout(mPassFormat.colorFinalLayouts[i]);
         }
     }
     if (mPassTexture.depthTexture)

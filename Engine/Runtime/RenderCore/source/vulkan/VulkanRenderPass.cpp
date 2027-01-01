@@ -52,12 +52,7 @@ void VulkanRenderPass::CreateRenderPass(VulkanContextPtr context, const RenderPa
         colorAttachmentDes.initialLayout = (colorAttachmentDes.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
             ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
             : VK_IMAGE_LAYOUT_UNDEFINED;
-        // 上屏 pass 的最终布局是 PRESENT_SRC_KHR，非上屏的中间 RT 则是 SHADER_READ_ONLY_OPTIMAL
-        // （渲染后供后续 pass 采样）。这里必须区分，否则中间 RT 的 finalLayout 错误会导致后续
-        // 采样时布局不匹配 → 黑屏。
-        colorAttachmentDes.finalLayout = passFormat.isPresentStage
-            ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
-            : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        colorAttachmentDes.finalLayout = passFormat.colorFinalLayouts[i];
         
         colorAttachmentDesVec.push_back(colorAttachmentDes);
         
@@ -144,10 +139,21 @@ void VulkanRenderPass::CreateRenderPass(VulkanContextPtr context, const RenderPa
     //子流程依赖，用于变换图像的布局
     VkSubpassDependency dependency = {};
     dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dependency.dstSubpass = 0;
     dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    if (hasDepth || hasStencil)
+    {
+        // 深度/模板的隐式布局转换必须先于 loadOp 清除或读取附件。
+        const auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dependency.srcStageMask |= tests;
+        dependency.dstStageMask |= tests;
+        dependency.srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        dependency.dstAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    }
 
     VkRenderPassCreateInfo renderPassCreateInfo = {};
     renderPassCreateInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;

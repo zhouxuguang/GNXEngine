@@ -123,6 +123,7 @@ RenderEncoderPtr VulkanCommandBuffer::CreateDefaultRenderEncoder(const ClearColo
     render_info.renderArea.extent.height = mCommandInfo->swapChain->GetHeight();
     
     passFormat.colorFormats.push_back(mCommandInfo->swapChain->GetDisplayFormat());
+    passFormat.colorFinalLayouts.push_back(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     passFormat.depthFormat = mCommandInfo->depthStencilBuffer->GetFormat();
     passFormat.stencilFormat = mCommandInfo->depthStencilBuffer->GetFormat();
     
@@ -135,7 +136,6 @@ RenderEncoderPtr VulkanCommandBuffer::CreateDefaultRenderEncoder(const ClearColo
     passImageView.stencilImage = mCommandInfo->depthStencilBuffer->GetImageView();
     
     passImage.isPresentStage = true;
-    passFormat.isPresentStage = true;
 
     return std::make_shared<VKRenderEncoder>(mCommandInfo->vulkanContext, mCommandBuffer, render_info,
         passFormat, passImage, RenderPassTexture{}, clearValues, passImageView, mCommandInfo->currentFrameIndex);
@@ -192,6 +192,10 @@ RenderEncoderPtr VulkanCommandBuffer::CreateRenderEncoder(const RenderPass& rend
         
         colorAttachments.push_back(colorAttachment);
         passFormat.colorFormats.push_back(vkRenderTexture->GetVKFormat());
+        // 纯渲染目标没有采样或输入附件用途，不能转入 SHADER_READ_ONLY_OPTIMAL。
+        const auto readUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+        passFormat.colorFinalLayouts.push_back((vkRenderTexture->GetVKUsage() & readUsage) != 0
+            ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL);
         passFormat.colorLoadOps.push_back(GetLoadOP(iter->loadOp));
         passFormat.colorStoreOps.push_back(GetStoreOP(iter->storeOp));
         passImage.colorImages.push_back(vkRenderTexture->GetVKImage());
@@ -288,10 +292,6 @@ RenderEncoderPtr VulkanCommandBuffer::CreateRenderEncoder(const RenderPass& rend
     renderingInfo.renderArea.extent.width = renderPass.renderRegion.width;
     renderingInfo.renderArea.extent.height = renderPass.renderRegion.height;
     
-    passImage.isPresentStage = false;
-    passTexture.isPresentStage = false;
-    passFormat.isPresentStage = false;
-
     return std::make_shared<VKRenderEncoder>(mCommandInfo->vulkanContext, mCommandBuffer, renderingInfo, passFormat, passImage, passTexture,
         clearValues, passImageView, mCommandInfo->currentFrameIndex);
 }
