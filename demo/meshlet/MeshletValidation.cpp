@@ -285,10 +285,17 @@ bool MeshletFrameWork::CheckImage()
     if (!rgba)
         return false;
     std::vector<uint8_t> mask(CaptureWidth * CaptureHeight);
+    // A broken mesh-to-fragment handoff can produce opaque black geometry.
+    // None of the diagnostic palettes use pure black.
+    size_t colored = 0;
     for (size_t i = 0; i < mask.size(); ++i)
-        mask[i] = rgba[4 * i + 3] != 0;
+    {
+        const auto* pixel = rgba + 4 * i;
+        mask[i] = pixel[3] != 0;
+        colored += mask[i] && (pixel[0] || pixel[1] || pixel[2]);
+    }
     const size_t covered = std::count(mask.begin(), mask.end(), 1);
-    bool ok = covered != 0;
+    bool ok = covered != 0 && (mShowPanel || colored == covered);
     if (mValidationFrame == FirstImage)
         mReferenceCoverage = mask;
     else if (mShowPanel)
@@ -324,7 +331,7 @@ bool MeshletFrameWork::CheckImage()
             ok = false;
     }
     mImageReadback->Unmap();
-    std::printf("image=%s covered=%zu result=%s\n", mImageName, covered, ok ? "ok" : "failed");
+    std::printf("image=%s covered=%zu colored=%zu result=%s\n", mImageName, covered, colored, ok ? "ok" : "failed");
     return ok;
 }
 
