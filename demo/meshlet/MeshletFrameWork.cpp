@@ -38,16 +38,42 @@ void MeshletFrameWork::Initlize()
 
     if (!LoadMeshletData(mOptions.path, mData, mBounds, mExtent))
         return Fail("Failed to load the meshlet asset");
+    mParams = MeshletLOD::MakeParams(mData);
+    std::span<const MeshletGroupPart> tasks = mData.groupParts;
+    std::vector<MeshletGroupPart> merged;
+
+    // On UHD 630, object grids above 1024 can finish without launching any mesh groups.
+    const auto backend = mRenderDevice->GetRenderDeviceType();
+    const bool intelMetal = backend == RenderDeviceType::METAL && mRenderDevice->GetFeatures().deviceInfo.vendorName == "Intel";
+    constexpr uint32_t intelTaskLimit = 1024;
+    mOptions.singleOnly = mOptions.singleOnly || intelMetal;
+    if (intelMetal && tasks.size() > intelTaskLimit)
+    {
+        if (mData.groups.size() > intelTaskLimit)
+            return Fail("Intel Metal single-model limit exceeded (1024 meshlet groups)");
+
+        // All pages are resident. Page validation guarantees each group is contiguous
+        // and fits in 32 lanes. Merge only the GPU tasks, leaving BVH leaves intact.
+        merged.reserve(mData.groups.size());
+        for (const auto& part : tasks)
+        {
+            if (!merged.empty() && merged.back().groupIndex == part.groupIndex)
+                merged.back().meshletCount += part.meshletCount;
+            else
+                merged.push_back(part);
+        }
+        tasks = merged;
+        mParams.taskCount = mParams.groupsX = uint32_t(tasks.size());
+    }
     mInstances = MakeInstances(mExtent, mOptions.validate, mOptions.singleOnly);
     LOG_INFO("Cluster hierarchy: %u LODs, %zu groups, %u attributes per vertex",
              mData.lodCount, mData.groups.size(), mData.vertexAttributeCount);
     if (!mData.pages.empty())
         LOG_INFO("Meshlet page layout: %u root, %zu streaming, %zu group parts",
                  mData.GetRootPageCount(), mData.pages.size() - mData.GetRootPageCount(), mData.groupParts.size());
-    mParams = MeshletLOD::MakeParams(mData);
     if (mOptions.bvh)
         mParams.mode = ViewMode::BVH;
-    if (!InitCullingData() || !CreatePipeline())
+    if (!InitCullingData(tasks) || !CreatePipeline())
         return Fail("Failed to create the meshlet buffers or pipeline");
 
     // The demo renders directly to its target, with no temporal resolve pass.
@@ -58,10 +84,9 @@ void MeshletFrameWork::Initlize()
         return Fail("Failed to initialize the Meshlet debug panel");
     if (!mOptions.validate)
         mExitCode = 0;
-    const auto backend = mRenderDevice->GetRenderDeviceType();
-    std::printf("Meshlet backend=%s format=MPG3 levels=%u clusters=%u groups=%zu nodes=%zu\n",
+    std::printf("Meshlet backend=%s format=MPG3 levels=%u clusters=%u groups=%zu tasks=%u nodes=%zu\n",
                 backend == RenderDeviceType::DX12 ? "dx12" : backend == RenderDeviceType::VULKAN ? "vulkan" : "metal",
-                mData.lodCount, mData.GetMeshletCount(), mData.groups.size(), mData.hierarchy.nodes.size());
+                mData.lodCount, mData.GetMeshletCount(), mData.groups.size(), mParams.taskCount, mData.hierarchy.nodes.size());
 }
 
 bool MeshletFrameWork::LoadMeshletData(std::string& path, MeshletFileData& data,
@@ -109,7 +134,7 @@ std::vector<MeshletLOD::Instance> MeshletFrameWork::MakeInstances(float extent, 
     return instances;
 }
 
-bool MeshletFrameWork::InitCullingData()
+bool MeshletFrameWork::InitCullingData(std::span<const MeshletGroupPart> tasks)
 {
     auto upload = [&](const auto& values, const char* name)
     {
@@ -131,7 +156,7 @@ bool MeshletFrameWork::InitCullingData()
         links[i] = {mData.clusters[i].memberOfGroup, mData.clusters[i].generatedByGroup};
     for (const auto& g : mData.groups)
         groups.push_back({g.parentLodBounds, g.parentLodError});
-    mLeavesSSBO = upload(mData.groupParts, "Meshlet_LODLeaves");
+    mLeavesSSBO = upload(tasks, "Meshlet_LODLeaves");
 
     mVertexPosSSBO = upload(mData.vertexPositions, "Meshlet_Vertices");
     mMeshletDescSSBO = upload(mData.meshlets, "Meshlet_Descs");

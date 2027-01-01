@@ -34,7 +34,7 @@ private:
     static bool LoadMeshletData(std::string& path, RenderSystem::MeshletFileData& data,
                                 mathutil::AxisAlignedBoxf& bounds, float& extent);
     static std::vector<MeshletLOD::Instance> MakeInstances(float extent, bool validation, bool singleOnly);
-    bool InitCullingData();
+    bool InitCullingData(std::span<const RenderSystem::MeshletGroupPart> tasks);
     bool CreatePipeline();
     void FrameModel();
     void DrawPanel();
