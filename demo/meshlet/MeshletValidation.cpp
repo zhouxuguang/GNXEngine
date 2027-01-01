@@ -18,7 +18,6 @@ constexpr uint32_t BasicFrames = FirstBVH + 4 * 2;
 constexpr float Distances[] = {1, 2, 3, 4, 8, 12};
 constexpr float Thresholds[] = {0.25f, 0.5f, 1, 2, 4};
 constexpr uint32_t SweepFrames = 191 * std::size(Thresholds);
-constexpr uint32_t Width = 1280, Height = 720;
 
 // One set of camera and threshold inputs for the headless and rendered checks.
 struct Sample
@@ -125,8 +124,8 @@ bool MeshletFrameWork::ValidateBVH(std::string path, bool sweep, bool singleOnly
             p.instanceCount = s.grid ? GridInstances : 1;
             const MeshletLOD::Camera view{
                 Matrix4x4f::CreateLookAt(bounds.center + s.offset, bounds.center, {0, 1, 0}),
-                Matrix4x4f::CreateInfiniteReverseZPerspective(s.fov, float(Width) / Height, s.nearZ),
-                float(Width), s.nearZ};
+                Matrix4x4f::CreateInfiniteReverseZPerspective(s.fov, float(CaptureWidth) / CaptureHeight, s.nearZ),
+                float(CaptureWidth), s.nearZ};
             MeshletLOD::TraversalStats stats;
             const auto cut = CheckedSelection(data, layout, p, instances, view, frame, &stats);
             if (cut.empty())
@@ -199,7 +198,7 @@ void MeshletFrameWork::ConfigureValidationFrame()
     }
     mParams.threshold = s.threshold;
     camera->LookAt(center + s.offset, center, {0, 1, 0});
-    camera->SetLens(s.fov, Width, Height, s.nearZ, std::max(1000.0f, 100 * mExtent));
+    camera->SetLens(s.fov, CaptureWidth, CaptureHeight, s.nearZ, std::max(1000.0f, 100 * mExtent));
 }
 
 bool MeshletFrameWork::CompareSelection(std::span<const uint32_t> actual)
@@ -240,7 +239,7 @@ bool MeshletFrameWork::CompareSelection(std::span<const uint32_t> actual)
 bool MeshletFrameWork::RenderValidationImage(const RenderCore::CommandBufferPtr& command)
 {
     using namespace RenderCore;
-    constexpr uint32_t w = 1280, h = 720;
+    constexpr uint32_t w = CaptureWidth, h = CaptureHeight;
     if (!mImageReadback)
     {
         mImage = mRenderDevice->CreateTexture2D(kTexFormatRGBA8, TextureUsage::TextureUsageRenderTarget, w, h, 1);
@@ -285,7 +284,7 @@ bool MeshletFrameWork::CheckImage()
     const auto* rgba = static_cast<const uint8_t*>(mImageReadback->Map());
     if (!rgba)
         return false;
-    std::vector<uint8_t> mask(1280 * 720);
+    std::vector<uint8_t> mask(CaptureWidth * CaptureHeight);
     for (size_t i = 0; i < mask.size(); ++i)
         mask[i] = rgba[4 * i + 3] != 0;
     const size_t covered = std::count(mask.begin(), mask.end(), 1);
@@ -302,10 +301,10 @@ bool MeshletFrameWork::CheckImage()
         // Exclude both panels. The lit blue-grey surface has R <= 101 and a
         // channel spread <= 52. Skipped boxes can be grey across a whole layer.
         size_t overlay = 0, gold = 0;
-        for (size_t y = 0; y < 720; ++y)
+        for (size_t y = 0; y < CaptureHeight; ++y)
             for (size_t x = 350; x < 930; ++x)
             {
-                const auto* rgb = rgba + 4 * (1280 * y + x);
+                const auto* rgb = rgba + 4 * (CaptureWidth * y + x);
                 overlay += rgb[0] > 108 || std::max(rgb[1], rgb[2]) - rgb[0] > 60;
                 gold += rgb[0] >= 180 && rgb[1] >= 160 && rgb[2] < 95;
             }
@@ -320,7 +319,7 @@ bool MeshletFrameWork::CheckImage()
     if (!mOptions.captureDirectory.empty())
     {
         const auto path = std::filesystem::path(mOptions.captureDirectory) / (std::string(mImageName) + ".png");
-        imagecodec::VImage image(imagecodec::FORMAT_RGBA8, 1280, 720, rgba);
+        imagecodec::VImage image(imagecodec::FORMAT_RGBA8, CaptureWidth, CaptureHeight, rgba);
         if (!imagecodec::ImageEncoder::EncodeFile(path.string().c_str(), image, imagecodec::kPNG_Format, 100))
             ok = false;
     }

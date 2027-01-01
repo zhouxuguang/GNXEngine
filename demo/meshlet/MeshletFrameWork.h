@@ -85,6 +85,7 @@ private:
         uint32_t drawnBoxes = 0;
     } mBVH;
     uint32_t mWidth, mHeight;
+    static constexpr uint32_t CaptureWidth = 1280, CaptureHeight = 720;
     static constexpr uint32_t GridInstances = 20 * 10;
     bool mSingle = true;
     bool mWireframe = false;

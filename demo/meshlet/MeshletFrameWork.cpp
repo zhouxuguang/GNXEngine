@@ -206,6 +206,12 @@ bool MeshletFrameWork::CreatePipeline()
 
 void MeshletFrameWork::Resize(uint32_t width, uint32_t height)
 {
+    // Keep the Metal drawable and ImGui scissors at the capture resolution on Retina.
+    if (mOptions.validate && mRenderDevice && mRenderDevice->GetRenderDeviceType() == RenderDeviceType::METAL)
+    {
+        width = CaptureWidth;
+        height = CaptureHeight;
+    }
     AppFrameWork::Resize(width, height);
     mWidth = width;
     mHeight = height;
