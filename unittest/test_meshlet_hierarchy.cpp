@@ -6,6 +6,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace
@@ -282,41 +283,53 @@ TEST_CASE("Balanced four-way splits handle incomplete levels and coincident cent
     }
 }
 
+MeshletFileData OnePartPerLevel(uint32_t count)
+{
+    // 每层只有一个切片。物理顺序从粗到细，几何中心左右交错，均与逻辑 LOD 顺序不同。
+    std::vector<Point> points;
+    for (uint32_t lod = count; lod-- > 0;)
+        points.push_back({lod % 2 ? -float(lod) : float(lod), 0, 0});
+    auto data = PointGroups(points);
+    data.lodCount = count;
+    data.lodMeshletCounts.assign(count, 1);
+    data.lodMeshletOffsets.resize(count);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const uint32_t lod = count - 1 - i;
+        data.lodMeshletOffsets[lod] = i;
+        auto& group = data.groups[i];
+        auto& meshlet = data.meshlets[i];
+        group.lodLevel = lod;
+        group.parentLodBounds = meshlet.parentBoundingSphere = {0, 0, 0, float(lod + 1)};
+        meshlet.lodError = float(lod);
+        if (i > 0)
+        {
+            group.parents = {i - 1};
+            group.parentLodError = meshlet.parentLodError = float(lod + 1);
+            data.clusters[i - 1].generatedByGroup = i;
+            data.clusters[i - 1].lodBounds = group.parentLodBounds;
+        }
+    }
+    REQUIRE(MeshletBuilder::AllocatePages(data));
+    return data;
+}
+
 TEST_CASE("The root BVH preserves logical LOD order and links every level exactly once", "[meshlet][hierarchy]")
 {
     for (uint32_t count : {2u, 3u, 4u, 5u, 6u, 7u, 8u, 15u, 16u, 17u, 20u, 65u})
     {
         CAPTURE(count);
-        // 每层只有一个切片。物理顺序从粗到细，几何中心左右交错，均与逻辑 LOD 顺序不同。
-        std::vector<Point> points;
-        for (uint32_t lod = count; lod-- > 0;)
-            points.push_back({lod % 2 ? -float(lod) : float(lod), 0, 0});
-        auto data = PointGroups(points);
-        data.lodCount = count;
-        data.lodMeshletCounts.assign(count, 1);
-        data.lodMeshletOffsets.resize(count);
-        for (uint32_t i = 0; i < count; ++i)
-        {
-            const uint32_t lod = count - 1 - i;
-            data.lodMeshletOffsets[lod] = i;
-            auto& group = data.groups[i];
-            auto& meshlet = data.meshlets[i];
-            group.lodLevel = lod;
-            group.parentLodBounds = meshlet.parentBoundingSphere = {0, 0, 0, float(lod + 1)};
-            meshlet.lodError = float(lod);
-            if (i > 0)
-            {
-                group.parents = {i - 1};
-                group.parentLodError = meshlet.parentLodError = float(lod + 1);
-                data.clusters[i - 1].generatedByGroup = i;
-                data.clusters[i - 1].lodBounds = group.parentLodBounds;
-            }
-        }
-        REQUIRE(MeshletBuilder::AllocatePages(data));
-        MeshletHierarchy tree;
+        auto data = OnePartPerLevel(count);
+        auto& tree = data.hierarchy;
         REQUIRE(MeshletBuilder::BuildHierarchy(data, tree));
         REQUIRE(tree.rootIndex == 0);
         CheckHierarchy(data, tree);
+        std::vector<uint8_t> bytes;
+        REQUIRE(SerializeMeshletFile(data, bytes));
+        MeshletFileData loaded;
+        REQUIRE(DeserializeMeshletFile(bytes, loaded));
+        CHECK(loaded.hierarchy.lodRoots == tree.lodRoots);
+        CHECK(loaded.hierarchy.nodes == tree.nodes);
         const auto& root = tree.nodes.at(0);
         CHECK(root.maxParentLodError == std::numeric_limits<float>::infinity());
         CHECK(root.lodSphereBounds[3] == float(count));
@@ -329,6 +342,129 @@ TEST_CASE("The root BVH preserves logical LOD order and links every level exactl
         if (count == 20)
             CHECK(tree.nodes.size() == 29); // 20 个原根 + 4 个两叉 + 4 个四叉 + 总根
     }
+}
+
+TEST_CASE("MPG3 refuses a damaged BVH on both write and read without changing outputs", "[meshlet][hierarchy]")
+{
+    auto data = OnePartPerLevel(9);
+    auto& tree = data.hierarchy;
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, tree));
+    std::vector<uint8_t> original;
+    REQUIRE(SerializeMeshletFile(data, original));
+    MeshletFileData loaded;
+    REQUIRE(DeserializeMeshletFile(original, loaded));
+    const size_t tailBytes = (2 + tree.lodRoots.size()) * sizeof(uint32_t) + tree.nodes.size() * sizeof(Node);
+    REQUIRE(original.size() > tailBytes);
+    auto& root = tree.nodes.at(0);
+    auto& branch = tree.nodes.at(root.childNodeIndices[0]);
+    auto& leaf = tree.nodes.at(tree.lodRoots[0]);
+    REQUIRE(leaf.IsLeaf());
+    REQUIRE(std::isfinite(branch.maxParentLodError));
+    SECTION("missing tree") { tree = {}; }
+    SECTION("wrong total root") { tree.rootIndex = 1; }
+    SECTION("missing LOD root") { tree.lodRoots.pop_back(); }
+    SECTION("out-of-range LOD root") { tree.lodRoots[0] = Node::kInvalidIndex; }
+    SECTION("repeated LOD root") { tree.lodRoots[1] = tree.lodRoots[0]; }
+    SECTION("wrong LOD order") { std::swap(tree.lodRoots[0], tree.lodRoots[1]); }
+    SECTION("wrong LOD subtree") { std::swap(leaf, tree.nodes.at(tree.lodRoots[1])); }
+    SECTION("out-of-range child") { root.childNodeIndices[0] = uint32_t(tree.nodes.size()); }
+    SECTION("cycle") { branch.childNodeIndices[0] = 0; }
+    SECTION("shared subtree") { root.childNodeIndices[2] = root.childNodeIndices[1]; }
+    SECTION("missing child") { branch.childNodeIndices[1] = Node::kInvalidIndex; }
+    SECTION("extra child") { branch.childNodeIndices[3] = tree.lodRoots[3]; }
+    SECTION("unreachable node") { tree.nodes.push_back(tree.nodes.back()); }
+    SECTION("internal part") { branch.groupPartIndex = 0; }
+    SECTION("internal request") { branch.requestPageCount = 1; }
+    SECTION("invalid part") { leaf.groupPartIndex = uint32_t(data.groupParts.size()); }
+    SECTION("hidden child on a leaf") { leaf.childNodeIndices[3] = 0; }
+    SECTION("physical GPU page on disk") { leaf.clusterPageIndex = 0; }
+    SECTION("page offset") { ++leaf.pageClusterOffset; }
+    SECTION("page range start") { ++leaf.requestPageBegin; }
+    SECTION("page range count") { ++leaf.requestPageCount; }
+    SECTION("cluster count") { ++leaf.numClusters; }
+    SECTION("leaf bounds") { leaf.boundsCenter[2] = 1; }
+    SECTION("leaf LOD sphere") { leaf.lodSphereBounds[3] = 0; }
+    SECTION("leaf error") { leaf.maxParentLodError = 0; }
+    SECTION("undersized AABB") { root.boundsExtent[0] = 0; }
+    SECTION("undersized LOD sphere") { root.lodSphereBounds[3] = 0; }
+    SECTION("non-finite sphere") { branch.lodSphereBounds[1] = std::numeric_limits<float>::quiet_NaN(); }
+    SECTION("wrong finite maximum") { ++branch.maxParentLodError; }
+    SECTION("lost infinite root error") { root.maxParentLodError = 0; }
+
+    CHECK_FALSE(data.HasValidHierarchy());
+    std::vector<uint8_t> out{42};
+    CHECK_FALSE(SerializeMeshletFile(data, out));
+    CHECK(out == std::vector<uint8_t>{42});
+
+    // 绕开写入端校验，保留原始几何、簇组和页表，直接拼入同一份损坏的 BVH。
+    std::vector<uint8_t> corrupt(original.begin(), original.end() - tailBytes);
+    auto append = [&](const auto& value) {
+        const size_t offset = corrupt.size();
+        corrupt.resize(offset + sizeof(value));
+        std::memcpy(corrupt.data() + offset, &value, sizeof(value));
+    };
+    append(tree.rootIndex);
+    for (uint32_t index : tree.lodRoots)
+        append(index);
+    append(static_cast<uint32_t>(tree.nodes.size()));
+    for (const auto& node : tree.nodes)
+        append(node);
+    CHECK_FALSE(DeserializeMeshletFile(corrupt, loaded));
+    REQUIRE(SerializeMeshletFile(loaded, out));
+    CHECK(out == original);
+}
+
+TEST_CASE("MPG3 preserves the stored leaf order and requires each part exactly once", "[meshlet][hierarchy]")
+{
+    auto data = PointGroups(std::vector<Point>(4, {0, 0, 0}));
+    auto& tree = data.hierarchy;
+    std::vector<uint8_t> bytes{42};
+    CHECK_FALSE(SerializeMeshletFile(data, bytes));
+    CHECK(bytes == std::vector<uint8_t>{42});
+    REQUIRE(MeshletBuilder::BuildHierarchyByLOD(data, tree));
+    CHECK_FALSE(SerializeMeshletFile(data, bytes));
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, tree));
+    // 几何和误差完全相同，交换叶节点仍然有效。加载时重建会丢失交换后的切片顺序。
+    std::swap(tree.nodes.at(1), tree.nodes.at(2));
+    REQUIRE(SerializeMeshletFile(data, bytes));
+    MeshletFileData loaded;
+    REQUIRE(DeserializeMeshletFile(bytes, loaded));
+    CHECK(loaded.hierarchy.nodes == tree.nodes);
+
+    const auto original = bytes;
+    tree.nodes[1] = tree.nodes[2];
+    CHECK_FALSE(data.HasValidHierarchy());
+    CHECK_FALSE(SerializeMeshletFile(data, bytes));
+    REQUIRE(bytes == original);
+    const auto countOffset = bytes.size() - tree.nodes.size() * sizeof(Node) - sizeof(uint32_t);
+    SECTION("duplicate and omitted slice")
+    {
+        std::memcpy(bytes.data() + countOffset + sizeof(uint32_t), tree.nodes.data(), tree.nodes.size() * sizeof(Node));
+    }
+    SECTION("missing BVH payload") { bytes.resize(countOffset - 2 * sizeof(uint32_t)); }
+    SECTION("zero node count") { std::fill_n(bytes.begin() + countOffset, sizeof(uint32_t), 0); }
+    SECTION("oversized node count") { std::fill_n(bytes.begin() + countOffset, sizeof(uint32_t), 255); }
+    CHECK_FALSE(DeserializeMeshletFile(bytes, loaded));
+    REQUIRE(loaded.HasValidHierarchy());
+}
+
+TEST_CASE("Sorting and repaging invalidate the saved BVH only on success", "[meshlet][hierarchy]")
+{
+    auto data = OnePartPerLevel(5);
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, data.hierarchy));
+    const auto before = data.hierarchy;
+    data.clusters[0].memberOfGroup = kInvalidMeshletGroup;
+    CHECK_FALSE(MeshletBuilder::SortMeshletsForPaging(data));
+    CHECK_FALSE(MeshletBuilder::AllocatePages(data));
+    CHECK(data.hierarchy.nodes == before.nodes);
+    CHECK(data.hierarchy.lodRoots == before.lodRoots);
+    CHECK(data.hierarchy.rootIndex == before.rootIndex);
+    data.clusters[0].memberOfGroup = 0;
+    SECTION("reorder") { REQUIRE(MeshletBuilder::SortMeshletsForPaging(data)); }
+    SECTION("reallocate") { REQUIRE(MeshletBuilder::AllocatePages(data)); }
+    CHECK(data.hierarchy.nodes.empty());
+    CHECK(data.hierarchy.lodRoots.empty());
+    CHECK(data.hierarchy.rootIndex == Node::kInvalidIndex);
 }
 
 TEST_CASE("Each subtree selects its own spatial axis without moving page records", "[meshlet][hierarchy]")

@@ -153,6 +153,16 @@ TEST_CASE("All six slices of a group request the same full range of logical page
         CHECK(leaf.requestPageCount == 6);
         CHECK_FALSE(leaf.HasResidentPage());
     }
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, data.hierarchy));
+    std::vector<uint8_t> bytes;
+    REQUIRE(SerializeMeshletFile(data, bytes));
+    MeshletFileData loaded;
+    REQUIRE(DeserializeMeshletFile(bytes, loaded));
+    CHECK(loaded.hierarchy.nodes == data.hierarchy.nodes);
+    auto& last = loaded.hierarchy.nodes.back();
+    REQUIRE(last.IsLeaf());
+    last.requestPageCount = 1; // 即使当前切片在第一页，也必须请求整组的六页。
+    CHECK_FALSE(loaded.HasValidHierarchy());
 }
 
 TEST_CASE("Invalid slices or group metadata leave the previous hierarchy leaves intact", "[meshlet][hierarchy]")
@@ -597,5 +607,8 @@ TEST_CASE("Truncating a single-cluster MPG3 file at any byte is an error", "[mes
     CHECK(loaded.pages == single.pages);
     CHECK(loaded.groups.size() == 1);
     CHECK(loaded.groupParts == single.groupParts);
+    CHECK(loaded.hierarchy.rootIndex == 0);
+    CHECK(loaded.hierarchy.lodRoots == std::vector<uint32_t>{0});
+    CHECK(loaded.hierarchy.nodes == single.hierarchy.nodes);
 }
 } // namespace
