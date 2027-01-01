@@ -1,7 +1,10 @@
 #include "MeshletLOD.h"
 #include "Runtime/MathUtil/include/Frustum.h"
+#include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <sstream>
 
 namespace MeshletLOD
 {
@@ -15,6 +18,12 @@ constexpr double Infinity = std::numeric_limits<double>::infinity();
 uint32_t DivideUp(uint32_t n, uint32_t d)
 {
     return n / d + (n % d != 0);
+}
+
+bool ValidSelectionRange(const MeshletFileData& data, const Params& p, std::span<const Instance> instances)
+{
+    return p.firstInstance <= instances.size() && p.instanceCount <= instances.size() - p.firstInstance &&
+           p.levelCount == data.lodCount && p.maskWords == DivideUp(data.GetMeshletCount(), GroupSize);
 }
 
 Vector4f TransformSphere(const Vector4f& s, const Matrix4x4f& m, float scale)
@@ -134,6 +143,8 @@ std::vector<uint32_t> Reference(const MeshletFileData& data, const Params& p,
 {
     // Deliberately use the per-cluster copies of the spheres/errors and the original
     // LOD ranges. The GPU follows group links and dispatches in physical file order.
+    if (!ValidSelectionRange(data, p, instances))
+        return {};
     std::vector<uint32_t> result(p.FeedbackWords(Capture::Selection));
     const double focal = 0.5 * camera.width * std::abs(camera.projection[0][0]);
     mathutil::Frustumf frustum;
@@ -162,7 +173,7 @@ std::vector<uint32_t> Reference(const MeshletFileData& data, const Params& p,
                 ++result[2 * i];
                 result[2 * i + 1] += m.triangleCount;
                 ++result[2 * p.instanceCount + level];
-                result[p.FeedbackWords(Capture::Counts) + i * p.maskWords + id / 32] |= 1u << (id % 32);
+                result[p.FeedbackWords(Capture::Counts) + size_t(i) * p.maskWords + id / 32] |= 1u << (id % 32);
             }
         }
     }
@@ -229,12 +240,15 @@ BVHLayout MakeBVHLayout(const MeshletFileData& data)
 
 std::vector<uint32_t> TraverseBVH(const MeshletFileData& data, const BVHLayout& layout, const Params& p,
                                   std::span<const Instance> instances, const Camera& camera,
-                                  std::vector<Visit>* trace)
+                                  std::vector<Visit>* trace, TraversalStats* stats)
 {
     const auto& tree = data.hierarchy;
+    if (stats)
+        *stats = {};
     if (trace)
         trace->assign(tree.nodes.size(), {});
-    if (tree.rootIndex >= tree.nodes.size() || layout.nodes.size() != tree.nodes.size())
+    if (tree.rootIndex >= tree.nodes.size() || layout.nodes.size() != tree.nodes.size() ||
+        !ValidSelectionRange(data, p, instances))
         return {};
     std::vector<uint32_t> result(p.FeedbackWords(Capture::Selection));
     const double focal = 0.5 * camera.width * std::abs(camera.projection[0][0]);
@@ -269,12 +283,23 @@ std::vector<uint32_t> TraverseBVH(const MeshletFileData& data, const BVHLayout& 
             {
                 state = VisitState::Leaf;
                 const auto& part = data.groupParts[node.groupPartIndex];
-                for (uint32_t j = 0; j < part.meshletCount; ++j)
+                // Resolve this leaf through its logical page. A group can span
+                // several pages, and each leaf owns only its own cluster range.
+                const uint32_t first = data.pages[part.pageIndex].firstMeshlet + node.pageClusterOffset;
+                for (uint32_t j = 0; j < node.numClusters; ++j)
                 {
-                    const uint32_t id = part.firstMeshlet + j;
+                    const uint32_t id = first + j;
+                    // The leaf already passed the strict parent test. Follow
+                    // the generating group as the task shader does. Reference
+                    // independently reads both errors from the cluster itself.
+                    const uint32_t generator = data.clusters[id].generatedByGroup;
+                    if (generator != RenderSystem::kInvalidMeshletGroup)
+                    {
+                        const auto& group = data.groups[generator];
+                        if (project(group.parentLodBounds, group.parentLodError) > p.threshold)
+                            continue;
+                    }
                     const auto& m = data.meshlets[id];
-                    if (project(data.clusters[id].lodBounds, m.lodError) > p.threshold)
-                        continue;
                     if (p.frustumCull && !InFrustum(inst.WorldSphere(m.boundingSphere), frustum))
                         continue;
                     ++result[2 * i];
@@ -283,12 +308,56 @@ std::vector<uint32_t> TraverseBVH(const MeshletFileData& data, const BVHLayout& 
                     result[base + id / 32] |= 1u << (id % 32);
                 }
             }
+            if (stats)
+            {
+                ++stats->visitedNodes;
+                stats->errorCulled += state == VisitState::ErrorCulled;
+                stats->frustumCulled += state == VisitState::FrustumCulled;
+                if (state == VisitState::Leaf)
+                {
+                    ++stats->visitedLeaves;
+                    stats->testedClusters += node.numClusters;
+                }
+            }
             if (trace && i == p.inspectedInstance)
                 (*trace)[index] = {state, result[2 * i] - before, pixels};
         };
         visit(visit, tree.rootIndex);
     }
     return result;
+}
+
+std::string SelectionDifference(const Params& p, std::span<const uint32_t> reference,
+                                std::span<const uint32_t> actual)
+{
+    const size_t words = p.FeedbackWords(Capture::Selection);
+    if (reference.size() != words || actual.size() != words)
+        return "feedback words=" + std::to_string(words) + " reference=" + std::to_string(reference.size()) +
+               " actual=" + std::to_string(actual.size());
+    if (std::equal(reference.begin(), reference.end(), actual.begin()))
+        return {};
+
+    std::ostringstream detail;
+    const size_t masks = p.FeedbackWords(Capture::Counts);
+    for (size_t i = masks; i < words; ++i)
+    {
+        const uint32_t diff = reference[i] ^ actual[i];
+        if (diff)
+        {
+            const auto bit = std::countr_zero(diff);
+            detail << "instance=" << (i - masks) / p.maskWords
+                   << " cluster=" << 32 * ((i - masks) % p.maskWords) + bit
+                   << " reference=" << ((reference[i] >> bit) & 1u) << " actual=" << ((actual[i] >> bit) & 1u);
+            return detail.str();
+        }
+    }
+    const size_t i = std::mismatch(reference.begin(), reference.end(), actual.begin()).first - reference.begin();
+    if (i < 2 * size_t(p.instanceCount))
+        detail << "instance=" << i / 2 << (i % 2 ? " triangles" : " clusters");
+    else
+        detail << "LOD=" << i - 2 * size_t(p.instanceCount);
+    detail << " reference=" << reference[i] << " actual=" << actual[i];
+    return detail.str();
 }
 
 bool HasExactCoverage(const MeshletFileData& data, std::span<const uint32_t> mask)

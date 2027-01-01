@@ -2,6 +2,7 @@
 
 #include "Runtime/RenderSystem/include/meshlet/MeshLetFile.h"
 #include "Runtime/MathUtil/include/Matrix4x4.h"
+#include <string>
 
 namespace MeshletLOD
 {
@@ -110,11 +111,27 @@ struct Visit
     double pixels = 0;
 };
 
+// Counts across all instances, including leaves that passed the coarse tests
+// but whose individual clusters did not pass the final LOD cut.
+struct TraversalStats
+{
+    uint64_t visitedNodes = 0;
+    uint64_t errorCulled = 0;
+    uint64_t frustumCulled = 0;
+    uint64_t visitedLeaves = 0;
+    uint64_t testedClusters = 0;
+};
+
 BVHLayout MakeBVHLayout(const MeshletFileData& data);
 // Same counters, histogram and ID mask as Reference. Optional trace describes
 // just the inspected instance and never alters which clusters are selected.
 std::vector<uint32_t> TraverseBVH(const MeshletFileData& data, const BVHLayout& layout,
                                   const Params& params, std::span<const Instance> instances,
-                                  const Camera& camera, std::vector<Visit>* trace = nullptr);
+                                  const Camera& camera, std::vector<Visit>* trace = nullptr,
+                                  TraversalStats* stats = nullptr);
+// Empty on an exact match. Report IDs before counters so an incorrect cut
+// can be located even when it also changes the number of selected clusters.
+std::string SelectionDifference(const Params& params, std::span<const uint32_t> reference,
+                                std::span<const uint32_t> actual);
 bool HasExactCoverage(const MeshletFileData& data, std::span<const uint32_t> mask);
 } // namespace MeshletLOD
