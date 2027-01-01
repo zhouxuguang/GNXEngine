@@ -37,11 +37,13 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <span>
 #include <vector>
 #include <string>
+#include <type_traits>
 
 #include "MeshLetCommon.h"
 
@@ -131,6 +133,40 @@ struct MeshletGroupPart
 
     bool operator==(const MeshletGroupPart&) const = default;
 };
+
+// §4.5.2 四叉 BVH。内部节点和叶节点共用 5 个 16 字节块，当前 MPG2 不写入节点。
+struct alignas(16) MeshletHierarchyNode
+{
+    static constexpr uint32_t kMaxChildren = 4;
+    static constexpr uint32_t kInvalidIndex = UINT32_MAX;
+
+    // 叶节点取所属组的父级 LOD 球和误差，内部节点合并子球并取最大误差。
+    float lodSphereBounds[4]{};  // 模型空间球心 xyz 和半径 w
+    float boundsCenter[3]{};     // 实际几何的 AABB 中心
+    float maxParentLodError = 0.0f;
+    float boundsExtent[3]{};     // AABB 半尺寸
+    uint32_t groupPartIndex = kInvalidIndex; // 叶节点在 MeshletFileData::groupParts 中的索引
+
+    // 子节点使用层次结构数组下标，从第 0 槽连续填写，空槽保持无效。
+    uint32_t childNodeIndices[kMaxChildren] = {kInvalidIndex, kInvalidIndex, kInvalidIndex, kInvalidIndex};
+
+    // 仅叶节点使用。请求覆盖整组逻辑页，物理页号由流送时的节点修复填写。
+    uint32_t pageClusterOffset = 0;            // part.firstMeshlet - page.firstMeshlet，单位为簇
+    uint32_t requestPageBegin = kInvalidIndex; // 所属组的首个逻辑页号
+    uint32_t clusterPageIndex = kInvalidIndex; // 本切片所在的 GPU 物理页号
+    // 每页至少包含该组的一个簇，两个计数均不超过组容量。小端 GPU 可按一个 uint 读取。
+    uint16_t numClusters = 0;       // 低 16 位，本切片的簇数
+    uint16_t requestPageCount = 0;  // 高 16 位，整组跨越的页数
+
+    constexpr bool IsLeaf() const { return childNodeIndices[0] == kInvalidIndex; }
+    constexpr bool HasResidentPage() const { return IsLeaf() && clusterPageIndex != kInvalidIndex; }
+};
+
+static_assert(kMeshletMaxGroupSize <= UINT16_MAX);
+static_assert(std::is_standard_layout_v<MeshletHierarchyNode> && std::is_trivially_copyable_v<MeshletHierarchyNode>);
+static_assert(sizeof(MeshletHierarchyNode) == 80 && alignof(MeshletHierarchyNode) == 16);
+static_assert(offsetof(MeshletHierarchyNode, childNodeIndices) == 48);
+static_assert(offsetof(MeshletHierarchyNode, numClusters) == 76 && offsetof(MeshletHierarchyNode, requestPageCount) == 78);
 
 // -----------------------------------------------------------------------
 // MeshletFileData
