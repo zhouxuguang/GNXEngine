@@ -21,7 +21,8 @@ cbuffer cbMeshletParams
     uint gInspectedInstance;
     uint gHighlightFirst;
     uint gHighlightCount;
-    uint2 gPadding;
+    uint gPairMeshlets;
+    uint gPadding;
 };
 
 struct Vertex
@@ -90,6 +91,7 @@ struct MeshOutput
 struct Payload
 {
     uint InstanceIndex;
+    uint VisibleCount;
     uint MeshletIndices[AS_GROUP_SIZE];
     uint LodIndex;
     float PixelErrors[AS_GROUP_SIZE];
@@ -181,7 +183,13 @@ void TS(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
         sPayload.PixelErrors[index] = error;
     }
     GroupMemoryBarrierWithGroupSync();
-    DispatchMesh(sVisibleCount, 1, 1, sPayload);
+    if (gtid == 0)
+        sPayload.VisibleCount = sVisibleCount;
+
+    // UHD 630 Metal can lose geometry at each 1024-mesh-group boundary.
+    // Keep every dispatch even and leave odd slots empty, including the boundary.
+    uint count = gPairMeshlets ? (sVisibleCount + 1u) & ~1u : sVisibleCount;
+    DispatchMesh(count, 1, 1, sPayload);
 }
 
 float3 IdColor(uint id)
@@ -220,15 +228,35 @@ float3 DebugColor(uint id, uint level, float error, uint instanceIndex)
 [numthreads(128, 1, 1)]
 void MS(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
         in payload Payload payload,
-        out indices uint3 triangles[124],
-        out vertices MeshOutput vertices[64])
+        out indices uint3 triangles[248],
+        out vertices MeshOutput vertices[128])
 {
+    if (gPairMeshlets && (gid & 1u))
+        return;
+
     uint id = payload.MeshletIndices[gid];
     uint instanceIndex = payload.InstanceIndex;
     Meshlet m = Meshlets[id];
-    SetMeshOutputCounts(m.VertexCount, m.TriangleCount);
+    bool paired = gPairMeshlets && gid + 1 < payload.VisibleCount;
+    Meshlet next = (Meshlet)0;
+    if (paired)
+        next = Meshlets[payload.MeshletIndices[gid + 1]];
+    SetMeshOutputCounts(m.VertexCount + next.VertexCount, m.TriangleCount + next.TriangleCount);
 
-    // Record actual mesh invocations, after task compaction and DispatchMesh.
+    // Two 64-lane halves share one output, keeping the grid at most AS_GROUP_SIZE.
+    uint lanes = paired ? 64u : 128u;
+    uint vertexBase = 0, triangleBase = 0;
+    if (gtid >= lanes)
+    {
+        gtid -= lanes;
+        vertexBase = m.VertexCount;
+        triangleBase = m.TriangleCount;
+        gid++;
+        id = payload.MeshletIndices[gid];
+        m = next;
+    }
+
+    // Record each emitted meshlet, including both members of a pair.
     // Counts detect duplicate invocations that an ID mask alone would conceal.
     if (gtid == 0 && gCapture != 0)
     {
@@ -242,10 +270,10 @@ void MS(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
         }
     }
 
-    if (gtid < m.TriangleCount)
+    for (uint i = gtid; i < m.TriangleCount; i += lanes)
     {
-        uint packed = TriangleIndices[m.TriangleOffset + gtid];
-        triangles[gtid] = uint3(packed, packed >> 8, packed >> 16) & 255u;
+        uint packed = TriangleIndices[m.TriangleOffset + i];
+        triangles[triangleBase + i] = (uint3(packed, packed >> 8, packed >> 16) & 255u) + vertexBase;
     }
 
     float3 color = DebugColor(id, payload.LodIndex, payload.PixelErrors[gid], instanceIndex);
@@ -255,9 +283,10 @@ void MS(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
         float4 pos = float4(vertex.Position[0], vertex.Position[1], vertex.Position[2], 1.0);
         float4 world = mul(pos, Instances[gFirstInstance + instanceIndex].M);
         float4 view = mul(world, MATRIX_V);
-        vertices[gtid].Position = mul(view, MATRIX_P);
-        vertices[gtid].ViewPosition = view.xyz;
-        vertices[gtid].Color = float4(color, gShaded != 0 && gViewMode != 3 ? 1.0 : 0.0);
+        uint outputIndex = vertexBase + gtid;
+        vertices[outputIndex].Position = mul(view, MATRIX_P);
+        vertices[outputIndex].ViewPosition = view.xyz;
+        vertices[outputIndex].Color = float4(color, gShaded != 0 && gViewMode != 3 ? 1.0 : 0.0);
     }
 }
 

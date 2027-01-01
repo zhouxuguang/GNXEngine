@@ -47,6 +47,7 @@ void MeshletFrameWork::Initlize()
     const bool intelMetal = backend == RenderDeviceType::METAL && mRenderDevice->GetFeatures().deviceInfo.vendorName == "Intel";
     constexpr uint32_t intelTaskLimit = 1024;
     mOptions.singleOnly = mOptions.singleOnly || intelMetal;
+    mParams.pairMeshlets = intelMetal;
     if (intelMetal && tasks.size() > intelTaskLimit)
     {
         if (mData.groups.size() > intelTaskLimit)

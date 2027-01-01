@@ -54,7 +54,8 @@ struct Params
     uint32_t inspectedInstance = 0; // Relative to firstInstance, like the feedback mask.
     uint32_t highlightFirst = 0;
     uint32_t highlightCount = 0;
-    uint32_t padding[2]{};
+    uint32_t pairMeshlets = 0;
+    uint32_t padding = 0;
 
     uint32_t DispatchZ() const;
     size_t FeedbackWords(Capture type) const;
