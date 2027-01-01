@@ -97,4 +97,16 @@ if(GNX_MESHLET_GPU_TESTS AND TARGET meshlet AND NOT APPLE AND NOT ANDROID)
         set_tests_properties(test_meshlet_lod_${backend} PROPERTIES
             ENVIRONMENT "GNX_RENDER_BACKEND=${backend}" RUN_SERIAL TRUE TIMEOUT 120 LABELS gpu)
     endforeach()
+
+    # Request the validation layer when installed, including for Release runs.
+    # CTest may not have a console on Windows. Send layer diagnostics directly
+    # to stdout so a matching selection mask cannot hide an invalid draw or copy.
+    set_property(TEST test_meshlet_lod_vulkan APPEND PROPERTY ENVIRONMENT
+        "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation"
+        "VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true"
+        "VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
+        "VK_KHRONOS_VALIDATION_LOG_FILENAME=stdout"
+        "VK_KHRONOS_VALIDATION_REPORT_FLAGS=error")
+    set_property(TEST test_meshlet_lod_vulkan PROPERTY FAIL_REGULAR_EXPRESSION
+        "Validation Error|VUID-|SYNC-HAZARD-")
 endif()
