@@ -22,7 +22,7 @@
 //  12. uint32_t      numPartitions           分组数（0 表示无分区表）
 //  13. uint32_t[totalMeshletCount] meshletPartitions（仅 numPartitions > 0）
 //  [分页元数据，必须存在]
-//  14. "MPG2" 页分配格式标识。页容量和根页数上限见下方常量
+//  14. "MPG3" 文件版本标识。页容量和根页数上限见下方常量
 //  15. uint32_t pageCount, MeshletPage[pageCount]
 //  16. uint32_t partCount, MeshletGroupPart[partCount]
 //  [簇与簇组，§4.2.1]
@@ -30,6 +30,10 @@
 //  18. MeshletCluster[totalMeshletCount]
 //  19. uint32_t groupCount，每组依次存 lodLevel、bounds、parentLodError、
 //      parentLodBounds、带 uint32_t 数量前缀的 children 和 parents 全局簇 ID 数组。
+//  [四叉 BVH，§4.5.2、§4.5.3]
+//  20. uint32_t rootIndex，总根固定为 0
+//  21. uint32_t[lodCount] lodRoots，按逻辑 LOD 从细到粗排列
+//  22. uint32_t nodeCount, MeshletHierarchyNode[nodeCount]，每个节点 80 字节
 //
 
 #ifndef GNXENGINE_MESHLET_FILE_INCLUDE_H
@@ -134,7 +138,7 @@ struct MeshletGroupPart
     bool operator==(const MeshletGroupPart&) const = default;
 };
 
-// §4.5.2 四叉 BVH。内部节点和叶节点共用 5 个 16 字节块，当前 MPG2 不写入节点。
+// §4.5.2 四叉 BVH。内部节点和叶节点共用 5 个 16 字节块，文件中的物理页号必须无效。
 struct alignas(16) MeshletHierarchyNode
 {
     static constexpr uint32_t kMaxChildren = 4;
@@ -215,6 +219,7 @@ struct MeshletFileData
     std::vector<MeshletPage>      pages;
     std::vector<MeshletGroupPart> groupParts;
 
+    // §4.5.3 排序、分页后构建的总树。读取 MPG3 时直接恢复，无需重新建树。
     MeshletHierarchy hierarchy;
 
     uint32_t GetVertexCount() const { return static_cast<uint32_t>(vertexPositions.size() / 3); }
@@ -239,7 +244,8 @@ struct MeshletFileData
     }
 };
 
-// 只读写包含页表、组切片和完整簇组层级的 MPG2 文件。失败不覆盖输出。
+// 只读写包含完整总树的 MPG3 文件。写入前调用 BuildHierarchy(data, data.hierarchy)。
+// 失败不覆盖输出，不自动重建缺失或损坏的节点。
 RENDERSYSTEM_API bool SerializeMeshletFile(const MeshletFileData& data, std::vector<uint8_t>& bytes);
 RENDERSYSTEM_API bool DeserializeMeshletFile(std::span<const uint8_t> bytes, MeshletFileData& outData);
 RENDERSYSTEM_API bool LoadMeshletFile(const std::string& filePath, MeshletFileData& outData);

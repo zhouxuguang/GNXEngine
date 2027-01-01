@@ -436,9 +436,6 @@ TEST_CASE("Each simplified LOD has an independent root and survives a file round
     REQUIRE(MeshletBuilder::SortMeshletsForPaging(data));
     REQUIRE(MeshletBuilder::AllocatePages(data));
     REQUIRE(data.groupParts.size() > data.groups.size());
-    std::vector<uint8_t> bytes;
-    REQUIRE(SerializeMeshletFile(data, bytes));
-
     MeshletHierarchy built;
     REQUIRE(MeshletBuilder::BuildHierarchyByLOD(data, built));
     CheckHierarchy(data, built);
@@ -451,13 +448,17 @@ TEST_CASE("Each simplified LOD has an independent root and survives a file round
     }
     CHECK(built.nodes.at(built.lodRoots.back()).maxParentLodError == std::numeric_limits<float>::infinity());
 
-    MeshletHierarchy combined;
+    auto& combined = data.hierarchy;
     REQUIRE(MeshletBuilder::BuildHierarchy(data, combined));
     REQUIRE(combined.rootIndex == 0);
     REQUIRE(combined.nodes.size() == built.nodes.size() + 1);
     CheckHierarchy(data, combined);
     for (uint32_t lod = 0; lod < data.lodCount; ++lod)
         CHECK(combined.nodes[0].childNodeIndices[lod] == combined.lodRoots[lod]);
+
+    REQUIRE(data.HasValidHierarchy());
+    std::vector<uint8_t> bytes;
+    REQUIRE(SerializeMeshletFile(data, bytes));
 
     // 清除各层内部节点和总树分支的派生值，仅凭叶节点恢复，和文件读回后重新建树逐字对照。
     for (auto* tree : {&built, &combined})
@@ -478,6 +479,13 @@ TEST_CASE("Each simplified LOD has an independent root and survives a file round
     REQUIRE(DeserializeMeshletFile(bytes, loaded));
     CHECK(data.groupParts == loaded.groupParts);
     CHECK(data.pages == loaded.pages);
+    CheckHierarchy(loaded, loaded.hierarchy);
+    CHECK(loaded.hierarchy.rootIndex == combined.rootIndex);
+    CHECK(loaded.hierarchy.lodRoots == combined.lodRoots);
+    CHECK(loaded.hierarchy.nodes == combined.nodes);
+    std::vector<uint8_t> roundTrip;
+    REQUIRE(SerializeMeshletFile(loaded, roundTrip));
+    CHECK(roundTrip == bytes);
     MeshletHierarchy rebuilt;
     REQUIRE(MeshletBuilder::BuildHierarchyByLOD(loaded, rebuilt));
     CHECK(built.lodRoots == rebuilt.lodRoots);

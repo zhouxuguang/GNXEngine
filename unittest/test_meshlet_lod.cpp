@@ -113,7 +113,7 @@ TEST_CASE("A mixed LOD replacement preserves unpaired half-edges even when rever
     CHECK(boundary(group.triangleIndices) == boundary(simplified));
 }
 
-TEST_CASE("A sorted MPG2 cut covers every path, including both limits and multiple instances", "[meshlet][lod]")
+TEST_CASE("A sorted meshlet cut covers every path, including both limits and multiple instances", "[meshlet][lod]")
 {
     const auto data = TestAsset();
     auto p = MakeParams(data);

@@ -51,9 +51,9 @@ void MeshletFrameWork::Initlize()
     if (!mOptions.validate)
         mExitCode = 0;
     const auto backend = mRenderDevice->GetRenderDeviceType();
-    std::printf("Meshlet backend=%s format=MPG2 levels=%u clusters=%u groups=%zu\n",
+    std::printf("Meshlet backend=%s format=MPG3 levels=%u clusters=%u groups=%zu nodes=%zu\n",
                 backend == RenderDeviceType::DX12 ? "dx12" : backend == RenderDeviceType::VULKAN ? "vulkan" : "metal",
-                mData.lodCount, mData.GetMeshletCount(), mData.groups.size());
+                mData.lodCount, mData.GetMeshletCount(), mData.groups.size(), mData.hierarchy.nodes.size());
 }
 
 bool MeshletFrameWork::LoadMeshletData()
@@ -63,7 +63,7 @@ bool MeshletFrameWork::LoadMeshletData()
 
     if (!LoadMeshletFile(mOptions.path, mData))
     {
-        std::fprintf(stderr, "Expected a complete MPG2 asset (max %u vertices, %u triangles, %u clusters/group). "
+        std::fprintf(stderr, "Expected a complete MPG3 asset with a BVH (max %u vertices, %u triangles, %u clusters/group). "
                      "Re-export with meshlet_gen: %s\n", kMeshletMaxVertices, kMeshletMaxTriangles,
                      kMeshletMaxGroupSize, mOptions.path.c_str());
         return false;

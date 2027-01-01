@@ -215,6 +215,7 @@ TEST_CASE("A group split between two pages cannot contain a 33rd cluster", "[mes
     REQUIRE(data.groupParts.size() == 3);
     CHECK(data.groupParts[1].meshletCount == 31);
     CHECK(data.groupParts[2].meshletCount == 1);
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, data.hierarchy));
 
     AddMeshlet(data, 1);
     // The per-page sizes and both parts would otherwise be locally consistent.
@@ -361,6 +362,7 @@ TEST_CASE("Sorting and paging a simplified grid keeps the complete coarsest LOD 
     CHECK(data.pages[1].firstMeshlet + data.pages[1].meshletCount >= data.lodMeshletCounts.back());
     CHECK_FALSE(builder.BuildNextLOD(data));
 
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, data.hierarchy));
     std::vector<uint8_t> bytes;
     REQUIRE(SerializeMeshletFile(data, bytes));
     MeshletFileData loaded;
@@ -370,7 +372,9 @@ TEST_CASE("Sorting and paging a simplified grid keeps the complete coarsest LOD 
     CHECK(loaded.meshletVertices == data.meshletVertices);
     CHECK(loaded.meshletTriangles == data.meshletTriangles);
 
-    // MPG2 不存储节点。用读回的元数据重建时，每个切片必须恰好恢复一个相同的叶节点。
+    // 文件中的叶节点与读回的切片元数据必须一致，包括同一组跨页的请求范围。
+    CHECK(loaded.hierarchy.nodes == data.hierarchy.nodes);
+    CHECK(loaded.hierarchy.lodRoots == data.hierarchy.lodRoots);
     MeshletBuilder::HierarchyLeavesByLOD built, rebuilt;
     REQUIRE(MeshletBuilder::BuildHierarchyLeaves(data, built));
     REQUIRE(MeshletBuilder::BuildHierarchyLeaves(loaded, rebuilt));
@@ -506,12 +510,13 @@ TEST_CASE("Randomized page and part ranges cover every sorted meshlet exactly on
     }
 }
 
-TEST_CASE("Only complete MPG2 files round-trip and partial tables preserve the output", "[meshlet][pages]")
+TEST_CASE("Only complete MPG3 files round-trip and partial tables preserve the output", "[meshlet][pages]")
 {
     MeshletFileData data;
     for (uint32_t i = 0; i < 80; ++i)
         AddMeshlet(data, i / 20);
     REQUIRE(MeshletBuilder::AllocatePages(data));
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, data.hierarchy));
     std::vector<uint8_t> bytes;
     REQUIRE(SerializeMeshletFile(data, bytes));
     MeshletFileData loaded;
@@ -522,7 +527,7 @@ TEST_CASE("Only complete MPG2 files round-trip and partial tables preserve the o
     REQUIRE(SerializeMeshletFile(loaded, roundTrip));
     CHECK(roundTrip == bytes);
 
-    const uint8_t tag[] = {'M', 'P', 'G', '2'};
+    const uint8_t tag[] = {'M', 'P', 'G', '3'};
     const auto pos = std::search(bytes.begin(), bytes.end(), std::begin(tag), std::end(tag));
     REQUIRE(pos != bytes.end());
     const size_t marker = pos - bytes.begin();
@@ -534,8 +539,9 @@ TEST_CASE("Only complete MPG2 files round-trip and partial tables preserve the o
         bytes[marker + 3] = '1';
         bytes.resize(pageEnd);
     }
-    SECTION("unknown page version") { bytes[marker + 3] = '3'; }
-    SECTION("MPG2 without cluster records") { bytes.resize(pageEnd); }
+    SECTION("MPG2 even with a complete BVH") { bytes[marker + 3] = '2'; }
+    SECTION("unknown page version") { bytes[marker + 3] = '4'; }
+    SECTION("MPG3 without cluster records") { bytes.resize(pageEnd); }
     SECTION("invalid page count") { std::fill_n(bytes.begin() + marker + 4, 4, 0xff); }
     SECTION("page byte count") { bytes[marker + 8 + 16] ^= 1; }
     SECTION("invalid part page index") { bytes[pageEnd - 16] ^= 1; }
@@ -552,6 +558,7 @@ TEST_CASE("Serialization refuses stale page counts and invalid geometry", "[mesh
     MeshletFileData data;
     AddMeshlet(data, 0);
     REQUIRE(MeshletBuilder::AllocatePages(data));
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, data.hierarchy));
     SECTION("missing cluster records") { data.clusters.clear(); data.groups.clear(); }
     SECTION("65 vertices") { data.meshlets.front().vertexCount = 65; }
     SECTION("125 triangles") { data.meshlets.front().triangleCount = 125; }
@@ -565,7 +572,7 @@ TEST_CASE("Serialization refuses stale page counts and invalid geometry", "[mesh
     CHECK(bytes == std::vector<uint8_t>{42});
 }
 
-TEST_CASE("Truncating a single-cluster MPG2 file at any byte is an error", "[meshlet][pages]")
+TEST_CASE("Truncating a single-cluster MPG3 file at any byte is an error", "[meshlet][pages]")
 {
     MeshletFileData loaded;
     AddMeshlet(loaded, 0);
@@ -577,6 +584,7 @@ TEST_CASE("Truncating a single-cluster MPG2 file at any byte is an error", "[mes
     single.meshletPartitions.clear();
     single.vertexPositions.resize(9);
     REQUIRE(MeshletBuilder::AllocatePages(single));
+    REQUIRE(MeshletBuilder::BuildHierarchy(single, single.hierarchy));
     std::vector<uint8_t> bytes;
     REQUIRE(SerializeMeshletFile(single, bytes));
 

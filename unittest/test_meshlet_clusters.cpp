@@ -91,6 +91,7 @@ std::vector<uint8_t> Save(MeshletFileData& data)
 {
     REQUIRE(MeshletBuilder::SortMeshletsForPaging(data));
     REQUIRE(MeshletBuilder::AllocatePages(data));
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, data.hierarchy));
     std::vector<uint8_t> bytes;
     REQUIRE(SerializeMeshletFile(data, bytes));
     return bytes;
@@ -231,7 +232,7 @@ TEST_CASE("Disconnected clusters are grouped without exceeding the hard cap", "[
     }
 }
 
-TEST_CASE("Generation links survive repartitioning, Morton sorting and MPG2", "[meshlet][clusters]")
+TEST_CASE("Generation links survive repartitioning, Morton sorting and MPG3", "[meshlet][clusters]")
 {
     MeshletBuilder builder;
     builder.SetMaxTriangles(32);
@@ -480,15 +481,21 @@ TEST_CASE("Invalid inputs and malformed cluster links cannot replace valid data"
         CHECK_FALSE(SerializeMeshletFile(bad, out));
         CHECK(out == std::vector<uint8_t>{42});
     }
-    SECTION("damaged MPG2")
+    SECTION("damaged MPG3")
     {
         auto corrupt = bytes;
-        SECTION("bad parent id") { std::fill(corrupt.end() - 4, corrupt.end(), 255); }
+        SECTION("bad parent id")
+        {
+            const size_t treeBytes = (2 + data.hierarchy.lodRoots.size()) * sizeof(uint32_t) +
+                                     data.hierarchy.nodes.size() * sizeof(MeshletHierarchyNode);
+            REQUIRE_FALSE(data.groups.back().parents.empty());
+            std::fill_n(corrupt.end() - treeBytes - sizeof(uint32_t), sizeof(uint32_t), 255);
+        }
         SECTION("truncated") { corrupt.pop_back(); }
         SECTION("unexpected trailing bytes") { corrupt.push_back(0); }
         SECTION("truncated after page metadata")
         {
-            const std::array<uint8_t, 4> tag = {'M', 'P', 'G', '2'};
+            const std::array<uint8_t, 4> tag = {'M', 'P', 'G', '3'};
             auto pos = std::search(corrupt.begin(), corrupt.end(), tag.begin(), tag.end());
             REQUIRE(pos != corrupt.end());
             corrupt.resize((pos - corrupt.begin()) + 12 + 20 * (data.pages.size() + data.groupParts.size()));

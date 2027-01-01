@@ -280,9 +280,9 @@ int main(int argc, char* argv[])
     }
 
     // ===================================================================
-    // 8. §4.5.3 分层构建并合并为一棵四叉 BVH。MPG2 仍只保存构建所需的元数据。
+    // 8. §4.5.3 分层构建并合并为一棵四叉 BVH，随 MPG3 写入文件。
     // ===================================================================
-    MeshletHierarchy hierarchy;
+    auto& hierarchy = outData.hierarchy;
     if (!MeshletBuilder::BuildHierarchy(outData, hierarchy))
     {
         std::cerr << "Error: Cannot build the four-way BVH across all meshlet LODs." << std::endl;
@@ -307,7 +307,7 @@ int main(int argc, char* argv[])
     std::vector<uint8_t> bytes;
     if (!SerializeMeshletFile(outData, bytes))
     {
-        std::cerr << "Error: Invalid meshlet geometry, cluster hierarchy or page layout." << std::endl;
+        std::cerr << "Error: Invalid MPG3 geometry, cluster hierarchy, page layout or BVH." << std::endl;
         return 1;
     }
     if (!baselib::FileUtil::WriteBinaryFile(outputFile, bytes))

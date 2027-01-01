@@ -16,7 +16,7 @@ NS_RENDERSYSTEM_BEGIN
 
 namespace
 {
-constexpr uint32_t kClusterTag = 0x3247504d; // "MPG2"
+constexpr uint32_t kFileTag = 0x3347504d; // "MPG3"
 static_assert(sizeof(Meshlet) == 64 && sizeof(MeshletVertex) == 12);
 static_assert(sizeof(MeshletPage) == 20 && sizeof(MeshletGroupPart) == 20);
 
@@ -179,7 +179,22 @@ bool ReadClusters(Reader& reader, MeshletFileData& data)
         g.parentLodError = record.parentLodError;
         g.parentLodBounds = mathutil::Vector4f(record.parentLodBounds);
     }
-    return data.HasValidClusterHierarchy();
+    return true;
+}
+
+bool ReadHierarchy(Reader& reader, MeshletFileData& data)
+{
+    auto& tree = data.hierarchy;
+    uint32_t count;
+    // 每片恰有一个叶节点，每个内部节点至少有两个子节点。分配前核对整个尾段长度。
+    const uint64_t parts = data.groupParts.size();
+    if (data.lodCount == 0 || data.lodCount > parts ||
+        !reader.Read(tree.rootIndex) || tree.rootIndex != 0 ||
+        !reader.ReadArray(tree.lodRoots, data.lodCount) || !reader.Read(count) ||
+        count < parts || count >= 2 * parts ||
+        reader.remaining.size() != uint64_t(count) * sizeof(MeshletHierarchyNode))
+        return false;
+    return reader.ReadArray(tree.nodes, count);
 }
 } // namespace
 
@@ -264,7 +279,7 @@ bool MeshletFileData::HasValidClusterHierarchy() const
 
 bool SerializeMeshletFile(const MeshletFileData& data, std::vector<uint8_t>& bytes)
 {
-    if (!data.HasValidClusterHierarchy() || !data.HasValidPageLayout())
+    if (!data.HasValidHierarchy())
         return false;
 
     bytes.clear();
@@ -295,7 +310,7 @@ bool SerializeMeshletFile(const MeshletFileData& data, std::vector<uint8_t>& byt
     writeValue(data.numPartitions);
     writeArray(data.meshletPartitions);
 
-    writeValue(kClusterTag);
+    writeValue(kFileTag);
     writeCounted(data.pages);
     writeCounted(data.groupParts);
     writeValue(data.vertexAttributeCount);
@@ -313,6 +328,9 @@ bool SerializeMeshletFile(const MeshletFileData& data, std::vector<uint8_t>& byt
         writeCounted(g.children);
         writeCounted(g.parents);
     }
+    writeValue(data.hierarchy.rootIndex);
+    writeArray(data.hierarchy.lodRoots);
+    writeCounted(data.hierarchy.nodes);
     return true;
 }
 
@@ -327,10 +345,11 @@ bool DeserializeMeshletFile(std::span<const uint8_t> bytes, MeshletFileData& out
         !reader.ReadCounted(data.meshlets) || !reader.ReadCounted(data.meshletVertices) ||
         !reader.ReadCounted(data.meshletTriangles) || !reader.Read(data.numPartitions) ||
         (data.numPartitions && !reader.ReadArray(data.meshletPartitions, data.meshlets.size())) ||
-        !reader.Read(tag) || tag != kClusterTag ||
+        !reader.Read(tag) || tag != kFileTag ||
         !reader.ReadCounted(data.pages, data.meshlets.size()) ||
         !reader.ReadCounted(data.groupParts, data.meshlets.size()) ||
-        !ReadClusters(reader, data) || !reader.remaining.empty() || !data.HasValidPageLayout())
+        !ReadClusters(reader, data) || !ReadHierarchy(reader, data) ||
+        !reader.remaining.empty() || !data.HasValidHierarchy())
         return false;
 
     outData = std::move(data);
