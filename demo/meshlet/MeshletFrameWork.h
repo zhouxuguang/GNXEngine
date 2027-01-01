@@ -1,69 +1,80 @@
-//
-//  MeshletFrameWork.h
-//  meshlet
-//
-//  Meshlet Demo - Loads .meshlet binary file and renders via Mesh Shaders.
-//  Each mesh workgroup processes one meshlet using vertex+index SSBOs.
-//
+#pragma once
 
-#ifndef MeshletFrameWork_h
-#define MeshletFrameWork_h
-
+#include "MeshletLOD.h"
 #include "Runtime/GNXEngine/include/AppFrameWork.h"
-#include "Runtime/RenderCore/include/RenderDevice.h"
+#include "Runtime/RenderCore/include/CommandBuffer.h"
 #include "Runtime/RenderCore/include/GraphicsPipeline.h"
-#include "Runtime/RenderCore/include/UniformBuffer.h"
 #include "Runtime/RenderCore/include/RCBuffer.h"
-#include "Runtime/RenderSystem/include/meshlet/MeshLetCommon.h"
-#include "Runtime/RenderSystem/include/meshlet/MeshLetFile.h"
-#include "Runtime/RenderSystem/include/RenderParameter.h"
-#include "Runtime/MathUtil/include/Matrix4x4.h"
+#include "Runtime/RenderCore/include/RenderDevice.h"
+#include "Runtime/RenderCore/include/UniformBuffer.h"
 #include "Runtime/MathUtil/include/AABB.h"
+
+struct MeshletOptions
+{
+    std::string path;
+    std::string captureDirectory;
+    bool validate = false;
+    bool sweep = false;
+};
 
 class MeshletFrameWork : public GNXEngine::AppFrameWork
 {
 public:
-    MeshletFrameWork(const GNXEngine::WindowProps& props, const std::string& meshletPath = {});
-
-    virtual void Initlize() override;
-    virtual void Resize(uint32_t width, uint32_t height) override;
-    virtual void RenderFrame() override;
-    virtual void OnEvent(GNXEngine::Event& e) override;
+    MeshletFrameWork(const GNXEngine::WindowProps& props, MeshletOptions options);
+    void Initlize() override;
+    void Resize(uint32_t width, uint32_t height) override;
+    void RenderFrame() override;
+    int ExitCode() const { return mExitCode; }
 
 private:
-    void CreatePipeline();
-    void LoadMeshletData();
-    void InitCullingData();
+    void Fail(const char* reason);
+    bool LoadMeshletData();
+    bool InitCullingData();
+    bool CreatePipeline();
+    void FrameModel();
+    void DrawPanel();
+    void Draw(const RenderCore::RenderEncoderPtr& encoder);
+    bool RenderScene();
+    bool ReadSelection();
+    bool CompareSelection(std::span<const uint32_t> actual);
 
-    RenderCore::RenderDevicePtr mRenderDevice = nullptr;
-    RenderCore::GraphicsPipelinePtr mMeshPipeline = nullptr;
+    // Scripted views exercise the same camera, task shader and mesh pipeline as the demo.
+    void ConfigureValidationFrame();
+    bool RenderValidationImage(const RenderCore::CommandBufferPtr& command);
+    bool CheckImage();
+    void FinishValidationFrame(bool success);
 
-    // SSBOs uploaded from .meshlet file
-    RenderCore::RCBufferPtr mMeshletDescSSBO = nullptr;    // meshlet descriptors (StructuredBuffer<Meshlet>)
-    RenderCore::RCBufferPtr mMeshletVertsSSBO = nullptr;   // meshlet vertex indices (uint32_t[])
-    RenderCore::RCBufferPtr mMeshletTriSSBO = nullptr;     // meshlet triangle indices (uint32_t[], packed 3 uint8 per uint32)
-    RenderCore::RCBufferPtr mVertexPosSSBO = nullptr;      // vertex positions (float3[])
-    RenderCore::RCBufferPtr mMeshletPartitionSSBO = nullptr; // meshlet partition group (uint32_t[], METIS cluster id)
-    
-    RenderCore::RCBufferPtr mInstanceSSBO = nullptr;  // model matrix instance
-
-    // per-object uniform buffer (contains model matrix for shader's cbPerObject)
-    RenderCore::UniformBufferPtr mPerObjectUBO = nullptr;
-
-    // cbMeshletParams UBO (gInstanceCount, gMeshletCount → Task Shader)
-    RenderCore::UniformBufferPtr mMeshletParamsUBO = nullptr;
-
-    std::string mMeshletPath;
-    RenderSystem::MeshletFileData mMeshletData;
-
-    mathutil::AxisAlignedBoxf mMeshAABB;              // 整个模型的 AABB
-
-    uint32_t mMeshletCount = 0;
-    uint32_t mTaskGroupCountX = 0;
-    uint32_t mInstancesCount = 0;
-    uint32_t mVertexCount  = 0;
-    uint32_t mWidth  = 1280;
-    uint32_t mHeight = 720;
+    MeshletOptions mOptions;
+    int mExitCode = 1;
+    RenderCore::RenderDevicePtr mRenderDevice;
+    RenderCore::GraphicsPipelinePtr mMeshPipeline;
+    RenderCore::RCBufferPtr mMeshletDescSSBO, mMeshletVertsSSBO, mMeshletTriSSBO, mVertexPosSSBO;
+    RenderCore::RCBufferPtr mLinksSSBO, mGroupsSSBO, mLeavesSSBO, mInstanceSSBO;
+    RenderCore::UniformBufferPtr mParamsUBO;
+    RenderCore::RCBufferPtr mFeedback, mReadback, mClearBuffer;
+    RenderCore::CommandBufferPtr mPendingStats;
+    RenderSystem::MeshletFileData mData;
+    mathutil::AxisAlignedBoxf mBounds;
+    float mExtent = 1;
+    std::vector<MeshletLOD::Instance> mInstances;
+    MeshletLOD::Params mParams;
+    MeshletLOD::Totals mTotals;
+    uint32_t mWidth, mHeight;
+    static constexpr uint32_t GridInstances = 20 * 10;
+    bool mSingle = true;
+    bool mWireframe = false;
+    bool mShowStats = true;
+    float mUntilSample = 0;
+    std::string mCheckMessage;
+    bool mLastMatch = false;
+    uint32_t mValidationFrame = 0;
+    uint32_t mCheckedFrames = 0;
+    uint32_t mCoverageFrames = 0;
+    uint32_t mMixedFrames = 0;
+    uint64_t mCheckedPairs = 0;
+    const char* mImageName = nullptr;
+    bool mShowPanel = true;
+    RenderCore::RCBufferPtr mImageReadback;
+    RenderCore::RCTexture2DPtr mImage, mDepth;
+    std::vector<uint8_t> mReferenceCoverage;
 };
-
-#endif /* MeshletFrameWork_h */

@@ -4,196 +4,259 @@
 #include "../GNXEngineVariables.hlsl"
 #include "../Culling.hlsl"
 
+// See MeshletLOD::Params.
 cbuffer cbMeshletParams
 {
-    uint4 gLODMeshletOffsets[5]; // [lodCount] 每个 LOD 的第一个 meshlet 索引
-    uint4 gLODMeshletCounts[5]; // [lodCount] 每个 LOD 的 meshlet 数量
     uint gInstanceCount;
-    uint gMeshletCount;
-    uint gNumPartitions;
-    uint pad;
+    uint gFirstInstance;
+    uint gTaskCount;
+    uint gMaskWords;
+    uint gViewMode;
+    uint gFrustumCull;
+    uint gCapture;
+    uint gShaded;
+    float gPixelThreshold;
+    uint gGroupsX;
+    uint gLevelCount;
+    uint gPadding;
 };
 
-struct Vertex 
+struct Vertex
 {
     float Position[3];
 };
 
-struct Meshlet 
+struct Meshlet
 {
-	uint VertexOffset;
-	uint TriangleOffset;
-	uint VertexCount;
-	uint TriangleCount;
+    uint VertexOffset;
+    uint TriangleOffset;
+    uint VertexCount;
+    uint TriangleCount;
     float4 BoundingSphere;
-    float  LodError;              // LOD 误差（简化引入）
-    float  ParentLodError;        // 父级最大误差（单调不减）
-    float2 _pad;                  // HLSL 对齐填充
-    float4 ParentBoundingSphere;  // 父级包围球
+    float LodError;
+    float ParentLodError;
+    float2 _pad;
+    float4 ParentBoundingSphere;
 };
-
-StructuredBuffer<Vertex>  Vertices;
-StructuredBuffer<Meshlet> Meshlets;
-StructuredBuffer<uint>    VertexIndices;
-StructuredBuffer<uint>    TriangleIndices;
-StructuredBuffer<uint>    MeshletPartitions; // partitionId per meshlet (METIS cluster group)
 
 struct Instance
 {
     float4x4 M;
+    float4 Scale; // x bounds the world-space stretch, including non-uniform scales
 };
-StructuredBuffer<Instance> Instances;
 
-struct MeshOutput 
+struct LodGroup
+{
+    float4 ParentSphere;
+    float ParentError;
+    uint Padding[3];
+};
+
+// Matches MeshletGroupPart. A leaf is a contiguous part of one group in one page.
+// All pages are resident, so FirstMeshlet is already a global buffer index.
+struct LodLeaf
+{
+    uint GroupIndex;
+    uint PageIndex;
+    uint Level;
+    uint FirstMeshlet;
+    uint MeshletCount;
+};
+
+StructuredBuffer<Vertex> Vertices;
+StructuredBuffer<Meshlet> Meshlets;
+StructuredBuffer<uint> VertexIndices;
+StructuredBuffer<uint> TriangleIndices;
+StructuredBuffer<Instance> Instances;
+StructuredBuffer<uint2> ClusterLinks; // x = memberOfGroup, y = generatedByGroup
+StructuredBuffer<LodGroup> LodGroups;
+StructuredBuffer<LodLeaf> LodLeaves;
+RWStructuredBuffer<uint> SelectionFeedback;
+
+struct MeshOutput
 {
     float4 Position : SV_POSITION;
-    float3 Color    : COLOR;
+    nointerpolation float4 Color : COLOR;
+    float3 ViewPosition : TEXCOORD0;
 };
 
 #define AS_GROUP_SIZE 32
+#define INVALID_GROUP 0xffffffffu
+#define INFINITE_ERROR asfloat(0x7f800000u)
 
-struct Payload 
+struct Payload
 {
-    uint InstanceIndices[AS_GROUP_SIZE];
+    uint InstanceIndex;
     uint MeshletIndices[AS_GROUP_SIZE];
-    uint LodIndices[AS_GROUP_SIZE];  // 每个 meshlet 的 LOD 级别（用于可视化着色）
+    uint LodIndex;
+    float PixelErrors[AS_GROUP_SIZE];
 };
 
 groupshared Payload sPayload;
 groupshared uint sVisibleCount;
+groupshared uint2 sRange;
+
+// §6.5.1, equations (6-7)..(6-9). The same group must produce exactly the same
+// value on either side of a replacement, including when it lies on the cut.
+float ProjectGroupError(uint groupIndex, Instance inst)
+{
+    if (groupIndex == INVALID_GROUP)
+        return 0.0; // LOD0 has no generator
+
+    LodGroup group = LodGroups[groupIndex];
+    if (group.ParentError == 0.0)
+        return 0.0;
+    if (asuint(group.ParentError) == 0x7f800000u)
+        return INFINITE_ERROR; // virtual parent of the coarsest level
+
+    precise float4 world = mul(float4(group.ParentSphere.xyz, 1.0), inst.M);
+    precise float3 center = mul(world, MATRIX_V).xyz;
+    precise float z = -center.z;
+    precise float radius = group.ParentSphere.w * inst.Scale.x;
+    precise float nearest = z - radius;
+    if (nearest <= _ProjectionParams.y)
+        return INFINITE_ERROR; // no finite perspective bound across the near plane
+
+    // Rationalize cos(beta+gamma) to avoid subtracting two nearly equal terms
+    // for off-axis spheres close to the camera.
+    precise float xy2 = dot(center.xy, center.xy);
+    precise float zzMinusRR = nearest * (z + radius);
+    precise float cosAlpha = zzMinusRR / (z * sqrt(xy2 + zzMinusRR) + radius * sqrt(xy2));
+    precise float focalPixels = 0.5 * _ScreenParams.x * abs(MATRIX_NoJitterP[0][0]);
+    precise float pixels = focalPixels * (group.ParentError * inst.Scale.x) / (nearest * cosAlpha);
+    return pixels;
+}
 
 [numthreads(AS_GROUP_SIZE, 1, 1)]
-void TS(
-    uint gtid : SV_GroupThreadID,
-    uint3 dtid : SV_DispatchThreadID
-)
+void TS(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
 {
+    uint taskIndex = gid.x + gid.z * gGroupsX;
     if (gtid == 0)
+    {
         sVisibleCount = 0;
+        sRange = uint2(0, 0);
+        sPayload.InstanceIndex = gid.y;
+        sPayload.LodIndex = 0;
+        if (gid.y < gInstanceCount && taskIndex < gTaskCount)
+        {
+            // §6.5.3. Reject the entire leaf before reading any cluster data.
+            LodLeaf leaf = LodLeaves[taskIndex];
+            float parent = ProjectGroupError(leaf.GroupIndex, Instances[gFirstInstance + gid.y]);
+            if (parent > gPixelThreshold)
+            {
+                sRange = uint2(leaf.FirstMeshlet, leaf.MeshletCount);
+                sPayload.LodIndex = leaf.Level;
+            }
+        }
+    }
     GroupMemoryBarrierWithGroupSync();
 
-    uint visible = 0;
-    uint lod = 0;  // 在 if 块外声明，Payload 赋值时需要访问
-
-    uint instanceIndex = dtid.y;
-    uint meshletIndex  = dtid.x;
-    
-    if (instanceIndex < gInstanceCount && meshletIndex < gMeshletCount)
+    uint id = sRange.x + gtid;
+    float error = 0.0;
+    bool selected = gtid < sRange.y;
+    if (selected)
     {
-        // Alternate the two demo LODs across columns for side-by-side comparison.
-        lod = instanceIndex % 2;
+        Instance inst = Instances[gFirstInstance + gid.y];
+        // §6.5.4. Each member can have a different generating group.
+        error = ProjectGroupError(ClusterLinks[id].y, inst);
+        selected = error <= gPixelThreshold;
 
-        uint lodMeshletCount = gLODMeshletCounts[lod].x;
-
-        if (meshletIndex < lodMeshletCount)
+        if (selected && gFrustumCull != 0)
         {
-            meshletIndex += gLODMeshletOffsets[lod].x;
-
-            float4x4 M = Instances[instanceIndex].M;
-            float4 meshletBoundingSphere = mul(float4(Meshlets[meshletIndex].BoundingSphere.xyz, 1.0), M);
-            meshletBoundingSphere.w = Meshlets[meshletIndex].BoundingSphere.w;
-
-            visible = SphereInFrustum(meshletBoundingSphere.xyz, meshletBoundingSphere.w, frustumPlanes) ? 1 : 0;
+            // Cull the actual geometry, not the (usually much larger) LOD sphere.
+            float4 bounds = Meshlets[id].BoundingSphere;
+            float3 center = mul(float4(bounds.xyz, 1.0), inst.M).xyz;
+            selected = SphereInFrustum(center, bounds.w * inst.Scale.x, frustumPlanes);
         }
     }
 
-    if (visible) 
+    if (selected)
     {
         uint index;
         InterlockedAdd(sVisibleCount, 1, index);
-        sPayload.InstanceIndices[index] = instanceIndex;
-        sPayload.MeshletIndices[index]  = meshletIndex;
-        sPayload.LodIndices[index]      = lod;  // 传到 MS 用于着色
+        sPayload.MeshletIndices[index] = id;
+        sPayload.PixelErrors[index] = error;
     }
-
     GroupMemoryBarrierWithGroupSync();
     DispatchMesh(sVisibleCount, 1, 1, sPayload);
 }
 
+float3 IdColor(uint id)
+{
+    float hue = frac(float(id) * 0.61803399);
+    float3 rgb = saturate(abs(frac(hue + float3(0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+    return 0.12 + 0.78 * rgb;
+}
+
+float3 DebugColor(uint id, uint level, float error)
+{
+    if (gViewMode == 1)
+        return IdColor(id);
+    if (gViewMode == 2)
+        return IdColor(ClusterLinks[id].x);
+    if (gViewMode == 3)
+    {
+        float t = saturate(error / max(gPixelThreshold, 1e-8));
+        return lerp(lerp(float3(0.03, 0.13, 0.68), float3(0.07, 0.95, 0.8), saturate(2 * t)),
+                    float3(1.0, 0.12, 0.015), saturate(2 * t - 1));
+    }
+    return IdColor(level + 2);
+}
+
 [outputtopology("triangle")]
 [numthreads(128, 1, 1)]
-void MS(uint gtid : SV_GroupThreadID, 
-    uint gid : SV_GroupID, 
-    in payload Payload payload,
-    out indices uint3 triangles[128], 
-    out vertices MeshOutput vertices[256])
+void MS(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
+        in payload Payload payload,
+        out indices uint3 triangles[124],
+        out vertices MeshOutput vertices[64])
 {
-    // 这里gid相当于只是一个索引，mesh shader中一个work group 对应一个meshlet
-    uint meshletIndex = payload.MeshletIndices[gid];
-    uint instanceIndex = payload.InstanceIndices[gid];
-    uint lod           = payload.LodIndices[gid];
-
-    Meshlet m = Meshlets[meshletIndex];
-
+    uint id = payload.MeshletIndices[gid];
+    uint instanceIndex = payload.InstanceIndex;
+    Meshlet m = Meshlets[id];
     SetMeshOutputCounts(m.VertexCount, m.TriangleCount);
-       
-    if (gtid < m.TriangleCount) 
+
+    // Record actual mesh invocations, after task compaction and DispatchMesh.
+    // Counts detect duplicate invocations that an ID mask alone would conceal.
+    if (gtid == 0 && gCapture != 0)
     {
-        //
-        // meshopt stores the triangle offset in bytes since it stores the
-        // triangle indices as 3 consecutive bytes. 
-        //
-        // Since we repacked those 3 bytes to a 32-bit uint, our offset is now
-        // aligned to 4 and we can easily grab it as a uint without any 
-        // additional offset math.
-        //
-        uint packed = TriangleIndices[m.TriangleOffset + gtid];
-        uint vIdx0  = (packed >>  0) & 0xFF;
-        uint vIdx1  = (packed >>  8) & 0xFF;
-        uint vIdx2  = (packed >> 16) & 0xFF;
-        triangles[gtid] = uint3(vIdx0, vIdx1, vIdx2);
+        InterlockedAdd(SelectionFeedback[2 * instanceIndex], 1u);
+        InterlockedAdd(SelectionFeedback[2 * instanceIndex + 1], m.TriangleCount);
+        InterlockedAdd(SelectionFeedback[2 * gInstanceCount + payload.LodIndex], 1u);
+        if (gCapture == 2)
+        {
+            uint word = 2 * gInstanceCount + gLevelCount + instanceIndex * gMaskWords + id / 32;
+            InterlockedOr(SelectionFeedback[word], 1u << (id % 32));
+        }
     }
 
-    // §4.2.1 允许 256 个顶点。每个线程最多写两个不同的输出槽。
-    for (uint v = gtid; v < m.VertexCount; v += 128)
+    if (gtid < m.TriangleCount)
     {
-        uint vertexIndex = m.VertexOffset + v;
-        vertexIndex = VertexIndices[vertexIndex];
+        uint packed = TriangleIndices[m.TriangleOffset + gtid];
+        triangles[gtid] = uint3(packed, packed >> 8, packed >> 16) & 255u;
+    }
 
-        // Transform to world space.
-        float4 posW = mul(float4(Vertices[vertexIndex].Position[0], 
-            Vertices[vertexIndex].Position[1], 
-            Vertices[vertexIndex].Position[2], 1.0), Instances[instanceIndex].M);
-
-        posW = mul(posW, MATRIX_V);
-        posW = mul(posW, MATRIX_P);
-
-        vertices[v].Position = posW;
-
-        float3 color;
-        if (gNumPartitions > 0)
-        {
-            // 每个 instance 的不同 group 用不同颜色
-            // hue = instanceIndex + groupId, 每个 instance 偏移不同色相
-            uint partitionId = MeshletPartitions[meshletIndex];
-            float hue = frac(float(instanceIndex) * 0.333 + float(partitionId) * 0.618033988749895);
-            float h = hue * 6.0;
-            float c = 0.8 * 0.9;
-            float x = c * (1.0 - abs(fmod(h, 2.0) - 1.0));
-            float m = 0.9 - c;
-            if (h < 1.0)      color = float3(c, x, 0.0) + m;
-            else if (h < 2.0) color = float3(x, c, 0.0) + m;
-            else if (h < 3.0) color = float3(0.0, c, x) + m;
-            else if (h < 4.0) color = float3(0.0, x, c) + m;
-            else if (h < 5.0) color = float3(x, 0.0, c) + m;
-            else              color = float3(c, 0.0, x) + m;
-        }
-        else
-        {
-            // 无分区数据时的回退着色
-            color = float3(
-                float(meshletIndex & 1),
-                float(meshletIndex & 3) / 4,
-                float(meshletIndex & 7) / 8);
-        }
-        vertices[v].Color = color;
+    float3 color = DebugColor(id, payload.LodIndex, payload.PixelErrors[gid]);
+    if (gtid < m.VertexCount)
+    {
+        Vertex vertex = Vertices[VertexIndices[m.VertexOffset + gtid]];
+        float4 pos = float4(vertex.Position[0], vertex.Position[1], vertex.Position[2], 1.0);
+        float4 world = mul(pos, Instances[gFirstInstance + instanceIndex].M);
+        float4 view = mul(world, MATRIX_V);
+        vertices[gtid].Position = mul(view, MATRIX_P);
+        vertices[gtid].ViewPosition = view.xyz;
+        vertices[gtid].Color = float4(color, gShaded != 0 && gViewMode != 3 ? 1.0 : 0.0);
     }
 }
 
 float4 PS(MeshOutput input) : SV_TARGET
 {
-    //return float4(1.0, 0.0, 0.0, 1);
-    return float4(input.Color, 1);
+    // Flat geometric normals keep the diagnostic view useful without a normal
+    // stream. Heatmap colors are deliberately independent of illumination.
+    float3 n = cross(ddy(input.ViewPosition), ddx(input.ViewPosition));
+    n *= rsqrt(max(dot(n, n), 1e-20));
+    float diffuse = saturate(dot(n, normalize(float3(-0.4, 0.65, 0.8))));
+    float light = lerp(1.0, 0.32 + 0.75 * diffuse, input.Color.w);
+    return float4(input.Color.rgb * light, 1);
 }
 
 #endif

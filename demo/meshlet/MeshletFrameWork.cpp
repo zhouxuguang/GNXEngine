@@ -1,392 +1,461 @@
-//
-//  MeshletFrameWork.cpp
-//  meshlet
-//
-//  Demonstrates loading a pre-built .meshlet file and rendering via mesh shaders.
-//
-//  Pipeline:
-//    MS: reads Meshlet descriptor + vertex positions + packed triangle indices
-//        outputs triangles with cluster group colors
-//    FS: simple color output
-//
-
 #include "MeshletFrameWork.h"
-#include "Runtime/RenderCore/include/RenderEncoder.h"
-#include "Runtime/RenderCore/include/CommandBuffer.h"
-#include "Runtime/RenderCore/include/CommandQueue.h"
-#include "Runtime/RenderCore/include/ShaderFunction.h"
-#include "Runtime/RenderCore/include/RenderDefine.h"
-#include "Runtime/RenderCore/include/RenderPass.h"
-#include "Runtime/RenderSystem/include/RenderEngine.h"
-#include "Runtime/RenderSystem/include/ShaderAssetLoader.h"
 #include "Runtime/BaseLib/include/LogService.h"
-#include "Runtime/BaseLib/include/FileUtil.h"
+#include "Runtime/RenderCore/include/CommandQueue.h"
+#include "Runtime/RenderSystem/include/RenderEngine.h"
 #include "Runtime/RenderSystem/include/SceneManager.h"
+#include "Runtime/RenderSystem/include/ShaderAssetLoader.h"
+#include <imgui.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
 
 using namespace RenderCore;
 using namespace RenderSystem;
 using namespace mathutil;
+using MeshletLOD::Capture;
+using MeshletLOD::ViewMode;
 
-// cbMeshletParams: 匹配 shader 中 cbuffer cbMeshletParams 布局
-// 注：数组在 cbuffer 中被对齐到 float4 (16字节) — 这里用 uint4 匹配，末尾 padding 保证对齐
-struct cbMeshletParams
+MeshletFrameWork::MeshletFrameWork(const GNXEngine::WindowProps& props, MeshletOptions options)
+    : AppFrameWork(props), mOptions(std::move(options)), mWidth(props.width), mHeight(props.height)
 {
-    uint32_t LODMeshletOffsets[5][4]; // 5 × uint4 = 5 × 16 bytes = 80 bytes
-    uint32_t LODMeshletCounts[5][4];  // 同上
-    uint32_t instanceCount;
-    uint32_t meshletCount;
-    uint32_t numPartitions;
-    uint32_t pad[1];  // 对齐到 16 字节边界
-};
+}
 
-MeshletFrameWork::MeshletFrameWork(const GNXEngine::WindowProps& props, const std::string& meshletPath)
-    : GNXEngine::AppFrameWork(props)
-    , mMeshletPath(meshletPath)
+void MeshletFrameWork::Fail(const char* reason)
 {
-    mWidth  = props.width;
-    mHeight = props.height;
+    std::fprintf(stderr, "Meshlet: %s\n", reason);
+    mExitCode = 1;
+    GNXEngine::GetRenderWindow()->RequestClose();
 }
 
 void MeshletFrameWork::Initlize()
 {
-    GNXEngine::AppFrameWork::Initlize();
+    AppFrameWork::Initlize();
     mRenderDevice = GetRenderDevice();
+    if (!mRenderDevice || !mRenderDevice->GetFeatures().shader.taskShader ||
+        !mRenderDevice->GetFeatures().shader.meshShader)
+        return Fail("Task and mesh shaders are required");
 
-    LoadMeshletData();
-    if (mMeshletData.GetLODCount() == 0)
-        return;
+    if (!LoadMeshletData())
+        return Fail("Failed to load the meshlet asset");
+    mParams = MeshletLOD::MakeParams(mData);
+    if (!InitCullingData() || !CreatePipeline())
+        return Fail("Failed to create the meshlet buffers or pipeline");
 
-    InitCullingData();
-    CreatePipeline();
-
-    constexpr uint32_t cols = 20;
-    constexpr uint32_t rows = 10;
-    mInstancesCount = cols * rows;
-    std::vector<Matrix4x4f> instances(mInstancesCount);
-    const float spacing = 1.6f * std::max(mMeshAABB.Width(), mMeshAABB.Depth());
-    for (uint32_t row = 0; row < rows; ++row)
-    {
-        for (uint32_t col = 0; col < cols; ++col)
-        {
-            const float x = (col - (cols - 1) * 0.5f) * spacing;
-            const float z = (row - (rows - 1) * 0.5f) * spacing;
-            instances[row * cols + col] = Matrix4x4f::CreateTranslate(Vector3f(x, 0, z));
-        }
-    }
-
-    // ---- cbMeshletParams UBO (传递给 Task Shader) ----
-    {
-        cbMeshletParams params{};
-        params.instanceCount = mInstancesCount;
-        params.numPartitions = mMeshletData.numPartitions;
-        
-        // Task Shader 交替访问槽位 0 和 1，单层资产两个槽位都用 LOD0。
-        for (uint32_t slot = 0; slot < 2; ++slot)
-        {
-            const uint32_t lod = slot < mMeshletData.GetLODCount() ? slot : 0;
-            params.LODMeshletOffsets[slot][0] = mMeshletData.lodMeshletOffsets[lod];
-            params.LODMeshletCounts[slot][0] = mMeshletData.lodMeshletCounts[lod];
-            params.meshletCount = std::max(params.meshletCount, mMeshletData.lodMeshletCounts[lod]);
-        }
-        mTaskGroupCountX = (params.meshletCount + 31) / 32;
-        
-        mMeshletParamsUBO = mRenderDevice->CreateUniformBufferWithSize(sizeof(cbMeshletParams));
-        mMeshletParamsUBO->SetData(&params, 0, sizeof(cbMeshletParams));
-    }
-
-    mPerObjectUBO = mRenderDevice->CreateUniformBufferWithSize(sizeof(RenderSystem::cbPerObject));
-    
-    RCBufferDesc desc((uint32_t)sizeof(mathutil::Matrix4x4f) * instances.size(), RCBufferUsage::StorageBuffer, StorageModePrivate);
-    mInstanceSSBO = mRenderDevice->CreateBuffer(desc, instances.data());
-    mInstanceSSBO->SetName("Instances");
+    // The demo renders directly to its target, with no temporal resolve pass.
+    // Halton jitter would otherwise move a static silhouette between debug views.
+    SceneManager::GetInstance()->SetTAAEnabled(false);
+    SetImGuiEnabled(true);
+    if (!GetImGui())
+        return Fail("Failed to initialize the Meshlet debug panel");
+    if (!mOptions.validate)
+        mExitCode = 0;
+    const auto backend = mRenderDevice->GetRenderDeviceType();
+    std::printf("Meshlet backend=%s format=MPG2 levels=%u clusters=%u groups=%zu\n",
+                backend == RenderDeviceType::DX12 ? "dx12" : backend == RenderDeviceType::VULKAN ? "vulkan" : "metal",
+                mData.lodCount, mData.GetMeshletCount(), mData.groups.size());
 }
 
-void MeshletFrameWork::LoadMeshletData()
+bool MeshletFrameWork::LoadMeshletData()
 {
-    // 可直接预览 meshlet_gen 输出，不覆盖原有示例资产。
-    if (mMeshletPath.empty())
-        mMeshletPath = GetProjectAssetDir() + "meshlet/horse_statue_01_1k.meshlet";
+    if (mOptions.path.empty())
+        mOptions.path = GetProjectAssetDir() + "meshlet/horse_statue_01_1k.meshlet";
 
-    if (!LoadMeshletFile(mMeshletPath, mMeshletData))
+    if (!LoadMeshletFile(mOptions.path, mData))
     {
-        LOG_ERROR("Failed to load .meshlet file: %s. Use meshlet_gen tool first.", mMeshletPath.c_str());
-        GNXEngine::GetRenderWindow()->RequestClose();
-        return;
+        std::fprintf(stderr, "Expected a complete MPG2 asset (max %u vertices, %u triangles, %u clusters/group). "
+                     "Re-export with meshlet_gen: %s\n", kMeshletMaxVertices, kMeshletMaxTriangles,
+                     kMeshletMaxGroupSize, mOptions.path.c_str());
+        return false;
     }
 
-    mMeshletCount = mMeshletData.GetMeshletCount();
-    mVertexCount  = mMeshletData.GetVertexCount();
-
-    // LOD0 组覆盖全部原始几何。旧资产没有组包围盒，保留顶点扫描路径。
-    if (!mMeshletData.groups.empty())
-    {
-        MeshletBounds bounds;
-        for (const auto& group : mMeshletData.groups)
-            if (group.lodLevel == 0)
-                bounds.Include(group.bounds);
-        mMeshAABB = AxisAlignedBoxf({bounds.lower[0], bounds.lower[1], bounds.lower[2]},
-                                    {bounds.upper[0], bounds.upper[1], bounds.upper[2]});
-        LOG_INFO("Cluster hierarchy: %u LODs, %zu groups, %u attributes per vertex",
-                 mMeshletData.lodCount, mMeshletData.groups.size(), mMeshletData.vertexAttributeCount);
-    }
-    else
-    {
-        std::vector<mathutil::Vector3f> positions;
-        positions.reserve(mVertexCount);
-        const float* pData = mMeshletData.vertexPositions.data();
-        for (uint32_t i = 0; i < mVertexCount; ++i)
-        {
-            positions.push_back(mathutil::Vector3f(pData[i * 3], pData[i * 3 + 1], pData[i * 3 + 2]));
-        }
-        mMeshAABB = mathutil::AxisAlignedBoxf::FromPositions(positions);
-    }
-
-    LOG_INFO("Loaded meshlet: %u vertices, %u meshlets",
-             mVertexCount, mMeshletCount);
-    if (!mMeshletData.pages.empty())
-    {
+    MeshletBounds bounds;
+    for (const auto& group : mData.groups)
+        if (group.lodLevel == 0)
+            bounds.Include(group.bounds);
+    mBounds = AxisAlignedBoxf({bounds.lower[0], bounds.lower[1], bounds.lower[2]},
+                              {bounds.upper[0], bounds.upper[1], bounds.upper[2]});
+    LOG_INFO("Cluster hierarchy: %u LODs, %zu groups, %u attributes per vertex",
+             mData.lodCount, mData.groups.size(), mData.vertexAttributeCount);
+    mExtent = std::max({mBounds.Width(), mBounds.Height(), mBounds.Depth(), 1e-4f});
+    if (!mData.pages.empty())
         LOG_INFO("Meshlet page layout: %u root, %zu streaming, %zu group parts",
-                 mMeshletData.GetRootPageCount(),
-                 mMeshletData.pages.size() - mMeshletData.GetRootPageCount(),
-                 mMeshletData.groupParts.size());
-    }
+                 mData.GetRootPageCount(), mData.pages.size() - mData.GetRootPageCount(), mData.groupParts.size());
+    return true;
 }
 
-void MeshletFrameWork::InitCullingData()
+bool MeshletFrameWork::InitCullingData()
 {
-    if (mVertexCount == 0) return;
-
-    // ---- 1. Vertex positions SSBO ----
+    auto upload = [&](const auto& values, const char* name)
     {
-        size_t posBytes = mMeshletData.vertexPositions.size() * sizeof(float);
-        RCBufferDesc desc((uint32_t)posBytes, RCBufferUsage::StorageBuffer, StorageModeShared);
-        mVertexPosSSBO = mRenderDevice->CreateBuffer(desc);
-        mVertexPosSSBO->SetName("Meshlet_Vertices");
-        void* dst = mVertexPosSSBO->Map();
-        if (dst)
-        {
-            memcpy(dst, mMeshletData.vertexPositions.data(), posBytes);
-            mVertexPosSSBO->Unmap();
-        }
+        const size_t bytes = values.size() * sizeof(values[0]);
+        if (bytes == 0 || bytes > UINT32_MAX)
+            return RCBufferPtr{};
+        auto buffer = mRenderDevice->CreateBuffer(
+            RCBufferDesc(uint32_t(bytes), RCBufferUsage::StorageBuffer, StorageModePrivate), values.data());
+        if (!buffer || !buffer->IsValid())
+            return RCBufferPtr{};
+        buffer->SetName(name);
+        return buffer;
+    };
+
+    std::vector<MeshletLOD::ClusterLinks> links(mData.GetMeshletCount());
+    std::vector<MeshletLOD::Group> groups;
+    groups.reserve(mData.groups.size());
+    for (size_t i = 0; i < links.size(); ++i)
+        links[i] = {mData.clusters[i].memberOfGroup, mData.clusters[i].generatedByGroup};
+    for (const auto& g : mData.groups)
+        groups.push_back({g.parentLodBounds, g.parentLodError});
+    mLeavesSSBO = upload(mData.groupParts, "Meshlet_LODLeaves");
+
+    // Slot 0 is the single model at the origin. Slots 1..200 are the original grid.
+    Matrix4x4f identity;
+    identity.MakeIdentity();
+    mInstances.push_back(MeshletLOD::MakeInstance(identity));
+    const float spacing = 1.6f * mExtent;
+    for (uint32_t i = 0; i < GridInstances; ++i)
+    {
+        auto model = Matrix4x4f::CreateTranslate((i % 20 - 9.5f) * spacing, 0, (i / 20 - 4.5f) * spacing);
+        if (mOptions.validate && i % 3 == 0)
+            model = model * Matrix4x4f::CreateRotationY(0.45f) * Matrix4x4f::CreateScale(0.6f, 1.3f, 0.85f);
+        mInstances.push_back(MeshletLOD::MakeInstance(model));
     }
 
-    // ---- 2. Meshlet descriptor SSBO ----
-    {
-        size_t descBytes = mMeshletCount * sizeof(Meshlet);
-        RCBufferDesc desc((uint32_t)descBytes, RCBufferUsage::StorageBuffer, StorageModeShared);
-        mMeshletDescSSBO = mRenderDevice->CreateBuffer(desc);
-        mMeshletDescSSBO->SetName("Meshlet_Descs");
-        void* dst = mMeshletDescSSBO->Map();
-        if (dst)
-        {
-            memcpy(dst, mMeshletData.meshlets.data(), descBytes);
-            mMeshletDescSSBO->Unmap();
-        }
-    }
+    mVertexPosSSBO = upload(mData.vertexPositions, "Meshlet_Vertices");
+    mMeshletDescSSBO = upload(mData.meshlets, "Meshlet_Descs");
+    mMeshletVertsSSBO = upload(mData.meshletVertices, "Meshlet_VertIndices");
+    mMeshletTriSSBO = upload(mData.meshletTriangles, "Meshlet_TriIndices");
+    mLinksSSBO = upload(links, "Meshlet_Links");
+    mGroupsSSBO = upload(groups, "Meshlet_LODGroups");
+    mInstanceSSBO = upload(mInstances, "Meshlet_Instances");
+    mParamsUBO = mRenderDevice->CreateUniformBufferWithSize(sizeof(mParams));
 
-    // ---- 3. Meshlet vertex indices SSBO (uint32_t[]) ----
-    {
-        size_t vertIdxBytes = mMeshletData.meshletVertices.size() * sizeof(uint32_t);
-        RCBufferDesc desc((uint32_t)vertIdxBytes, RCBufferUsage::StorageBuffer, StorageModeShared);
-        mMeshletVertsSSBO = mRenderDevice->CreateBuffer(desc);
-        mMeshletVertsSSBO->SetName("Meshlet_VertIndices");
-        void* dst = mMeshletVertsSSBO->Map();
-        if (dst)
-        {
-            memcpy(dst, mMeshletData.meshletVertices.data(), vertIdxBytes);
-            mMeshletVertsSSBO->Unmap();
-        }
-    }
-
-    // ---- 4. Meshlet triangle indices SSBO (uint32_t[], packed - 3 uint8 indices per uint32) ----
-    {
-        size_t triBytes = mMeshletData.meshletTriangles.size() * sizeof(uint32_t);
-        RCBufferDesc desc((uint32_t)triBytes, RCBufferUsage::StorageBuffer, StorageModeShared);
-        mMeshletTriSSBO = mRenderDevice->CreateBuffer(desc);
-        mMeshletTriSSBO->SetName("Meshlet_TriIndices");
-        void* dst = mMeshletTriSSBO->Map();
-        if (dst)
-        {
-            memcpy(dst, mMeshletData.meshletTriangles.data(), triBytes);
-            mMeshletTriSSBO->Unmap();
-        }
-    }
-
-    // ---- 5. Meshlet partition SSBO (uint32_t[]) ----
-    // 单簇资产省略分区表，也需要为着色器绑定一个有效的描述符。
-    {
-        const uint32_t implicitGroup = 0;
-        const auto& ids = mMeshletData.meshletPartitions;
-        const size_t partBytes = ids.empty() ? sizeof(implicitGroup) : ids.size() * sizeof(uint32_t);
-        RCBufferDesc desc((uint32_t)partBytes, RCBufferUsage::StorageBuffer, StorageModeShared);
-        mMeshletPartitionSSBO = mRenderDevice->CreateBuffer(desc);
-        mMeshletPartitionSSBO->SetName("Meshlet_Partitions");
-        void* dst = mMeshletPartitionSSBO->Map();
-        if (dst)
-        {
-            memcpy(dst, ids.empty() ? &implicitGroup : ids.data(), partBytes);
-            mMeshletPartitionSSBO->Unmap();
-        }
-        LOG_INFO("Uploaded %u meshlet partitions (%u groups)",
-                 (uint32_t)mMeshletData.meshletPartitions.size(), mMeshletData.numPartitions);
-    }
-
-    LOG_INFO("Uploaded %u meshlet descriptors, %zu vertex indices, %zu packed triangles",
-             mMeshletCount,
-             mMeshletData.meshletVertices.size(),
-             mMeshletData.meshletTriangles.size());
+    // Persistent zero source for blits. Only explicit validation transfers ID masks.
+    auto maxParams = mParams;
+    maxParams.instanceCount = GridInstances;
+    const size_t words = maxParams.FeedbackWords(Capture::Selection);
+    if (words > UINT32_MAX / sizeof(uint32_t))
+        return false;
+    const auto bytes = uint32_t(words * sizeof(uint32_t));
+    mFeedback = mRenderDevice->CreateBuffer(RCBufferDesc(bytes, RCBufferUsage::StorageBuffer |
+        RCBufferUsage::TransferSrc | RCBufferUsage::TransferDst, StorageModePrivate));
+    mReadback = mRenderDevice->CreateBuffer(RCBufferDesc(bytes, RCBufferUsage::TransferDst, StorageModeShared));
+    mClearBuffer = mRenderDevice->CreateBuffer(RCBufferDesc(bytes, RCBufferUsage::TransferSrc, StorageModeShared),
+                                              std::vector<uint32_t>(words, 0).data());
+    return mParams.groupsX && mVertexPosSSBO && mMeshletDescSSBO && mMeshletVertsSSBO &&
+        mMeshletTriSSBO && mLinksSSBO && mGroupsSSBO && mLeavesSSBO && mInstanceSSBO && mParamsUBO &&
+        mFeedback && mFeedback->IsValid() && mReadback && mReadback->IsValid() &&
+        mClearBuffer && mClearBuffer->IsValid();
 }
 
-void MeshletFrameWork::CreatePipeline()
+bool MeshletFrameWork::CreatePipeline()
 {
-    if (!mRenderDevice || mVertexCount == 0) return;
-
-    RenderSystem::GraphicsShaderInfo shaderInfo =
-        RenderSystem::CreateGraphicsShaderInfo("MeshShader/MeshletDemo");
-
-    if (!shaderInfo.graphicsShader)
-    {
-        LOG_ERROR("Failed to create meshlet graphics shader");
-        return;
-    }
-
-    // color attachment
-    shaderInfo.graphicsPipelineDesc.renderTargetCount = 1;
-    shaderInfo.graphicsPipelineDesc.colorAttachmentDescriptors[0].blendingEnabled = false;
-    shaderInfo.graphicsPipelineDesc.colorAttachmentDescriptors[0].writeMask = ColorWriteMaskAll;
-
-    // depth
-    shaderInfo.graphicsPipelineDesc.depthStencilDescriptor.depthCompareFunction = CompareFunctionGreaterThanOrEqual;
-    shaderInfo.graphicsPipelineDesc.depthStencilDescriptor.depthWriteEnabled = true;
-    // enable back-face culling for correct rendering
-    shaderInfo.graphicsPipelineDesc.cullMode = CullModeBack;
-    mMeshPipeline = mRenderDevice->CreateGraphicsPipeline(shaderInfo.graphicsPipelineDesc);
+    auto info = CreateGraphicsShaderInfo("MeshShader/MeshletDemo");
+    if (!info.graphicsShader)
+        return false;
+    auto& desc = info.graphicsPipelineDesc;
+    desc.renderTargetCount = 1;
+    desc.colorAttachmentDescriptors[0].blendingEnabled = false;
+    desc.colorAttachmentDescriptors[0].writeMask = ColorWriteMaskAll;
+    desc.depthStencilDescriptor.depthCompareFunction = CompareFunctionGreaterThanOrEqual;
+    desc.depthStencilDescriptor.depthWriteEnabled = true;
+    desc.cullMode = CullModeBack;
+    mMeshPipeline = mRenderDevice->CreateGraphicsPipeline(desc);
     if (!mMeshPipeline)
-    {
-        LOG_ERROR("Failed to create meshlet pipeline");
-        return;
-    }
-    mMeshPipeline->AttachGraphicsShader(shaderInfo.graphicsShader);
-
-    LOG_INFO("Meshlet mesh shader pipeline created successfully");
+        return false;
+    mMeshPipeline->AttachGraphicsShader(info.graphicsShader);
+    return true;
 }
 
 void MeshletFrameWork::Resize(uint32_t width, uint32_t height)
 {
     AppFrameWork::Resize(width, height);
-    mWidth  = width;
+    mWidth = width;
     mHeight = height;
-    
-    RenderSystem::SceneManager *sceneManager = RenderSystem::SceneManager::GetInstance();
-
-    // ---- Camera：相机由 demo 自己创建并摆位（引擎窗口/AppFrameWork 不再创建相机）----
-    // 只在首次创建时摆位，避免窗口 Resize 把用户的视角重置回初始值。
-    RenderSystem::CameraPtr cameraPtr = sceneManager->GetCamera("MainCamera");
-    if (!cameraPtr)
+    if (!width || !height || !mMeshPipeline)
+        return;
+    auto scene = SceneManager::GetInstance();
+    auto camera = scene->GetCamera("MainCamera");
+    if (!camera)
     {
-        cameraPtr = sceneManager->CreateCamera("MainCamera");
-        cameraPtr->LookAt(mathutil::Vector3f(0.8f, 2.9f, 3.8f), mathutil::Vector3f(0, 0.1f, 0), mathutil::Vector3f(0, 1, 0));
+        camera = scene->CreateCamera("MainCamera");
+        if (mOptions.validate)
+            scene->DestroyCameraController();
+        FrameModel();
+    }
+    camera->SetLens(45, width, height, std::min(0.1f, 0.05f * mExtent), std::max(1000.0f, mExtent * 100));
+}
+
+void MeshletFrameWork::FrameModel()
+{
+    auto scene = SceneManager::GetInstance();
+    const auto offset = mSingle ? Vector3f(0, 0.08f, 1.65f) : Vector3f(0, 2.5f, 5.5f);
+    scene->GetCamera("MainCamera")->LookAt(mBounds.center + offset * mExtent, mBounds.center, {0, 1, 0});
+    if (auto controller = scene->GetCameraController())
+        controller->SyncFromCamera();
+}
+
+void MeshletFrameWork::DrawPanel()
+{
+    const float em = ImGui::GetFontSize();
+    ImGui::SetNextWindowPos({em, em}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize({em * 20, 0}, ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.94f);
+    auto flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings;
+    if (mOptions.validate)
+        flags |= ImGuiWindowFlags_NoInputs;
+    if (!ImGui::Begin("Meshlet  /  LOD", nullptr, flags))
+    {
+        ImGui::End();
+        return;
+    }
+    const auto file = std::filesystem::path(mOptions.path).filename().string();
+    ImGui::TextWrapped("%s", file.c_str());
+    ImGui::TextDisabled("%u LOD    %u 簇    %zu 组", mData.lodCount, mData.GetMeshletCount(), mData.groups.size());
+    ImGui::Separator();
+    ImGui::TextUnformatted("屏幕误差阈值");
+    ImGui::SetNextItemWidth(-em * 4.2f);
+    if (ImGui::SliderFloat("##threshold", &mParams.threshold, 0.0f, 8.0f, "%.2f px", ImGuiSliderFlags_AlwaysClamp))
+        mUntilSample = 0;
+    ImGui::SameLine();
+    if (ImGui::Button("1 px", {em * 3.5f, 0}))
+    {
+        mParams.threshold = 1;
+        mUntilSample = 0;
     }
 
-    cameraPtr->SetLens(45, width, height, 0.1f, 1000.f);
+    const char* modes[] = {"LOD 层级", "三角形簇 ID", "三角形簇组 ID", "屏幕误差热力图"};
+    int mode = int(mParams.mode);
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::Combo("##view", &mode, modes, IM_ARRAYSIZE(modes)))
+        mParams.mode = ViewMode(mode);
+    if (mParams.mode == ViewMode::Error)
+    {
+        ImGui::TextColored({0.25f, 0.54f, 1, 1}, "0 px");
+        ImGui::SameLine();
+        ImGui::TextColored({0.07f, 0.95f, 0.8f, 1}, "  %.2f px", mParams.threshold * 0.5f);
+        ImGui::SameLine();
+        ImGui::TextColored({1, 0.32f, 0.15f, 1}, "  %.2f px", mParams.threshold);
+    }
+    ImGui::BeginDisabled(mWireframe || mParams.mode == ViewMode::Error);
+    bool shaded = mParams.shaded != 0;
+    if (ImGui::Checkbox("明暗", &shaded))
+        mParams.shaded = shaded;
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::Checkbox("线框", &mWireframe);
+    ImGui::SameLine();
+    bool cull = mParams.frustumCull != 0;
+    if (ImGui::Checkbox("视锥剔除", &cull))
+    {
+        mParams.frustumCull = cull;
+        mUntilSample = 0;
+    }
+    bool grid = !mSingle;
+    if (ImGui::Checkbox("200 实例", &grid))
+    {
+        mSingle = !grid;
+        mUntilSample = 0;
+        FrameModel();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("重置视角"))
+        FrameModel();
+
+    ImGui::Separator();
+    if (ImGui::Checkbox("GPU 绘制统计", &mShowStats))
+        mUntilSample = 0;
+    if (mShowStats)
+    {
+        ImGui::Text("%llu 簇    %llu 三角形", (unsigned long long)mTotals.clusters,
+                    (unsigned long long)mTotals.triangles);
+        if (mTotals.clusters)
+        {
+            // Use the exact palette from IdColor(level + 2) in the mesh shader.
+            const auto origin = ImGui::GetCursorScreenPos();
+            const float width = ImGui::GetContentRegionAvail().x;
+            ImGui::Dummy({width, em * 0.45f});
+            float x = origin.x;
+            unsigned shown = 0;
+            for (uint32_t i = 0; i < mTotals.levels.size(); ++i)
+            {
+                const auto count = mTotals.levels[i];
+                if (!count)
+                    continue;
+                ImVec4 color(0, 0, 0, 1);
+                ImGui::ColorConvertHSVtoRGB(std::fmod((i + 2) * 0.61803399f, 1.0f), 0.78f / 0.9f, 0.9f,
+                                            color.x, color.y, color.z);
+                const float end = x + width * float(count) / float(mTotals.clusters);
+                ImGui::GetWindowDrawList()->AddRectFilled({x, origin.y}, {end, origin.y + em * 0.45f},
+                                                           ImGui::ColorConvertFloat4ToU32(color));
+                x = end;
+                if (shown++ % 2)
+                    ImGui::SameLine(10 * em);
+                ImGui::TextColored(color, "LOD%u", i);
+                ImGui::SameLine();
+                ImGui::Text("%u", count);
+            }
+        }
+    }
+    if (ImGui::Button("校验当前帧的 CPU / GPU 选择", {-1, 0}))
+        mParams.capture = Capture::Selection;
+    if (!mCheckMessage.empty())
+        ImGui::TextColored(mLastMatch ? ImVec4(0.3f, 0.9f, 0.65f, 1) : ImVec4(1, 0.35f, 0.2f, 1),
+                           "%s", mCheckMessage.c_str());
+    ImGui::End();
+}
+
+void MeshletFrameWork::Draw(const RenderEncoderPtr& encoder)
+{
+    encoder->SetGraphicsPipeline(mMeshPipeline);
+    encoder->SetFillMode(mWireframe ? FillModeWireframe : FillModeSolid);
+    const auto camera = SceneManager::GetInstance()->GetRenderInfo().cameraUBO;
+    encoder->SetTaskUniformBuffer("cbPerCamera", camera);
+    encoder->SetMeshUniformBuffer("cbPerCamera", camera);
+    encoder->SetTaskUniformBuffer("cbMeshletParams", mParamsUBO);
+    encoder->SetMeshUniformBuffer("cbMeshletParams", mParamsUBO);
+
+    for (auto stage : {ShaderStage_Task, ShaderStage_Mesh})
+    {
+        encoder->SetStorageBuffer("Meshlets", mMeshletDescSSBO, stage);
+        encoder->SetStorageBuffer("Instances", mInstanceSSBO, stage);
+        encoder->SetStorageBuffer("ClusterLinks", mLinksSSBO, stage);
+    }
+    encoder->SetStorageBuffer("LodGroups", mGroupsSSBO, ShaderStage_Task);
+    encoder->SetStorageBuffer("LodLeaves", mLeavesSSBO, ShaderStage_Task);
+    encoder->SetStorageBuffer("Vertices", mVertexPosSSBO, ShaderStage_Mesh);
+    encoder->SetStorageBuffer("VertexIndices", mMeshletVertsSSBO, ShaderStage_Mesh);
+    encoder->SetStorageBuffer("TriangleIndices", mMeshletTriSSBO, ShaderStage_Mesh);
+    encoder->SetStorageBuffer("SelectionFeedback", mFeedback, ShaderStage_Mesh);
+    encoder->DrawMeshTasks(mParams.groupsX, mParams.instanceCount, mParams.DispatchZ());
+
+    if (mShowPanel && IsImGuiEnabled())
+    {
+        encoder->SetFillMode(FillModeSolid);
+        GetImGui()->Render(encoder);
+    }
+}
+
+bool MeshletFrameWork::ReadSelection()
+{
+    const auto* words = static_cast<const uint32_t*>(mReadback->Map());
+    if (!words)
+        return false;
+    mTotals.clusters = mTotals.triangles = 0;
+    const auto* levels = words + 2 * mParams.instanceCount;
+    mTotals.levels.assign(levels, levels + mParams.levelCount);
+    for (uint32_t i = 0; i < mParams.instanceCount; ++i)
+    {
+        mTotals.clusters += words[2 * i];
+        mTotals.triangles += words[2 * i + 1];
+    }
+    if (mParams.capture == Capture::Selection)
+    {
+        mLastMatch = CompareSelection({words, mParams.FeedbackWords(Capture::Selection)});
+        mCheckMessage = mLastMatch ? "上次校验通过，簇 ID 和数量一致" : "上次校验失败，详情见控制台";
+    }
+    mReadback->Unmap();
+    return true;
+}
+
+bool MeshletFrameWork::RenderScene()
+{
+    auto queue = mRenderDevice->GetCommandQueue(QueueType::Graphics, 0);
+    auto command = queue->CreateCommandBuffer();
+    if (!command)
+        return false;
+
+    const bool capture = mParams.capture != Capture::Off;
+    const auto bytes = mParams.FeedbackWords(mParams.capture) * sizeof(uint32_t);
+    if (capture)
+    {
+        command->ResourceBarrier(mFeedback, ResourceAccessType::TransferDst);
+        auto clear = command->CreateBlitEncoder();
+        clear->CopyBuffer(mClearBuffer, 0, mFeedback, 0, bytes);
+        clear->EndEncode();
+    }
+    command->ResourceBarrier(mFeedback, ResourceAccessType::GraphicsShaderWrite);
+    auto gpuParams = mParams;
+    if (mWireframe)
+        gpuParams.shaded = 0; // Pixel derivatives are undefined for hardware lines.
+    mParamsUBO->SetData(&gpuParams, 0, sizeof(gpuParams));
+
+    if (mImageName)
+    {
+        if (!RenderValidationImage(command))
+            return false;
+    }
+    auto encoder = command->CreateDefaultRenderEncoder(MakeClearColor(0.045f, 0.065f, 0.105f, 1.0f));
+    if (!encoder)
+        return false;
+    if (!mImageName)
+        Draw(encoder);
+    encoder->EndEncode();
+
+    if (capture)
+    {
+        command->ResourceBarrier(mFeedback, ResourceAccessType::TransferSrc);
+        auto copy = command->CreateBlitEncoder();
+        copy->CopyBuffer(mFeedback, 0, mReadback, 0, bytes);
+        copy->EndEncode();
+    }
+    command->PresentFrameBuffer();
+
+    if (mParams.capture == Capture::Counts)
+        mPendingStats = command;
+    else if (mParams.capture == Capture::Selection)
+    {
+        command->WaitUntilCompleted();
+        if (!ReadSelection() || (mImageName && !CheckImage()))
+            return false;
+    }
+    return true;
 }
 
 void MeshletFrameWork::RenderFrame()
 {
-    if (!mRenderDevice || !mMeshPipeline || mMeshletCount == 0)
+    if (!mMeshPipeline || !mWidth || !mHeight)
     {
+        if (ImGui::GetCurrentContext())
+            ImGui::EndFrame();
         return;
     }
 
-    static uint64_t lastTime = 0;
-    uint64_t thisTime = baselib::GetTickNanoSeconds();
-    float deltaTime = float(thisTime - lastTime) * 0.000000001f;
-    lastTime = thisTime;
-    LOG_INFO("deltaTime = %f\n", deltaTime);
-
-    RenderSystem::SceneManager *sceneManager = RenderSystem::SceneManager::GetInstance();
-    sceneManager->Update(deltaTime);
-
-    // ---- Render ----
-    CommandQueuePtr graphicsQueue = mRenderDevice->GetCommandQueue(QueueType::Graphics, 0);
-    CommandBufferPtr commandBuffer = graphicsQueue->CreateCommandBuffer();
-
+    // Only sampled frames request a copy. Consume the previous counters before
+    // changing the instance layout or acquiring another frame slot.
+    if (mPendingStats)
     {
-        RenderEncoderPtr renderEncoder = commandBuffer->CreateDefaultRenderEncoder(
-            MakeClearColor(0.1f, 0.15f, 0.25f, 1.0f));
-        if (!renderEncoder) return;
-
-        renderEncoder->SetGraphicsPipeline(mMeshPipeline);
-        
-        // Bind camera UBO from SceneManager (cbPerCamera)
-        // 需要同时绑定到 Task 和 Mesh 阶段：
-        //   - Task Shader 使用 frustumPlanes 做视锥剔除
-        //   - Mesh Shader 使用 MATRIX_V/MATRIX_P 做顶点变换
-        RenderSystem::RenderInfo renderInfo = sceneManager->GetRenderInfo();
-        renderEncoder->SetTaskUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
-        renderEncoder->SetMeshUniformBuffer("cbPerCamera", renderInfo.cameraUBO);
-
-        // Bind cbMeshletParams UBO (instanceCount, meshletCount → Task Shader)
-        // 同时绑定到 Mesh Shader，因为 MS 需要读取 gNumPartitions 来做分区着色
-        renderEncoder->SetTaskUniformBuffer("cbMeshletParams", mMeshletParamsUBO);
-        renderEncoder->SetMeshUniformBuffer("cbMeshletParams", mMeshletParamsUBO);
-
-        // Fill and bind per-object UBO (cbPerObject: model matrix)
-        {
-            RenderSystem::cbPerObject objData;
-            objData.MATRIX_M.MakeIdentity();
-            objData.MATRIX_M_INV.MakeIdentity();
-            objData.MATRIX_Normal.MakeIdentity();
-            mPerObjectUBO->SetData(&objData, 0, sizeof(RenderSystem::cbPerObject));
-        }
-        renderEncoder->SetMeshUniformBuffer("cbPerObject", mPerObjectUBO);
-
-        // bind SSBOs
-        // 注意：Meshlets 和 Instances 在 Task Shader 和 Mesh Shader 中都会用到，
-        // Metal mesh pipeline 中两个阶段使用独立的 buffer 表，必须分别绑定。
-        if (mVertexPosSSBO)
-        {
-            // Vertices 仅在 Mesh Shader 中用于顶点变换
-            renderEncoder->SetStorageBuffer("Vertices", mVertexPosSSBO, ShaderStage_Mesh);
-        }
-        if (mMeshletDescSSBO)
-        {
-            // Meshlets 在 Task Shader 中用于包围球剔除，在 Mesh Shader 中用于读取顶点/三角形数据
-            renderEncoder->SetStorageBuffer("Meshlets", mMeshletDescSSBO, ShaderStage_Task);
-            renderEncoder->SetStorageBuffer("Meshlets", mMeshletDescSSBO, ShaderStage_Mesh);
-        }
-        if (mMeshletVertsSSBO)
-        {
-            // VertexIndices 仅在 Mesh Shader 中用于索引解引用
-            renderEncoder->SetStorageBuffer("VertexIndices", mMeshletVertsSSBO, ShaderStage_Mesh);
-        }
-        if (mMeshletTriSSBO)
-        {
-            // TriangleIndices 仅在 Mesh Shader 中用于输出三角形
-            renderEncoder->SetStorageBuffer("TriangleIndices", mMeshletTriSSBO, ShaderStage_Mesh);
-        }
-        if (mInstanceSSBO)
-        {
-            // Instances 在 Task Shader 中用于变换包围球，在 Mesh Shader 中用于变换顶点
-            renderEncoder->SetStorageBuffer("Instances", mInstanceSSBO, ShaderStage_Task);
-            renderEncoder->SetStorageBuffer("Instances", mInstanceSSBO, ShaderStage_Mesh);
-        }
-        if (mMeshletPartitionSSBO)
-        {
-            // MeshletPartitions 仅在 Mesh Shader 中用于着色
-            renderEncoder->SetStorageBuffer("MeshletPartitions", mMeshletPartitionSSBO, ShaderStage_Mesh);
-        }
-
-        // X 仅覆盖当前展示层的簇，Y 对应实例，避免将多层总簇数乘实例数塞入 X。
-        renderEncoder->DrawMeshTasks(mTaskGroupCountX, mInstancesCount, 1);
-
-        renderEncoder->EndEncode();
+        mPendingStats->WaitUntilCompleted();
+        mPendingStats.reset();
+        if (!ReadSelection())
+            return Fail("Could not read GPU statistics");
     }
 
-    commandBuffer->PresentFrameBuffer();
-}
+    mParams.capture = Capture::Off;
+    if (mOptions.validate)
+        ConfigureValidationFrame();
+    if (IsImGuiEnabled())
+    {
+        // Keep the auto-sized panel measured even for model-only screenshots.
+        if (mShowPanel || mImageName)
+            DrawPanel();
+        ImGui::Render();
+    }
+    if (mShowStats && mParams.capture == Capture::Off)
+    {
+        mUntilSample -= GetDeltaTime();
+        if (mUntilSample <= 0)
+        {
+            mParams.capture = Capture::Counts;
+            mUntilSample = 0.25f;
+        }
+    }
 
-void MeshletFrameWork::OnEvent(GNXEngine::Event& e)
-{
-    GNXEngine::AppFrameWork::OnEvent(e);
+    mParams.instanceCount = mSingle ? 1 : GridInstances;
+    mParams.firstInstance = mSingle ? 0 : 1;
+    SceneManager::GetInstance()->Update(GetDeltaTime());
+    if (!RenderScene())
+        return Fail("Render or GPU readback failed");
+    if (mOptions.validate)
+        FinishValidationFrame(mLastMatch);
 }

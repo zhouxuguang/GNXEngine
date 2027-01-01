@@ -1,9 +1,50 @@
 #include "MeshletFrameWork.h"
+#include <cstdio>
+#include <filesystem>
 
 int main(int argc, char* argv[])
 {
-    GNXEngine::WindowProps props("GNXEngine_Meshlet", 1280U, 720U);
-    MeshletFrameWork app(props, argc > 1 ? argv[1] : "");
+    MeshletOptions options;
+    const char* usage = "meshlet [model.meshlet] [--validate-lod [--sweep] [--capture-dir directory]]\n";
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg = argv[i];
+        if (arg == "--validate-lod")
+            options.validate = true;
+        else if (arg == "--sweep")
+            options.sweep = true;
+        else if (arg == "--capture-dir" && i + 1 < argc)
+            options.captureDirectory = argv[++i];
+        else if (arg == "--help")
+        {
+            std::fputs(usage, stdout);
+            return 0;
+        }
+        else if (options.path.empty() && !arg.empty() && arg.front() != '-')
+            options.path = arg;
+        else
+        {
+            std::fputs(usage, stderr);
+            return 2;
+        }
+    }
+    if (!options.validate && (options.sweep || !options.captureDirectory.empty()))
+    {
+        std::fputs(usage, stderr);
+        return 2;
+    }
+    if (!options.captureDirectory.empty())
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(options.captureDirectory, ec);
+        if (ec)
+        {
+            std::fprintf(stderr, "Cannot create capture directory: %s\n", ec.message().c_str());
+            return 2;
+        }
+    }
+    GNXEngine::WindowProps props("GNXEngine | Meshlet LOD", 1280U, 720U);
+    MeshletFrameWork app(props, std::move(options));
     app.RunLoop();
-    return 0;
+    return app.ExitCode();
 }
