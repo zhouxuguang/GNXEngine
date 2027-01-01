@@ -156,6 +156,100 @@ TEST_CASE("An empty meshlet set has no LOD roots or dummy nodes", "[meshlet][hie
     CHECK(hierarchy.nodes.empty());
     CHECK(hierarchy.lodRoots.empty());
     CHECK(hierarchy.rootIndex == Node::kInvalidIndex);
+    CHECK(MeshletBuilder::PropagateHierarchyBounds(hierarchy));
+}
+
+TEST_CASE("Bottom-up propagation replaces old bounds and errors without rebuilding the tree", "[meshlet][hierarchy]")
+{
+    const auto data = PointGroups(std::vector<Point>(17, {0, 0, 0}));
+    MeshletHierarchy tree;
+    SECTION("child-first LOD tree") { REQUIRE(MeshletBuilder::BuildHierarchyByLOD(data, tree)); }
+    SECTION("root-first combined tree") { REQUIRE(MeshletBuilder::BuildHierarchy(data, tree)); }
+    const auto root = tree.lodRoots.at(0);
+    REQUIRE(std::isinf(tree.nodes[root].maxParentLodError));
+    Node* changed = nullptr;
+    for (auto& node : tree.nodes)
+    {
+        if (!node.IsLeaf())
+            continue;
+        node.maxParentLodError = node.groupPartIndex == 16 ? 3.f : 0.f;
+        if (node.groupPartIndex == 0)
+            changed = &node;
+    }
+    REQUIRE(changed != nullptr);
+    changed->clusterPageIndex = 0;
+    changed->boundsCenter[0] = 8;
+    changed->boundsExtent[0] = 2;
+    changed->lodSphereBounds[0] = 10;
+    changed->lodSphereBounds[3] = 5;
+    changed->maxParentLodError = 9;
+
+    const auto before = tree;
+    const auto* storage = tree.nodes.data();
+    REQUIRE(MeshletBuilder::PropagateHierarchyBounds(tree));
+    REQUIRE(tree.nodes.data() == storage);
+    CHECK(tree.rootIndex == before.rootIndex);
+    CHECK(tree.lodRoots == before.lodRoots);
+    for (size_t i = 0; i < tree.nodes.size(); ++i)
+    {
+        const auto& node = tree.nodes[i];
+        CHECK(std::to_array(node.childNodeIndices) == std::to_array(before.nodes[i].childNodeIndices));
+        if (node.IsLeaf())
+            CHECK(std::bit_cast<Words>(node) == std::bit_cast<Words>(before.nodes[i]));
+    }
+    const auto& parent = tree.nodes[root];
+    CHECK(parent.boundsCenter[0] == 5);
+    CHECK(parent.boundsExtent[0] == 5);
+    CHECK(std::to_array(parent.lodSphereBounds) == std::array<float, 4>{7.5f, 0, 0, 7.5f});
+    CHECK(parent.maxParentLodError == 9);
+
+    // 范围缩小后，最大误差来自另一条分支，不能继续累积旧父节点的值。
+    changed->boundsCenter[0] = changed->lodSphereBounds[0] = 2;
+    changed->boundsExtent[0] = changed->lodSphereBounds[3] = 1;
+    changed->maxParentLodError = 0;
+    REQUIRE(MeshletBuilder::PropagateHierarchyBounds(tree));
+    REQUIRE(tree.nodes.data() == storage);
+    CHECK(parent.boundsCenter[0] == 1.5f);
+    CHECK(parent.boundsExtent[0] == 1.5f);
+    CHECK(std::to_array(parent.lodSphereBounds) == std::array<float, 4>{1.5f, 0, 0, 1.5f});
+    CHECK(parent.maxParentLodError == 3);
+    CHECK(changed->HasResidentPage());
+}
+
+TEST_CASE("Failed propagation never publishes partially updated internal nodes", "[meshlet][hierarchy]")
+{
+    const auto data = PointGroups(std::vector<Point>(16, {0, 0, 0}));
+    MeshletHierarchy tree;
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, tree));
+    auto& root = tree.nodes.at(0);
+    auto& leaf = tree.nodes.back();
+    REQUIRE(leaf.IsLeaf());
+    for (auto& node : tree.nodes)
+        if (!node.IsLeaf())
+            node.maxParentLodError = 42;
+    SECTION("out of range") { root.childNodeIndices[0] = uint32_t(tree.nodes.size()); }
+    SECTION("cycle") { root.childNodeIndices[0] = 0; }
+    SECTION("missing middle child") { root.childNodeIndices[1] = Node::kInvalidIndex; }
+    SECTION("duplicate child") { root.childNodeIndices[1] = root.childNodeIndices[0]; }
+    SECTION("unreachable subtree") { root.childNodeIndices[3] = Node::kInvalidIndex; }
+    SECTION("invalid extent") { leaf.boundsExtent[1] = -1; }
+    SECTION("invalid sphere") { leaf.lodSphereBounds[3] = std::numeric_limits<float>::infinity(); }
+    SECTION("invalid error") { leaf.maxParentLodError = std::numeric_limits<float>::quiet_NaN(); }
+    SECTION("only the final root sphere overflows")
+    {
+        for (auto& node : tree.nodes)
+        {
+            if (!node.IsLeaf())
+                continue;
+            const float m = std::numeric_limits<float>::max();
+            std::fill_n(node.lodSphereBounds, 3, node.groupPartIndex < 8 ? m : -m);
+        }
+    }
+    const auto before = tree.nodes;
+    CHECK_FALSE(MeshletBuilder::PropagateHierarchyBounds(tree));
+    REQUIRE(before.size() == tree.nodes.size());
+    for (size_t i = 0; i < before.size(); ++i)
+        CHECK(std::bit_cast<Words>(tree.nodes[i]) == std::bit_cast<Words>(before[i]));
 }
 
 TEST_CASE("Balanced four-way splits handle incomplete levels and coincident centers", "[meshlet][hierarchy]")
@@ -290,6 +384,30 @@ TEST_CASE("A tiny child radius or center separation still expands the parent sph
     }
 }
 
+TEST_CASE("AABB propagation preserves tiny extents and center offsets", "[meshlet][hierarchy]")
+{
+    constexpr float tiny = 1e-20f;
+    const auto data = PointGroups({{1, -1, -tiny}, {1, 1, tiny}});
+    MeshletHierarchy tree;
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, tree));
+    for (auto& node : tree.nodes)
+    {
+        if (!node.IsLeaf())
+            continue;
+        node.boundsExtent[0] = tiny; // 两个端点在 double 中都会舍入到 1
+        node.boundsExtent[1] = tiny;
+        node.boundsExtent[2] = 1;
+    }
+    REQUIRE(MeshletBuilder::PropagateHierarchyBounds(tree));
+    const auto& root = tree.nodes.at(0);
+    const float outward = std::nextafter(1.f, 2.f);
+    CHECK(std::to_array(root.boundsCenter) == Point{1, 0, 0});
+    CHECK(std::to_array(root.boundsExtent) == Point{tiny, outward, outward});
+    const auto first = std::bit_cast<Words>(root);
+    REQUIRE(MeshletBuilder::PropagateHierarchyBounds(tree));
+    CHECK(std::bit_cast<Words>(root) == first);
+}
+
 TEST_CASE("Each simplified LOD has an independent root and survives a file round trip", "[meshlet][hierarchy]")
 {
     constexpr uint32_t side = 65;
@@ -340,6 +458,21 @@ TEST_CASE("Each simplified LOD has an independent root and survives a file round
     CheckHierarchy(data, combined);
     for (uint32_t lod = 0; lod < data.lodCount; ++lod)
         CHECK(combined.nodes[0].childNodeIndices[lod] == combined.lodRoots[lod]);
+
+    // 清除各层内部节点和总树分支的派生值，仅凭叶节点恢复，和文件读回后重新建树逐字对照。
+    for (auto* tree : {&built, &combined})
+    {
+        for (auto& node : tree->nodes)
+        {
+            if (node.IsLeaf())
+                continue;
+            std::fill_n(node.boundsCenter, 3, 0.f);
+            std::fill_n(node.boundsExtent, 3, 0.f);
+            std::fill_n(node.lodSphereBounds, 4, 0.f);
+            node.maxParentLodError = std::numeric_limits<float>::quiet_NaN();
+        }
+        REQUIRE(MeshletBuilder::PropagateHierarchyBounds(*tree));
+    }
 
     MeshletFileData loaded;
     REQUIRE(DeserializeMeshletFile(bytes, loaded));
