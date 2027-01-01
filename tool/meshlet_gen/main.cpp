@@ -280,7 +280,21 @@ int main(int argc, char* argv[])
     }
 
     // ===================================================================
-    // 8. Write to file
+    // 8. 按逻辑 LOD 收集四叉 BVH 叶节点。MPG2 仍只保存构建它们需要的簇、组和切片。
+    // ===================================================================
+    MeshletBuilder::HierarchyLeavesByLOD leaves;
+    if (!MeshletBuilder::BuildHierarchyLeaves(outData, leaves))
+    {
+        std::cerr << "Error: Invalid meshlet hierarchy or group parts while building BVH leaves." << std::endl;
+        return 1;
+    }
+    std::cout << "BVH leaves by LOD (fine to coarse):";
+    for (const auto& level : leaves)
+        std::cout << ' ' << level.size();
+    std::cout << std::endl;
+
+    // ===================================================================
+    // 9. Write to file
     // ===================================================================
     std::vector<uint8_t> bytes;
     if (!SerializeMeshletFile(outData, bytes))

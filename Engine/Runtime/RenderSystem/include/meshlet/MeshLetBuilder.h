@@ -9,7 +9,7 @@
 #define GNXENGINE_MESHLET_BUILDER_INCLUDE_H
 
 #include "../RSDefine.h"
-#include "MeshLetCommon.h"
+#include "MeshLetFile.h"
 #include <algorithm>
 #include <cstdint>
 #include <span>
@@ -151,6 +151,11 @@ public:
     // 论文 §4.4.2，按排序后的物理顺序为整簇分配页。只更新页表和组切片，
     // 不修改几何及 LOD。失败时保留原来的分页结果。
     static bool AllocatePages(struct MeshletFileData& data);
+
+    // §4.5.2、算法 4.6 第 18～23 行。按逻辑 LOD 收集叶节点，层内保留切片顺序。
+    // groupPartIndex 始终指向原始全局切片，后续空间排序不影响页表。失败时保留原输出。
+    using HierarchyLeavesByLOD = std::vector<std::vector<MeshletHierarchyNode>>;
+    static bool BuildHierarchyLeaves(const MeshletFileData& data, HierarchyLeavesByLOD& outLeaves);
 
 private:
     void GroupLastLOD(struct MeshletFileData& data);
