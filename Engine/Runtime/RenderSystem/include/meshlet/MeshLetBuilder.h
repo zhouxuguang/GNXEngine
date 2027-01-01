@@ -157,6 +157,10 @@ public:
     using HierarchyLeavesByLOD = std::vector<std::vector<MeshletHierarchyNode>>;
     static bool BuildHierarchyLeaves(const MeshletFileData& data, HierarchyLeavesByLOD& outLeaves);
 
+    // §4.5.3.1、算法 4.6。由分页结果构建各 LOD 的四叉 BVH，按子节点在前的顺序写入。
+    // 只重排临时叶节点索引，保留原始页表和切片。失败时保留原输出。
+    static bool BuildHierarchyByLOD(const MeshletFileData& data, MeshletHierarchy& outHierarchy);
+
 private:
     void GroupLastLOD(struct MeshletFileData& data);
 
