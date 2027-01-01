@@ -34,7 +34,7 @@ struct Instance
     Vector4f WorldSphere(const Vector4f& sphere) const;
 };
 
-enum class ViewMode : uint32_t { Level, Cluster, Group, Error };
+enum class ViewMode : uint32_t { Level, Cluster, Group, Error, BVH };
 enum class Capture : uint32_t { Off, Counts, Selection };
 
 struct Params
@@ -51,13 +51,16 @@ struct Params
     uint32_t groupsX = 0;
     uint32_t levelCount = 0;
     uint32_t inspectedInstance = 0; // Relative to firstInstance, like the feedback mask.
+    uint32_t highlightFirst = 0;
+    uint32_t highlightCount = 0;
+    uint32_t padding[2]{};
 
     uint32_t DispatchZ() const;
     size_t FeedbackWords(Capture type) const;
 };
 static_assert(sizeof(ClusterLinks) == 8 && sizeof(Group) == 32 && sizeof(Instance) == 80);
 static_assert(sizeof(RenderSystem::MeshletGroupPart) == 20);
-static_assert(sizeof(Params) == 48);
+static_assert(sizeof(Params) == 64 && offsetof(Params, highlightFirst) == 48);
 
 // Two counters per instance (clusters and triangles), then a global LOD histogram.
 // Optional bitsets follow all counters, indexed by GLOBAL cluster ID.

@@ -18,7 +18,10 @@ cbuffer cbMeshletParams
     float gPixelThreshold;
     uint gGroupsX;
     uint gLevelCount;
-    uint gPadding;
+    uint gInspectedInstance;
+    uint gHighlightFirst;
+    uint gHighlightCount;
+    uint2 gPadding;
 };
 
 struct Vertex
@@ -188,7 +191,7 @@ float3 IdColor(uint id)
     return 0.12 + 0.78 * rgb;
 }
 
-float3 DebugColor(uint id, uint level, float error)
+float3 DebugColor(uint id, uint level, float error, uint instanceIndex)
 {
     if (gViewMode == 1)
         return IdColor(id);
@@ -199,6 +202,16 @@ float3 DebugColor(uint id, uint level, float error)
         float t = saturate(error / max(gPixelThreshold, 1e-8));
         return lerp(lerp(float3(0.03, 0.13, 0.68), float3(0.07, 0.95, 0.8), saturate(2 * t)),
                     float3(1.0, 0.12, 0.015), saturate(2 * t - 1));
+    }
+    if (gViewMode == 4)
+    {
+        // Keep the surface quiet under the CPU BVH overlay. Highlight only
+        // clusters actually drawn for the selected instance and group part.
+        if (instanceIndex != gInspectedInstance)
+            return float3(0.13, 0.17, 0.22);
+        if (id >= gHighlightFirst && id - gHighlightFirst < gHighlightCount)
+            return float3(1.0, 0.61, 0.14);
+        return float3(0.37, 0.46, 0.56);
     }
     return IdColor(level + 2);
 }
@@ -235,7 +248,7 @@ void MS(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
         triangles[gtid] = uint3(packed, packed >> 8, packed >> 16) & 255u;
     }
 
-    float3 color = DebugColor(id, payload.LodIndex, payload.PixelErrors[gid]);
+    float3 color = DebugColor(id, payload.LodIndex, payload.PixelErrors[gid], instanceIndex);
     if (gtid < m.VertexCount)
     {
         Vertex vertex = Vertices[VertexIndices[m.VertexOffset + gtid]];

@@ -4,6 +4,7 @@ add_executable(meshlet
     MeshletFrameWork.h
     MeshletLOD.cpp
     MeshletLOD.h
+    MeshletBVHView.cpp
     MeshletValidation.cpp
 )
 

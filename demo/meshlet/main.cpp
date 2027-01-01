@@ -5,12 +5,14 @@
 int main(int argc, char* argv[])
 {
     MeshletOptions options;
-    const char* usage = "meshlet [model.meshlet] [--validate-lod [--sweep] [--capture-dir directory]]\n";
+    const char* usage = "meshlet [model.meshlet] [--bvh] [--validate-lod [--sweep] [--capture-dir directory]]\n";
     for (int i = 1; i < argc; ++i)
     {
         const std::string arg = argv[i];
         if (arg == "--validate-lod")
             options.validate = true;
+        else if (arg == "--bvh")
+            options.bvh = true;
         else if (arg == "--sweep")
             options.sweep = true;
         else if (arg == "--capture-dir" && i + 1 < argc)

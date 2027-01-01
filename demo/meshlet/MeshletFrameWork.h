@@ -15,6 +15,7 @@ struct MeshletOptions
     std::string captureDirectory;
     bool validate = false;
     bool sweep = false;
+    bool bvh = false;
 };
 
 class MeshletFrameWork : public GNXEngine::AppFrameWork
@@ -33,6 +34,11 @@ private:
     bool CreatePipeline();
     void FrameModel();
     void DrawPanel();
+    MeshletLOD::Camera CurrentCamera() const;
+    const MeshletLOD::BVHLayout& GetBVHLayout();
+    void DrawBVHBoxes(std::span<const uint32_t> indices, const mathutil::Matrix4x4f& viewProjection,
+                      const MeshletLOD::Instance& instance);
+    void DrawBVHView();
     void Draw(const RenderCore::RenderEncoderPtr& encoder);
     bool RenderScene();
     bool ReadSelection();
@@ -59,6 +65,21 @@ private:
     std::vector<MeshletLOD::Instance> mInstances;
     MeshletLOD::Params mParams;
     MeshletLOD::Totals mTotals;
+    struct BVHView
+    {
+        MeshletLOD::BVHLayout layout;
+        std::vector<MeshletLOD::Visit> trace;
+        std::vector<uint32_t> filtered;
+        uint32_t selected = RenderSystem::MeshletHierarchyNode::kInvalidIndex;
+        int depth = 2;
+        int instance = 90; // Near the centre of the grid.
+        int page = 0;
+        enum Filter { Depth, Frontier, Hits } filter = Depth;
+        bool onlySelected = false;
+        bool showSphere = false;
+        bool selectVisibleLeaf = false;
+        uint32_t drawnBoxes = 0;
+    } mBVH;
     uint32_t mWidth, mHeight;
     static constexpr uint32_t GridInstances = 20 * 10;
     bool mSingle = true;

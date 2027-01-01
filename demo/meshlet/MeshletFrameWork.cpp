@@ -39,6 +39,8 @@ void MeshletFrameWork::Initlize()
     if (!LoadMeshletData())
         return Fail("Failed to load the meshlet asset");
     mParams = MeshletLOD::MakeParams(mData);
+    if (mOptions.bvh)
+        mParams.mode = ViewMode::BVH;
     if (!InitCullingData() || !CreatePipeline())
         return Fail("Failed to create the meshlet buffers or pipeline");
 
@@ -224,7 +226,7 @@ void MeshletFrameWork::DrawPanel()
         mUntilSample = 0;
     }
 
-    const char* modes[] = {"LOD 层级", "三角形簇 ID", "三角形簇组 ID", "屏幕误差热力图"};
+    const char* modes[] = {"LOD 层级", "三角形簇 ID", "三角形簇组 ID", "屏幕误差热力图", "BVH 层级"};
     int mode = int(mParams.mode);
     ImGui::SetNextItemWidth(-1);
     if (ImGui::Combo("##view", &mode, modes, IM_ARRAYSIZE(modes)))
@@ -297,7 +299,7 @@ void MeshletFrameWork::DrawPanel()
             }
         }
     }
-    if (ImGui::Button("校验当前帧的 CPU / GPU 选择", {-1, 0}))
+    if (ImGui::Button("校验逐簇 / BVH / GPU 选择", {-1, 0}))
         mParams.capture = Capture::Selection;
     if (!mCheckMessage.empty())
         ImGui::TextColored(mLastMatch ? ImVec4(0.3f, 0.9f, 0.65f, 1) : ImVec4(1, 0.35f, 0.2f, 1),
@@ -352,7 +354,7 @@ bool MeshletFrameWork::ReadSelection()
     if (mParams.capture == Capture::Selection)
     {
         mLastMatch = CompareSelection({words, mParams.FeedbackWords(Capture::Selection)});
-        mCheckMessage = mLastMatch ? "上次校验通过，簇 ID 和数量一致" : "上次校验失败，详情见控制台";
+        mCheckMessage = mLastMatch ? "上次校验通过，逐簇 / BVH / GPU 一致" : "上次校验失败，详情见控制台";
     }
     mReadback->Unmap();
     return true;
@@ -439,7 +441,6 @@ void MeshletFrameWork::RenderFrame()
         // Keep the auto-sized panel measured even for model-only screenshots.
         if (mShowPanel || mImageName)
             DrawPanel();
-        ImGui::Render();
     }
     if (mShowStats && mParams.capture == Capture::Off)
     {
@@ -454,6 +455,13 @@ void MeshletFrameWork::RenderFrame()
     mParams.instanceCount = mSingle ? 1 : GridInstances;
     mParams.firstInstance = mSingle ? 0 : 1;
     SceneManager::GetInstance()->Update(GetDeltaTime());
+    // Project boxes after the controller update, with the camera used by this draw.
+    if (IsImGuiEnabled())
+    {
+        if (mParams.mode == ViewMode::BVH)
+            DrawBVHView();
+        ImGui::Render();
+    }
     if (!RenderScene())
         return Fail("Render or GPU readback failed");
     if (mOptions.validate)

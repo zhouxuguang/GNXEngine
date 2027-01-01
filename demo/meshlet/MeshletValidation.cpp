@@ -81,10 +81,24 @@ void MeshletFrameWork::ConfigureValidationFrame()
 
 bool MeshletFrameWork::CompareSelection(std::span<const uint32_t> actual)
 {
-    const auto camera = RenderSystem::SceneManager::GetInstance()->GetCamera("MainCamera");
-    const MeshletLOD::Camera view{camera->GetViewMatrix(), camera->GetUnjitteredProjectionMatrix(),
-                                  float(camera->GetViewSize().x), camera->GetNearZ()};
+    const auto view = CurrentCamera();
     const auto expected = MeshletLOD::Reference(mData, mParams, mInstances, view);
+    const auto bvh = MeshletLOD::TraverseBVH(mData, GetBVHLayout(), mParams, mInstances, view);
+    if (bvh != expected)
+    {
+        const auto mismatch = std::mismatch(bvh.begin(), bvh.end(), expected.begin(), expected.end());
+        std::fprintf(stderr, "BVH / full scan mismatch: frame=%u feedback word=%zu threshold=%.8g\n",
+                     mValidationFrame, size_t(mismatch.first - bvh.begin()), mParams.threshold);
+        return false;
+    }
+    if (mParams.mode == ViewMode::BVH &&
+        (mBVH.trace.size() != mData.hierarchy.nodes.size() ||
+         mBVH.trace[mData.hierarchy.rootIndex].selected != expected[2 * mParams.inspectedInstance]))
+    {
+        std::fprintf(stderr, "BVH inspector count mismatch: frame=%u instance=%u\n",
+                     mValidationFrame, mParams.inspectedInstance);
+        return false;
+    }
     const uint32_t n = mParams.instanceCount;
     const uint32_t words = mParams.maskWords;
     const bool checkPaths = !mParams.frustumCull;
