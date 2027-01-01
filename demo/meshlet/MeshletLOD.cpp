@@ -7,6 +7,7 @@ namespace MeshletLOD
 {
 namespace
 {
+using Node = RenderSystem::MeshletHierarchyNode;
 constexpr uint32_t GroupSize = 32;
 static_assert(RenderSystem::kMeshletMaxGroupSize <= GroupSize);
 constexpr double Infinity = std::numeric_limits<double>::infinity();
@@ -29,6 +30,25 @@ bool InFrustum(const Vector4f& sphere, const mathutil::Frustumf& frustum)
     {
         const auto& p = frustum.GetPlanes()[plane];
         if (p.x * sphere.x + p.y * sphere.y + p.z * sphere.z + p.w + sphere.w < 0.0f)
+            return false;
+    }
+    return true;
+}
+
+bool BoxInFrustum(const Node& node, double padding, const Instance& inst, const mathutil::Frustumf& frustum)
+{
+    const auto& m = inst.world;
+    const auto& c = node.boundsCenter;
+    const auto center = m * Vector4f(c[0], c[1], c[2], 1);
+    for (int i = 0; i < 6; ++i)
+    {
+        const auto& p = frustum.GetPlanes()[i];
+        // Project the three transformed half-axes onto the world-space plane.
+        double radius = padding * inst.scale;
+        for (int k = 0; k < 3; ++k)
+            radius += std::abs(double(p.x) * m[0][k] + double(p.y) * m[1][k] + double(p.z) * m[2][k])
+                    * node.boundsExtent[k];
+        if (p.x * center.x + p.y * center.y + p.z * center.z + p.w + radius < 0)
             return false;
     }
     return true;
@@ -73,6 +93,11 @@ Instance MakeInstance(const Matrix4x4f& world)
     return {world, std::sqrt(norm)};
 }
 
+Vector4f Instance::WorldSphere(const Vector4f& sphere) const
+{
+    return TransformSphere(sphere, world, scale);
+}
+
 double ProjectError(const Vector4f& s, float error, double focalPixels, double nearZ)
 {
     // §6.5.1, (6-7)..(6-9). Engine view space looks down -Z.
@@ -110,7 +135,7 @@ std::vector<uint32_t> Reference(const MeshletFileData& data, const Params& p,
         const Instance& inst = instances[p.firstInstance + i];
         auto project = [&](const Vector4f& sphere, float error)
         {
-            const auto world = TransformSphere(sphere, inst.world, inst.scale);
+            const auto world = inst.WorldSphere(sphere);
             return ProjectError(TransformSphere(world, camera.view, 1), error * inst.scale, focal, camera.nearZ);
         };
 
@@ -123,7 +148,7 @@ std::vector<uint32_t> Reference(const MeshletFileData& data, const Params& p,
                 if (!PassesCut(project(data.clusters[id].lodBounds, m.lodError),
                                project(m.parentBoundingSphere, m.parentLodError), p.threshold))
                     continue;
-                if (p.frustumCull && !InFrustum(TransformSphere(m.boundingSphere, inst.world, inst.scale), frustum))
+                if (p.frustumCull && !InFrustum(inst.WorldSphere(m.boundingSphere), frustum))
                     continue;
                 ++result[2 * i];
                 result[2 * i + 1] += m.triangleCount;
@@ -131,6 +156,128 @@ std::vector<uint32_t> Reference(const MeshletFileData& data, const Params& p,
                 result[p.FeedbackWords(Capture::Counts) + i * p.maskWords + id / 32] |= 1u << (id % 32);
             }
         }
+    }
+    return result;
+}
+
+BVHLayout MakeBVHLayout(const MeshletFileData& data)
+{
+    const auto& tree = data.hierarchy;
+    BVHLayout layout;
+    layout.nodes.resize(tree.nodes.size());
+    for (uint32_t lod = 0; lod < tree.lodRoots.size(); ++lod)
+        layout.nodes[tree.lodRoots[lod]].lod = lod;
+    // MPG3 validates that parents precede their children.
+    for (uint32_t i = 0; i < tree.nodes.size(); ++i)
+    {
+        const auto& entry = layout.nodes[i];
+        if (entry.depth == layout.layers.size())
+            layout.layers.emplace_back();
+        layout.layers[entry.depth].push_back(i);
+        for (uint32_t child : tree.nodes[i].childNodeIndices)
+        {
+            if (child == Node::kInvalidIndex)
+                break;
+            auto& next = layout.nodes[child];
+            next.parent = i;
+            next.depth = entry.depth + 1;
+            if (entry.lod != Node::kInvalidIndex)
+                next.lod = entry.lod;
+        }
+    }
+
+    // The GPU tests geometric cluster spheres. Their silhouettes can extend
+    // beyond the geometry AABB. Enlarge only the broad-phase test, not the box
+    // displayed to the user. The same padding remains conservative up the tree.
+    for (size_t i = tree.nodes.size(); i-- > 0;)
+    {
+        const Node& node = tree.nodes[i];
+        auto& entry = layout.nodes[i];
+        if (node.IsLeaf())
+        {
+            const auto& part = data.groupParts[node.groupPartIndex];
+            for (uint32_t j = 0; j < part.meshletCount; ++j)
+            {
+                const auto& s = data.meshlets[part.firstMeshlet + j].boundingSphere;
+                double d2 = 0;
+                for (int k = 0; k < 3; ++k)
+                {
+                    const double delta = std::abs(double(s.GetPtr()[k]) - node.boundsCenter[k]);
+                    const double outside = std::max(0.0, delta - node.boundsExtent[k]);
+                    d2 += outside * outside;
+                }
+                entry.spherePadding = std::max(entry.spherePadding, std::sqrt(d2) + s.w);
+            }
+        }
+        if (entry.parent != Node::kInvalidIndex)
+        {
+            auto& parent = layout.nodes[entry.parent];
+            parent.spherePadding = std::max(parent.spherePadding, entry.spherePadding);
+        }
+    }
+    return layout;
+}
+
+std::vector<uint32_t> TraverseBVH(const MeshletFileData& data, const BVHLayout& layout, const Params& p,
+                                  std::span<const Instance> instances, const Camera& camera,
+                                  std::vector<Visit>* trace)
+{
+    const auto& tree = data.hierarchy;
+    if (trace)
+        trace->assign(tree.nodes.size(), {});
+    if (tree.rootIndex >= tree.nodes.size() || layout.nodes.size() != tree.nodes.size())
+        return {};
+    std::vector<uint32_t> result(p.FeedbackWords(Capture::Selection));
+    const double focal = 0.5 * camera.width * std::abs(camera.projection[0][0]);
+    mathutil::Frustumf frustum;
+    if (p.frustumCull)
+        frustum.InitFrustum(camera.projection * camera.view, true);
+    for (uint32_t i = 0; i < p.instanceCount; ++i)
+    {
+        const Instance& inst = instances[p.firstInstance + i];
+        const size_t base = p.FeedbackWords(Capture::Counts) + size_t(i) * p.maskWords;
+        auto project = [&](const Vector4f& sphere, float error) {
+            const auto world = inst.WorldSphere(sphere);
+            return ProjectError(TransformSphere(world, camera.view, 1), error * inst.scale, focal, camera.nearZ);
+        };
+        auto visit = [&](auto&& self, uint32_t index) -> void {
+            const Node& node = tree.nodes[index];
+            const double pixels = project(Vector4f(node.lodSphereBounds), node.maxParentLodError);
+            const uint32_t before = result[2 * i];
+            VisitState state;
+            if (pixels <= p.threshold)
+                state = VisitState::ErrorCulled;
+            else if (p.frustumCull && !BoxInFrustum(node, layout.nodes[index].spherePadding, inst, frustum))
+                state = VisitState::FrustumCulled;
+            else if (!node.IsLeaf())
+            {
+                state = VisitState::Expanded;
+                for (uint32_t child : node.childNodeIndices)
+                    if (child != Node::kInvalidIndex)
+                        self(self, child);
+            }
+            else
+            {
+                state = VisitState::Leaf;
+                const auto& part = data.groupParts[node.groupPartIndex];
+                for (uint32_t j = 0; j < part.meshletCount; ++j)
+                {
+                    const uint32_t id = part.firstMeshlet + j;
+                    const auto& m = data.meshlets[id];
+                    if (project(data.clusters[id].lodBounds, m.lodError) > p.threshold)
+                        continue;
+                    if (p.frustumCull && !InFrustum(inst.WorldSphere(m.boundingSphere), frustum))
+                        continue;
+                    ++result[2 * i];
+                    result[2 * i + 1] += m.triangleCount;
+                    ++result[2 * p.instanceCount + part.lodLevel];
+                    result[base + id / 32] |= 1u << (id % 32);
+                }
+            }
+            if (trace && i == p.inspectedInstance)
+                (*trace)[index] = {state, result[2 * i] - before, pixels};
+        };
+        visit(visit, tree.rootIndex);
     }
     return result;
 }

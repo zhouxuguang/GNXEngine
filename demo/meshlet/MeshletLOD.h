@@ -29,6 +29,9 @@ struct Instance
     Matrix4x4f world;
     float scale;
     float padding[3]{};
+
+    // The same conservative radius is used for projection, culling and the overlay.
+    Vector4f WorldSphere(const Vector4f& sphere) const;
 };
 
 enum class ViewMode : uint32_t { Level, Cluster, Group, Error };
@@ -47,7 +50,7 @@ struct Params
     float threshold = 1.0f;
     uint32_t groupsX = 0;
     uint32_t levelCount = 0;
-    uint32_t padding = 0;
+    uint32_t inspectedInstance = 0; // Relative to firstInstance, like the feedback mask.
 
     uint32_t DispatchZ() const;
     size_t FeedbackWords(Capture type) const;
@@ -80,5 +83,35 @@ double ProjectError(const Vector4f& viewSphere, float error, double focalPixels,
 bool PassesCut(double own, double parent, double threshold);
 std::vector<uint32_t> Reference(const MeshletFileData& data, const Params& params,
                                 std::span<const Instance> instances, const Camera& camera);
+
+// The file stores forward links only. Build the reverse links and depth lists once
+// for inspection. A depth in the combined tree is independent of geometric LOD.
+struct BVHLayout
+{
+    struct Entry
+    {
+        uint32_t parent = RenderSystem::MeshletHierarchyNode::kInvalidIndex;
+        uint32_t lod = RenderSystem::MeshletHierarchyNode::kInvalidIndex;
+        uint32_t depth = 0;
+        double spherePadding = 0;
+    };
+    std::vector<Entry> nodes;
+    std::vector<std::vector<uint32_t>> layers;
+};
+
+enum class VisitState { Skipped, Expanded, Leaf, ErrorCulled, FrustumCulled };
+struct Visit
+{
+    VisitState state = VisitState::Skipped;
+    uint32_t selected = 0; // Selected clusters in this subtree.
+    double pixels = 0;
+};
+
+BVHLayout MakeBVHLayout(const MeshletFileData& data);
+// Same counters, histogram and ID mask as Reference. Optional trace describes
+// just the inspected instance and never alters which clusters are selected.
+std::vector<uint32_t> TraverseBVH(const MeshletFileData& data, const BVHLayout& layout,
+                                  const Params& params, std::span<const Instance> instances,
+                                  const Camera& camera, std::vector<Visit>* trace = nullptr);
 bool HasExactCoverage(const MeshletFileData& data, std::span<const uint32_t> mask);
 } // namespace MeshletLOD
