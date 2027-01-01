@@ -280,12 +280,12 @@ int main(int argc, char* argv[])
     }
 
     // ===================================================================
-    // 8. §4.5.3.1 每个逻辑 LOD 构建一棵四叉 BVH。MPG2 仍只保存构建所需的元数据。
+    // 8. §4.5.3 分层构建并合并为一棵四叉 BVH。MPG2 仍只保存构建所需的元数据。
     // ===================================================================
     MeshletHierarchy hierarchy;
-    if (!MeshletBuilder::BuildHierarchyByLOD(outData, hierarchy))
+    if (!MeshletBuilder::BuildHierarchy(outData, hierarchy))
     {
-        std::cerr << "Error: Cannot build the four-way BVH for each meshlet LOD." << std::endl;
+        std::cerr << "Error: Cannot build the four-way BVH across all meshlet LODs." << std::endl;
         return 1;
     }
     std::vector<uint32_t> leafCounts(outData.lodCount);
@@ -295,7 +295,8 @@ int main(int argc, char* argv[])
     std::cout << "BVH leaves by LOD (fine to coarse):";
     for (uint32_t count : leafCounts)
         std::cout << ' ' << count;
-    std::cout << "\nBVH nodes: " << hierarchy.nodes.size() << ", roots by LOD (fine to coarse):";
+    std::cout << "\nBVH nodes: " << hierarchy.nodes.size() << ", root: " << hierarchy.rootIndex
+              << ", roots by LOD (fine to coarse):";
     for (uint32_t root : hierarchy.lodRoots)
         std::cout << ' ' << root;
     std::cout << std::endl;
