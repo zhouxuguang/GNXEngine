@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "MeshletLOD.h"
 #include "Runtime/RenderSystem/include/meshlet/MeshLetBuilder.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -45,6 +46,7 @@ MeshletFileData TestAsset()
     REQUIRE(builder.SortMeshletsForPaging(data));
     REQUIRE(builder.AllocatePages(data));
     REQUIRE(data.HasValidClusterHierarchy());
+    REQUIRE(builder.BuildHierarchy(data, data.hierarchy));
     return data;
 }
 }
@@ -83,6 +85,12 @@ TEST_CASE("Instance bounds use maximum geometric stretch, independent of transla
 {
     CHECK(MakeInstance(Matrix4x4f::CreateTranslate(10000, 0, -17)).scale == 1);
     CHECK(MakeInstance(Matrix4x4f::CreateScale(-2, 1, 3)).scale == 3);
+    const auto inst = MakeInstance(Matrix4x4f::CreateTranslate(10, 0, -4) * Matrix4x4f::CreateScale(-2, 1, 3));
+    const auto sphere = inst.WorldSphere({1, 2, 3, 2});
+    CHECK(sphere.x == 8);
+    CHECK(sphere.y == 2);
+    CHECK(sphere.z == 5);
+    CHECK(sphere.w == 6);
     const auto m = Matrix4x4f::CreateRotationY(0.7f) * Matrix4x4f::CreateScale(2, 1, 4);
     CHECK(std::abs(MakeInstance(m).scale - 4) < 1.e-5f);
     auto shear = Identity();
@@ -116,6 +124,7 @@ TEST_CASE("A mixed LOD replacement preserves unpaired half-edges even when rever
 TEST_CASE("A sorted meshlet cut covers every path, including both limits and multiple instances", "[meshlet][lod]")
 {
     const auto data = TestAsset();
+    const auto layout = MakeBVHLayout(data);
     auto p = MakeParams(data);
     CHECK(p.mode == ViewMode::Cluster);
     CHECK(p.taskCount == data.groupParts.size());
@@ -135,6 +144,7 @@ TEST_CASE("A sorted meshlet cut covers every path, including both limits and mul
         {
             p.threshold = threshold;
             auto result = Reference(data, p, instances, view);
+            CHECK(TraverseBVH(data, layout, p, instances, view) == result);
             REQUIRE(result.size() == p.FeedbackWords(Capture::Selection));
             for (unsigned i = 0; i < 2; ++i)
             {
@@ -159,6 +169,118 @@ TEST_CASE("A sorted meshlet cut covers every path, including both limits and mul
         }
     }
     CHECK_FALSE(HasExactCoverage(data, {}));
+}
+
+TEST_CASE("BVH depth lists and traces describe only the inspected instance", "[meshlet][lod][bvh]")
+{
+    using Node = RenderSystem::MeshletHierarchyNode;
+    const auto data = TestAsset();
+    const auto& tree = data.hierarchy;
+    const auto layout = MakeBVHLayout(data);
+    REQUIRE(layout.nodes.size() == tree.nodes.size());
+    REQUIRE_FALSE(layout.layers.empty());
+    REQUIRE(layout.layers.front() == std::vector<uint32_t>{tree.rootIndex});
+    CHECK(layout.nodes[tree.rootIndex].parent == Node::kInvalidIndex);
+    CHECK(layout.nodes[tree.rootIndex].lod == Node::kInvalidIndex);
+    for (uint32_t lod = 0; lod < data.lodCount; ++lod)
+        CHECK(layout.nodes[tree.lodRoots[lod]].lod == lod);
+    std::vector<unsigned> seen(tree.nodes.size());
+    for (size_t depth = 0; depth < layout.layers.size(); ++depth)
+        for (uint32_t id : layout.layers[depth])
+        {
+            REQUIRE(id < tree.nodes.size());
+            CHECK(++seen[id] == 1);
+            const auto& entry = layout.nodes[id];
+            const auto& node = tree.nodes[id];
+            CHECK(entry.depth == depth);
+            if (node.IsLeaf())
+                CHECK(entry.lod == data.groupParts[node.groupPartIndex].lodLevel);
+            for (uint32_t child : node.childNodeIndices)
+                if (child != Node::kInvalidIndex)
+                {
+                    CHECK(layout.nodes[child].parent == id);
+                    CHECK(layout.nodes[child].depth == depth + 1);
+                }
+        }
+    CHECK(std::count(seen.begin(), seen.end(), 1u) == tree.nodes.size());
+
+    const auto world = Matrix4x4f::CreateRotationY(0.32f) * Matrix4x4f::CreateScale(0.6f, 1.3f, 0.85f);
+    const std::array instances{MakeInstance(Identity()), MakeInstance(world),
+                               MakeInstance(Matrix4x4f::CreateTranslate(1000, 0, 0))};
+    const Camera camera{Matrix4x4f::CreateTranslate(0, 0, -4),
+                        Matrix4x4f::CreateInfiniteReverseZPerspective(45, 16.f / 9, 0.1f), 1280, 0.1f};
+    auto p = MakeParams(data);
+    p.mode = ViewMode::BVH;
+    p.instanceCount = 2;
+    p.firstInstance = 1;
+    std::vector<Visit> trace;
+    bool errorCulled = false;
+    for (float threshold : {0.f, 1.f, 4.f, 10000.f})
+    {
+        p.threshold = threshold;
+        const auto reference = Reference(data, p, instances, camera);
+        REQUIRE(reference[0] > 0);
+        REQUIRE(reference[2] == 0);
+        for (p.inspectedInstance = 0; p.inspectedInstance < p.instanceCount; ++p.inspectedInstance)
+        {
+            CAPTURE(threshold, p.inspectedInstance);
+            const auto result = TraverseBVH(data, layout, p, instances, camera, &trace);
+            REQUIRE(result == reference);
+            REQUIRE(trace.size() == tree.nodes.size());
+            const auto& root = trace[tree.rootIndex];
+            CHECK(root.selected == result[2 * p.inspectedInstance]);
+            CHECK(root.state == (p.inspectedInstance ? VisitState::FrustumCulled : VisitState::Expanded));
+            uint32_t leafHits = 0;
+            for (uint32_t i = 0; i < trace.size(); ++i)
+            {
+                const auto& visit = trace[i];
+                const auto parent = layout.nodes[i].parent;
+                const bool skipped = parent != Node::kInvalidIndex && trace[parent].state != VisitState::Expanded;
+                CHECK((visit.state == VisitState::Skipped) == skipped);
+                if (visit.state == VisitState::Leaf)
+                {
+                    REQUIRE(tree.nodes[i].IsLeaf());
+                    leafHits += visit.selected;
+                }
+                else if (visit.state != VisitState::Expanded)
+                    CHECK(visit.selected == 0);
+                if (visit.state == VisitState::ErrorCulled)
+                {
+                    errorCulled = true;
+                    CHECK(visit.pixels <= threshold);
+                }
+            }
+            CHECK(leafHits == root.selected);
+        }
+    }
+    CHECK(errorCulled);
+}
+
+TEST_CASE("BVH keeps a visible cluster sphere even when its triangle box misses the frustum", "[meshlet][lod][bvh]")
+{
+    // At z=-3 the right plane is at x=1.24. The thin triangle is entirely
+    // outside, but its geometric sphere overlaps the plane by a wide margin.
+    const float xyz[] = {1.4f,-1,-3, 1.5f,1,-3, 1.4f,1,-3};
+    const uint32_t indices[] = {0, 1, 2};
+    RenderSystem::MeshletBuilder builder;
+    MeshletFileData data;
+    REQUIRE(builder.Build(xyz, 3, indices, 3, data));
+    REQUIRE(builder.SortMeshletsForPaging(data));
+    REQUIRE(builder.AllocatePages(data));
+    REQUIRE(builder.BuildHierarchy(data, data.hierarchy));
+    const auto layout = MakeBVHLayout(data);
+    REQUIRE(layout.layers.size() == 1);
+    REQUIRE(layout.nodes.size() == 1);
+    CHECK(layout.nodes.front().lod == 0);
+    const std::array instances{MakeInstance(Identity())};
+    const Camera camera{Identity(), Matrix4x4f::CreateInfiniteReverseZPerspective(45, 1.f, 0.1f), 720, 0.1f};
+    const auto p = MakeParams(data);
+    std::vector<Visit> trace;
+    const auto result = TraverseBVH(data, layout, p, instances, camera, &trace);
+    REQUIRE(result == Reference(data, p, instances, camera));
+    REQUIRE(trace.size() == 1);
+    CHECK(trace.front().state == VisitState::Leaf);
+    CHECK(trace.front().selected == 1);
 }
 
 TEST_CASE("Task dispatch covers every group part, even when a dispatch row overflows", "[meshlet][lod]")

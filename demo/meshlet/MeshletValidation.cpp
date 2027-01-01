@@ -13,7 +13,8 @@ using namespace mathutil;
 namespace
 {
 constexpr uint32_t FirstImage = 11;
-constexpr uint32_t BasicFrames = FirstImage + 6;
+constexpr uint32_t FirstBVH = FirstImage + 6;
+constexpr uint32_t BasicFrames = FirstBVH + 4 * 2;
 constexpr float Distances[] = {1, 2, 3, 4, 8, 12};
 constexpr float Thresholds[] = {0.25f, 0.5f, 1, 2, 4};
 constexpr uint32_t SweepFrames = 191 * std::size(Thresholds);
@@ -41,7 +42,10 @@ void MeshletFrameWork::ConfigureValidationFrame()
     else if (frame == 6)
         mParams.threshold = 0; // exact equality with the leaf error
     else if (frame == 7)
+    {
         offset.z = 0.05f; // near-plane intersection, including the eye inside a sphere
+        mParams.mode = ViewMode::BVH;
+    }
     else if (frame == 8)
     {
         offset = Vector3f(-0.7f, 0.35f, 1.25f) * mExtent;
@@ -52,22 +56,39 @@ void MeshletFrameWork::ConfigureValidationFrame()
     {
         mSingle = false;
         mParams.frustumCull = frame == 10;
+        if (frame == 10)
+            mParams.mode = ViewMode::BVH;
         offset = Vector3f(0, 2.5f, 5.5f) * mExtent;
     }
     else if (frame < BasicFrames)
     {
         // Identical geometry, different shading. Verify the actual RGBA8 attachment
         // independently of the mask written by the mesh shader.
-        const uint32_t view = frame - FirstImage;
-        constexpr const char* names[] = {"lod", "clusters", "groups", "error", "wireframe", "panel"};
-        mImageName = names[view];
+        // The auto-sized inspector and sampled GPU totals need one identical
+        // frame to settle after changing depth, threshold or leaf selection.
+        const uint32_t view = frame < FirstBVH ? frame - FirstImage : 6 + (frame - FirstBVH) / 2;
+        constexpr const char* names[] = {"lod", "clusters", "groups", "error", "wireframe", "panel",
+                                         "bvh-depth", "bvh-frontier", "bvh-leaf", "bvh-sphere"};
+        if (frame < FirstBVH || (frame - FirstBVH) % 2)
+            mImageName = names[view];
         if (view < 4)
             mParams.mode = ViewMode(view);
         mWireframe = view == 4;
-        mShowPanel = view == 5 && IsImGuiEnabled();
+        mShowPanel = view >= 5 && IsImGuiEnabled();
         mParams.frustumCull = 1;
         offset = Vector3f(0, 0.08f, 1.65f) * mExtent;
         nearZ = std::min(0.1f, mExtent * 0.05f);
+        if (view >= 6)
+        {
+            mParams.mode = ViewMode::BVH;
+            mBVH.filter = view == 7 ? BVHView::Frontier : BVHView::Depth;
+            mBVH.selectVisibleLeaf = view >= 8;
+            mBVH.onlySelected = view >= 8;
+            mBVH.showSphere = view == 9;
+            offset = Vector3f(0.55f, 0.28f, 1.65f) * mExtent;
+            if (view == 7)
+                mParams.threshold = 4;
+        }
     }
     else
     {
@@ -213,6 +234,26 @@ bool MeshletFrameWork::CheckImage()
         ok = ok && mask != mReferenceCoverage;
     else if (!mWireframe)
         ok = ok && mask == mReferenceCoverage;
+
+    if (mParams.mode == ViewMode::BVH)
+    {
+        // Exclude both panels. The lit blue-grey surface has R <= 101 and a
+        // channel spread <= 52. Skipped boxes can be grey across a whole layer.
+        size_t overlay = 0, gold = 0;
+        for (size_t y = 0; y < 720; ++y)
+            for (size_t x = 350; x < 930; ++x)
+            {
+                const auto* rgb = rgba + 4 * (1280 * y + x);
+                overlay += rgb[0] > 108 || std::max(rgb[1], rgb[2]) - rgb[0] > 60;
+                gold += rgb[0] >= 180 && rgb[1] >= 160 && rgb[2] < 95;
+            }
+        ok = ok && mBVH.drawnBoxes && overlay > 0;
+        if (mBVH.onlySelected)
+            ok = ok && mBVH.drawnBoxes == 1 && gold > 0 && mParams.highlightCount &&
+                 mBVH.trace[mBVH.selected].selected > 0;
+        std::printf("bvh boxes=%u overlay=%zu gold=%zu highlightedRange=%u\n",
+                    mBVH.drawnBoxes, overlay, gold, mParams.highlightCount);
+    }
 
     if (!mOptions.captureDirectory.empty())
     {
