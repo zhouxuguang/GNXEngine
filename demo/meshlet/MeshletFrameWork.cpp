@@ -76,6 +76,14 @@ void MeshletFrameWork::Initlize()
     if (!InitCullingData(tasks) || !CreatePipeline())
         return Fail("Failed to create the meshlet buffers or pipeline");
 
+    // Size traversal by simultaneous instances, excluding the separate single-model slot.
+    if (!mGpuCull.Init(mRenderDevice, mData, GetBVHLayout(), mOptions.singleOnly ? 1 : GridInstances))
+    {
+        if (mOptions.validate)
+            return Fail("Failed to initialize GPU BVH resources");
+        std::fprintf(stderr, "Meshlet: GPU BVH resources unavailable, continuing with direct drawing\n");
+    }
+
     // The demo renders directly to its target, with no temporal resolve pass.
     // Halton jitter would otherwise move a static silhouette between debug views.
     SceneManager::GetInstance()->SetTAAEnabled(false);

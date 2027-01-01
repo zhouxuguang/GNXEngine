@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MeshletGpuCull.h"
 #include "MeshletLOD.h"
 #include "Runtime/GNXEngine/include/AppFrameWork.h"
 #include "Runtime/RenderCore/include/CommandBuffer.h"
@@ -57,6 +58,7 @@ private:
     MeshletOptions mOptions;
     int mExitCode = 1;
     RenderCore::RenderDevicePtr mRenderDevice;
+    MeshletGpuCull mGpuCull;
     RenderCore::GraphicsPipelinePtr mMeshPipeline;
     RenderCore::RCBufferPtr mMeshletDescSSBO, mMeshletVertsSSBO, mMeshletTriSSBO, mVertexPosSSBO;
     RenderCore::RCBufferPtr mLinksSSBO, mGroupsSSBO, mLeavesSSBO, mInstanceSSBO;

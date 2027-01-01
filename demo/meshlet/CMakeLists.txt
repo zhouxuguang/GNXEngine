@@ -2,6 +2,8 @@ add_executable(meshlet
     main.cpp
     MeshletFrameWork.cpp
     MeshletFrameWork.h
+    MeshletGpuCull.cpp
+    MeshletGpuCull.h
     MeshletLOD.cpp
     MeshletLOD.h
     MeshletBVHView.cpp
