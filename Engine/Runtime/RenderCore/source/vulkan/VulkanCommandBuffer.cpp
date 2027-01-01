@@ -920,6 +920,11 @@ void VulkanCommandBuffer::ResourceBarrier(RCBufferPtr buffer, ResourceAccessType
         dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
         dstStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
     }
+    else if (accessType == ResourceAccessType::GraphicsShaderWrite)
+    {
+        dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        dstStageMask = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+    }
     else if (accessType == ResourceAccessType::TransferSrc)
     {
         dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
@@ -966,6 +971,13 @@ void VulkanCommandBuffer::ResourceBarrier(RCBufferPtr buffer, ResourceAccessType
             VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
         srcStageMask = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+    }
+    else if (accessType == ResourceAccessType::GraphicsShaderWrite ||
+             accessType == ResourceAccessType::TransferSrc || accessType == ResourceAccessType::TransferDst)
+    {
+        // Mesh Shader 统计回读：清零拷贝 → 图形着色器原子读写 → 拷贝到 CPU 可读缓冲区。
+        srcStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
     }
     else if ((accessType & ResourceAccessType::IndirectCommandRead) == ResourceAccessType::IndirectCommandRead)
     {

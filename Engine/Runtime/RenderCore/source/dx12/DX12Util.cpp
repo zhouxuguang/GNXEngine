@@ -752,7 +752,7 @@ D3D12_RESOURCE_STATES DX12Util::ConvertBufferAccessType(ResourceAccessType acces
 {
     const uint32_t v = (uint32_t)accessType;
 
-    if (v & (uint32_t)ResourceAccessType::ComputeShaderWrite)
+    if (v & ((uint32_t)ResourceAccessType::ComputeShaderWrite | (uint32_t)ResourceAccessType::GraphicsShaderWrite))
     {
         return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     }
