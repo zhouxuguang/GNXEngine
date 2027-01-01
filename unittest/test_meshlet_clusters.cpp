@@ -130,38 +130,58 @@ TEST_CASE("A single leaf has its own geometry bounds, attributes and terminal gr
     CHECK(Save(loaded) == bytes);
 }
 
-TEST_CASE("The last byte index 255 and all 128 triangles survive packing", "[meshlet][clusters]")
+TEST_CASE("Meshlet capacity is 64 vertices and 124 triangles, including local index 63", "[meshlet][clusters]")
 {
-    Geometry mesh;
-    for (uint32_t i = 0; i < 128; ++i)
+    // A closed bipyramid uses exactly 62 ring vertices, two tips and 124 faces.
+    Geometry mesh{{0, 0, 1, 0, 0, -1}};
+    for (uint32_t i = 0; i < 62; ++i)
     {
-        mesh.positions.insert(mesh.positions.end(), {float(i), 0, 0, float(i), 1, 0});
-        mesh.indices.insert(mesh.indices.end(), {2 * i, 2 * i + 1, (2 * i + 2) % 256});
+        const float angle = float(i) * 6.2831853f / 62;
+        mesh.positions.insert(mesh.positions.end(), {std::cos(angle), std::sin(angle), 0});
+        const uint32_t a = 2 + i, b = 2 + (i + 1) % 62;
+        mesh.indices.insert(mesh.indices.end(), {0, a, b, 1, b, a});
     }
     MeshletBuilder builder;
+    CHECK(builder.GetMaxVertices() == 64);
+    CHECK(builder.GetMaxTriangles() == 124);
+    CHECK(builder.GetGroupTargetSize() == 32);
     builder.SetMaxVertices(300);
     builder.SetMaxTriangles(150);
     builder.SetGroupTargetSize(120);
-    CHECK(builder.GetMaxVertices() == 256);
-    CHECK(builder.GetMaxTriangles() == 128);
+    CHECK(builder.GetMaxVertices() == 64);
+    CHECK(builder.GetMaxTriangles() == 124);
     CHECK(builder.GetGroupTargetSize() == 32);
+
+    SECTION("both limits are inclusive") {}
+    SECTION("one vertex too many")
+    {
+        mesh.positions.insert(mesh.positions.end(), {0, 0, -2});
+        mesh.indices.back() = 64;
+    }
+    SECTION("one triangle too many")
+    {
+        mesh.indices.insert(mesh.indices.end(), {0, 2, 3});
+    }
+    SECTION("smaller experimental budgets")
+    {
+        builder.SetMaxVertices(15);
+        builder.SetMaxTriangles(7);
+    }
 
     MeshletFileData data;
     mesh.Build(builder, data);
-    REQUIRE(data.meshlets.size() == 1);
-    REQUIRE(data.meshlets[0].vertexCount == 256);
-    REQUIRE(data.meshlets[0].triangleCount == 128);
     MeshletFileData loaded;
     REQUIRE(DeserializeMeshletFile(Save(data), loaded));
-    const auto indices = Decode(loaded, 0);
-    CHECK(*std::max_element(indices.begin(), indices.end()) == 255);
-    CHECK(loaded.pages.at(0).usedBytes == 3648);
+    if (mesh.positions.size() == 64 * 3 && mesh.indices.size() == 124 * 3 && builder.GetMaxVertices() == 64)
+    {
+        REQUIRE(loaded.meshlets.size() == 1);
+        CHECK(loaded.meshlets[0].vertexCount == 64);
+        CHECK(loaded.meshlets[0].triangleCount == 124);
+        CHECK(loaded.pages.at(0).usedBytes == 1328);
+    }
+    else
+        REQUIRE(loaded.meshlets.size() > 1);
 
-    // 同一输入切成更小的簇，仍须保留全部有向三角形和最后一个顶点。
-    builder.SetMaxVertices(15);
-    builder.SetMaxTriangles(7);
-    mesh.Build(builder, data);
-    REQUIRE(data.meshlets.size() > 1);
     auto triangles = [](const std::vector<uint32_t>& input) {
         std::vector<std::array<uint32_t, 3>> faces;
         for (size_t i = 0; i < input.size(); i += 3)
@@ -170,14 +190,13 @@ TEST_CASE("The last byte index 255 and all 128 triangles survive packing", "[mes
         return faces;
     };
     std::vector<uint32_t> decoded;
-    for (uint32_t i = 0; i < data.meshlets.size(); ++i)
+    for (uint32_t i = 0; i < loaded.meshlets.size(); ++i)
     {
-        CHECK(data.meshlets[i].vertexCount <= 15);
-        CHECK(data.meshlets[i].triangleCount <= 7);
-        const auto local = Decode(data, i);
+        CHECK(loaded.meshlets[i].vertexCount <= builder.GetMaxVertices());
+        CHECK(loaded.meshlets[i].triangleCount <= builder.GetMaxTriangles());
+        const auto local = Decode(loaded, i);
         decoded.insert(decoded.end(), local.begin(), local.end());
     }
-    CHECK(triangles(indices) == triangles(mesh.indices));
     CHECK(triangles(decoded) == triangles(mesh.indices));
 }
 

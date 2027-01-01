@@ -21,11 +21,11 @@
 //  11. uint32_t[ttc] meshletTriangles        打包三角形索引平坦数组
 //  12. uint32_t      numPartitions           分组数（0 表示无分区表）
 //  13. uint32_t[totalMeshletCount] meshletPartitions（仅 numPartitions > 0）
-//  [分页元数据，旧文件到第 13 项结束]
-//  14. "MPG1" 或 "MPG2" 页分配格式标识。页容量和根页数上限见下方常量
+//  [分页元数据，必须存在]
+//  14. "MPG2" 页分配格式标识。页容量和根页数上限见下方常量
 //  15. uint32_t pageCount, MeshletPage[pageCount]
 //  16. uint32_t partCount, MeshletGroupPart[partCount]
-//  [仅 MPG2，§4.2.1]
+//  [簇与簇组，§4.2.1]
 //  17. uint32_t vertexAttributeCount, float[vertexCount][vertexAttributeCount]
 //  18. MeshletCluster[totalMeshletCount]
 //  19. uint32_t groupCount，每组依次存 lodLevel、bounds、parentLodError、
@@ -158,7 +158,7 @@ struct MeshletFileData
     std::vector<uint32_t> lodMeshletOffsets;   // [lodCount]
     std::vector<uint32_t> lodMeshletCounts;    // [lodCount]
 
-    // §4.2.1 的全局簇/组索引，旧文件缺少生成关系，两表为空。
+    // §4.2.1 的全局簇/组索引，每个簇都有所属组。
     std::vector<MeshletCluster> clusters;
     std::vector<MeshletGroup> groups;
 
@@ -166,17 +166,13 @@ struct MeshletFileData
     uint32_t              numPartitions = 0;
     std::vector<uint32_t> meshletPartitions;   // [meshletCount]
 
-    // §4.4.2 的页分配方案，不含 §4.6.4 的实际页缓冲。旧文件中两表为空。
+    // §4.4.2 的页分配方案，不含 §4.6.4 的实际页缓冲。
     std::vector<MeshletPage>      pages;
     std::vector<MeshletGroupPart> groupParts;
 
     uint32_t GetVertexCount() const { return static_cast<uint32_t>(vertexPositions.size() / 3); }
     uint32_t GetMeshletCount() const { return static_cast<uint32_t>(meshlets.size()); }
     uint32_t GetLODCount() const { return lodCount; }
-    bool HasClusterData() const
-    {
-        return !clusters.empty() || !groups.empty() || vertexAttributeCount != 0 || !vertexAttributes.empty();
-    }
     RENDERSYSTEM_API bool HasValidClusterHierarchy() const;
     RENDERSYSTEM_API bool HasValidPageLayout() const;
 
@@ -194,7 +190,7 @@ struct MeshletFileData
     }
 };
 
-// 写出带分页表的文件。读取时也兼容没有分页表的旧文件，失败不覆盖输出。
+// 只读写包含页表、组切片和完整簇组层级的 MPG2 文件。失败不覆盖输出。
 RENDERSYSTEM_API bool SerializeMeshletFile(const MeshletFileData& data, std::vector<uint8_t>& bytes);
 RENDERSYSTEM_API bool DeserializeMeshletFile(std::span<const uint8_t> bytes, MeshletFileData& outData);
 RENDERSYSTEM_API bool LoadMeshletFile(const std::string& filePath, MeshletFileData& outData);

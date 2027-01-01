@@ -4,6 +4,7 @@
 #include "Runtime/RenderSystem/include/meshlet/MeshLetFile.h"
 
 #include <algorithm>
+#include <limits>
 #include <random>
 
 namespace
@@ -29,33 +30,68 @@ void AddMeshlet(MeshletFileData& data, uint32_t group, uint32_t vertices = 48, u
     for (uint32_t v = 0; v < vertices; ++v)
         data.meshletVertices.push_back(v);
     data.meshletTriangles.insert(data.meshletTriangles.end(), triangles, 0x020100u);
+    m.boundingSphere = m.parentBoundingSphere = {0, 0, 0, 0};
+    m.parentLodError = std::numeric_limits<float>::infinity();
+    auto& cluster = data.clusters.emplace_back();
+    cluster.memberOfGroup = group;
+    cluster.lodBounds = m.boundingSphere;
+    cluster.bounds.Include(data.vertexPositions.data());
+    data.groups.resize(group + 1);
+    auto& g = data.groups[group];
+    g.parentLodBounds = m.parentBoundingSphere;
+    g.children.push_back(data.GetMeshletCount());
+    g.bounds.Include(cluster.bounds);
     data.meshlets.push_back(m);
     data.meshletPartitions.push_back(group);
     data.numPartitions = group + 1;
     ++data.lodMeshletCounts[0];
 }
 
-TEST_CASE("Page allocation allows exact fits and splits one group at every page boundary", "[meshlet][pages]")
+TEST_CASE("Exact fits preserve the 32-cluster limit on 32 and 128 KiB pages", "[meshlet][pages]")
 {
     MeshletFileData data;
-    for (int i = 0; i < 192; ++i)
-        AddMeshlet(data, 0);
+    for (uint32_t i = 0; i < 192; ++i)
+        AddMeshlet(data, i / 32);
 
     REQUIRE(MeshletBuilder::AllocatePages(data));
     CHECK(data.GetRootPageCount() == 2);
     CHECK_FALSE(data.RootPagesCoverCoarsestLOD());
     CHECK(data.pages == std::vector<MeshletPage>{
-        {0, 32, 0, 1, 32768}, {32, 32, 1, 1, 32768}, {64, 128, 2, 1, 131072}});
+        {0, 32, 0, 1, 32768}, {32, 32, 1, 1, 32768}, {64, 128, 2, 4, 131072}});
     CHECK(data.groupParts == std::vector<MeshletGroupPart>{
-        {0, 0, 0, 0, 32}, {0, 1, 0, 32, 32}, {0, 2, 0, 64, 128}});
+        {0, 0, 0, 0, 32}, {1, 1, 0, 32, 32}, {2, 2, 0, 64, 32},
+        {3, 2, 0, 96, 32}, {4, 2, 0, 128, 32}, {5, 2, 0, 160, 32}});
 
-    AddMeshlet(data, 0);
+    AddMeshlet(data, 6);
     CHECK_FALSE(data.HasValidPageLayout());
     REQUIRE(MeshletBuilder::AllocatePages(data));
     REQUIRE(data.pages.size() == 4);
-    REQUIRE(data.groupParts.size() == 4);
-    CHECK(data.pages.back() == MeshletPage{192, 1, 3, 1, 1024});
-    CHECK(data.groupParts.back() == MeshletGroupPart{0, 3, 0, 192, 1});
+    REQUIRE(data.groupParts.size() == 7);
+    CHECK(data.pages.back() == MeshletPage{192, 1, 6, 1, 1024});
+    CHECK(data.groupParts.back() == MeshletGroupPart{6, 3, 0, 192, 1});
+}
+
+TEST_CASE("A group split between two pages cannot contain a 33rd cluster", "[meshlet][pages]")
+{
+    MeshletFileData data;
+    AddMeshlet(data, 0);
+    for (uint32_t i = 0; i < 32; ++i)
+        AddMeshlet(data, 1);
+    REQUIRE(MeshletBuilder::AllocatePages(data));
+    REQUIRE(data.groupParts.size() == 3);
+    CHECK(data.groupParts[1].meshletCount == 31);
+    CHECK(data.groupParts[2].meshletCount == 1);
+
+    AddMeshlet(data, 1);
+    // The per-page sizes and both parts would otherwise be locally consistent.
+    ++data.groupParts.back().meshletCount;
+    ++data.pages.back().meshletCount;
+    data.pages.back().usedBytes += 1024;
+    CHECK_FALSE(data.HasValidPageLayout());
+    CHECK_FALSE(data.HasValidClusterHierarchy());
+    CHECK_FALSE(MeshletBuilder::AllocatePages(data));
+    std::vector<uint8_t> bytes;
+    CHECK_FALSE(SerializeMeshletFile(data, bytes));
 }
 
 TEST_CASE("Four bytes over capacity opens a page and simultaneous group changes create one part", "[meshlet][pages]")
@@ -63,12 +99,22 @@ TEST_CASE("Four bytes over capacity opens a page and simultaneous group changes 
     MeshletFileData data;
     for (uint32_t i = 0; i < 66; ++i)
     {
-        const uint32_t group = i < 2 ? 0 : i < 31 ? 1 : i < 64 ? 2 : 3;
+        const uint32_t group = i < 3 ? 0 : i < 31 ? 1 : i < 63 ? 2 : 3;
         AddMeshlet(data, group, 48, i == 31 ? 97 : 96);
     }
     data.lodCount = 2;
-    data.lodMeshletOffsets = {2, 0};
-    data.lodMeshletCounts = {64, 2};
+    data.lodMeshletOffsets = {3, 0};
+    data.lodMeshletCounts = {63, 3};
+    data.groups[0].lodLevel = 1;
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        auto& group = data.groups[i + 1];
+        group.parents = {i};
+        group.parentLodError = 0;
+        data.clusters[i].generatedByGroup = i + 1;
+        for (auto id : group.children)
+            data.meshlets[id].parentLodError = 0;
+    }
 
     const auto before = data;
     for (int pass = 0; pass < 2; ++pass)
@@ -78,8 +124,8 @@ TEST_CASE("Four bytes over capacity opens a page and simultaneous group changes 
         CHECK(data.pages == std::vector<MeshletPage>{
             {0, 31, 0, 2, 31744}, {31, 31, 2, 1, 31748}, {62, 4, 3, 2, 4096}});
         CHECK(data.groupParts == std::vector<MeshletGroupPart>{
-            {0, 0, 1, 0, 2}, {1, 0, 0, 2, 29}, {2, 1, 0, 31, 31},
-            {2, 2, 0, 62, 2}, {3, 2, 0, 64, 2}});
+            {0, 0, 1, 0, 3}, {1, 0, 0, 3, 28}, {2, 1, 0, 31, 31},
+            {2, 2, 0, 62, 1}, {3, 2, 0, 63, 3}});
         CHECK(data.meshletVertices == before.meshletVertices);
         CHECK(data.meshletTriangles == before.meshletTriangles);
         CHECK(data.meshletPartitions == before.meshletPartitions);
@@ -184,7 +230,7 @@ TEST_CASE("Invalid inputs cannot partially replace existing page tables", "[mesh
 {
     MeshletFileData data;
     for (uint32_t i = 0; i < 66; ++i)
-        AddMeshlet(data, i / 33);
+        AddMeshlet(data, i / 22);
     REQUIRE(MeshletBuilder::AllocatePages(data));
     const auto pages = data.pages;
     const auto parts = data.groupParts;
@@ -223,7 +269,7 @@ TEST_CASE("Randomized page and part ranges cover every sorted meshlet exactly on
         uint32_t group = 0;
         for (uint32_t i = 0; i < count; ++i)
         {
-            if (i && rng() % 41 == 0)
+            if (i && (data.groups.back().children.size() == 32 || rng() % 41 == 0))
                 ++group;
             AddMeshlet(data, group, 3 + rng() % 62, 1 + rng() % 124);
         }
@@ -248,6 +294,7 @@ TEST_CASE("Randomized page and part ranges cover every sorted meshlet exactly on
                 CHECK(slice.pageIndex == p);
                 CHECK(slice.firstMeshlet == meshlet);
                 REQUIRE(slice.meshletCount > 0);
+                CHECK(slice.meshletCount <= 32);
                 if (j > 0)
                     CHECK(slice.groupIndex != data.groupParts[part - 2].groupIndex);
                 REQUIRE(slice.meshletCount <= count - meshlet);
@@ -268,7 +315,7 @@ TEST_CASE("Randomized page and part ranges cover every sorted meshlet exactly on
     }
 }
 
-TEST_CASE("Meshlet files round-trip page tables and accept old files without the extension", "[meshlet][pages]")
+TEST_CASE("Only complete MPG2 files round-trip and partial tables preserve the output", "[meshlet][pages]")
 {
     MeshletFileData data;
     for (uint32_t i = 0; i < 80; ++i)
@@ -284,28 +331,29 @@ TEST_CASE("Meshlet files round-trip page tables and accept old files without the
     REQUIRE(SerializeMeshletFile(loaded, roundTrip));
     CHECK(roundTrip == bytes);
 
-    const size_t legacySize = bytes.size() - 12 - 20 * (data.pages.size() + data.groupParts.size());
-    REQUIRE(DeserializeMeshletFile(std::span(bytes).first(legacySize), loaded));
-    CHECK(loaded.pages.empty());
-    CHECK(loaded.groupParts.empty());
-    CHECK(loaded.meshletPartitions == data.meshletPartitions);
-    REQUIRE(MeshletBuilder::AllocatePages(loaded));
-    CHECK(loaded.pages == data.pages);
-    CHECK(loaded.groupParts == data.groupParts);
-
-    // 旧文件可恰好结束在分区表之后，任何不完整的分页段都应失败。
-    for (size_t end = legacySize + 1; end < bytes.size(); ++end)
-        REQUIRE_FALSE(DeserializeMeshletFile(std::span(bytes).first(end), loaded));
-    CHECK(loaded.pages == data.pages);
-    CHECK(loaded.groupParts == data.groupParts);
-
-    SECTION("unknown page version") { bytes[legacySize + 3] = '2'; }
-    SECTION("invalid page count") { std::fill_n(bytes.begin() + legacySize + 4, 4, 0xff); }
-    SECTION("page byte count") { bytes[legacySize + 8 + 16] ^= 1; }
-    SECTION("invalid part page index") { bytes[bytes.size() - 16] ^= 1; }
+    const uint8_t tag[] = {'M', 'P', 'G', '2'};
+    const auto pos = std::search(bytes.begin(), bytes.end(), std::begin(tag), std::end(tag));
+    REQUIRE(pos != bytes.end());
+    const size_t marker = pos - bytes.begin();
+    const size_t pageEnd = marker + 12 + 20 * (data.pages.size() + data.groupParts.size());
+    REQUIRE(pageEnd < bytes.size());
+    SECTION("unversioned geometry only") { bytes.resize(marker); }
+    SECTION("MPG1 including its complete pages")
+    {
+        bytes[marker + 3] = '1';
+        bytes.resize(pageEnd);
+    }
+    SECTION("unknown page version") { bytes[marker + 3] = '3'; }
+    SECTION("MPG2 without cluster records") { bytes.resize(pageEnd); }
+    SECTION("invalid page count") { std::fill_n(bytes.begin() + marker + 4, 4, 0xff); }
+    SECTION("page byte count") { bytes[marker + 8 + 16] ^= 1; }
+    SECTION("invalid part page index") { bytes[pageEnd - 16] ^= 1; }
     SECTION("trailing bytes") { bytes.push_back(0); }
     CHECK_FALSE(DeserializeMeshletFile(bytes, loaded));
     CHECK(loaded.groupParts == data.groupParts);
+    std::vector<uint8_t> after;
+    REQUIRE(SerializeMeshletFile(loaded, after));
+    CHECK(after == roundTrip);
 }
 
 TEST_CASE("Serialization refuses stale page counts and invalid geometry", "[meshlet][pages]")
@@ -313,6 +361,9 @@ TEST_CASE("Serialization refuses stale page counts and invalid geometry", "[mesh
     MeshletFileData data;
     AddMeshlet(data, 0);
     REQUIRE(MeshletBuilder::AllocatePages(data));
+    SECTION("missing cluster records") { data.clusters.clear(); data.groups.clear(); }
+    SECTION("65 vertices") { data.meshlets.front().vertexCount = 65; }
+    SECTION("125 triangles") { data.meshlets.front().triangleCount = 125; }
     SECTION("stale table") { ++data.pages.front().usedBytes; }
     SECTION("missing slice") { data.groupParts.clear(); }
     SECTION("bad vertex") { data.meshletVertices[0] = data.GetVertexCount(); }
@@ -323,7 +374,7 @@ TEST_CASE("Serialization refuses stale page counts and invalid geometry", "[mesh
     CHECK(bytes == std::vector<uint8_t>{42});
 }
 
-TEST_CASE("A legacy unpartitioned file clears old tables only after a complete read", "[meshlet][pages]")
+TEST_CASE("Truncating a single-cluster MPG2 file at any byte is an error", "[meshlet][pages]")
 {
     MeshletFileData loaded;
     AddMeshlet(loaded, 0);
@@ -338,20 +389,14 @@ TEST_CASE("A legacy unpartitioned file clears old tables only after a complete r
     std::vector<uint8_t> bytes;
     REQUIRE(SerializeMeshletFile(single, bytes));
 
-    // 单三角形旧版前缀共 148 字节，之前的任何截断都不能被识别为完整文件。
-    constexpr size_t oldSize = 148;
-    REQUIRE(bytes.size() == oldSize + 52);
-    for (size_t end = 0; end < oldSize; ++end)
+    for (size_t end = 0; end < bytes.size(); ++end)
         REQUIRE_FALSE(DeserializeMeshletFile(std::span(bytes).first(end), loaded));
     CHECK(loaded.meshletPartitions == std::vector<uint32_t>{0});
     REQUIRE(loaded.pages.size() == 1);
     CHECK(loaded.pages.front().usedBytes == 1024);
-    REQUIRE(DeserializeMeshletFile(std::span(bytes).first(oldSize), loaded));
-    CHECK(loaded.meshletPartitions.empty());
-    CHECK(loaded.pages.empty());
-    CHECK(loaded.groupParts.empty());
     REQUIRE(DeserializeMeshletFile(bytes, loaded));
     CHECK(loaded.pages == single.pages);
+    CHECK(loaded.groups.size() == 1);
     CHECK(loaded.groupParts == single.groupParts);
 }
 } // namespace

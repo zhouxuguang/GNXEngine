@@ -18,14 +18,16 @@ NS_RENDERSYSTEM_BEGIN
 // Meshlet 常量
 // -----------------------------------------------------------------------
 
-// 论文 §4.2.1。局部索引占 8 位，包含索引 255。
-inline constexpr uint32_t kMeshletMaxVertices = 256;
-inline constexpr uint32_t kMeshletMaxTriangles = 128;
+// 与 MeshletDemo.shader 的输出数组一致。meshoptimizer 要求三角形预算是 4 的倍数。
+inline constexpr uint32_t kMeshletMaxVertices = 64;
+inline constexpr uint32_t kMeshletMaxTriangles = 124;
 inline constexpr uint32_t kMeshletMaxGroupSize = 32;
 inline constexpr uint32_t kInvalidMeshletGroup = UINT32_MAX;
 
 // Mesh Shader 每个线程组的线程数（足够覆盖最大三角形数）
 static constexpr uint32_t kMeshletThreadGroupSize = 128;
+static_assert(kMeshletMaxTriangles % 4 == 0 && kMeshletMaxTriangles <= kMeshletThreadGroupSize);
+static_assert(kMeshletMaxVertices <= kMeshletThreadGroupSize);
 
 // -----------------------------------------------------------------------
 // Meshlet（CPU 端，用于构建和上传到 GPU）

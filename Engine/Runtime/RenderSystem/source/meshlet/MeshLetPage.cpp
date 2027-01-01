@@ -17,15 +17,15 @@ template <typename OnPage, typename OnPart>
 bool WalkPageLayout(const MeshletFileData& data, OnPage onPage, OnPart onPart)
 {
     const size_t count = data.meshlets.size();
-    const bool partitioned = data.numPartitions != 0;
     if (count > UINT32_MAX || data.lodMeshletOffsets.size() != data.lodCount ||
         data.lodMeshletCounts.size() != data.lodCount ||
-        data.meshletPartitions.size() != (partitioned ? count : 0))
+        data.clusters.size() != count || data.groups.size() > count)
         return false;
 
     uint32_t pageIndex = 0;
     uint32_t groupCount = 0;
     uint32_t nextMeshlet = 0;
+    uint32_t groupSize = 0;
     MeshletPage page{};
     MeshletGroupPart part{};
     for (uint32_t lod = data.lodCount; lod-- > 0;)
@@ -37,7 +37,6 @@ bool WalkPageLayout(const MeshletFileData& data, OnPage onPage, OnPart onPart)
             return false;
         nextMeshlet += size;
 
-        // 无 METIS 分区的资产（例如单簇模型）每层视为一个隐式组。
         for (uint32_t i = start; i < nextMeshlet; ++i)
         {
             const Meshlet& m = data.meshlets[i];
@@ -45,14 +44,20 @@ bool WalkPageLayout(const MeshletFileData& data, OnPage onPage, OnPart onPart)
                 m.triangleCount == 0 || m.triangleCount > kMeshletMaxTriangles)
                 return false;
 
-            const uint32_t group = partitioned ? data.meshletPartitions[i] : data.lodCount - 1 - lod;
+            const uint32_t group = data.clusters[i].memberOfGroup;
+            if (group >= data.groups.size() || data.groups[group].lodLevel != lod)
+                return false;
             const bool newGroup = i == start || group != part.groupIndex;
             if (newGroup)
             {
                 if (group != groupCount)
                     return false;
                 ++groupCount;
+                groupSize = 0;
             }
+            // 页切换不重置组大小，跨页的切片共享同一个 32 簇上限。
+            if (++groupSize > kMeshletMaxGroupSize)
+                return false;
 
             const uint64_t bytes = MeshletStorageBytes(m, data.vertexAttributeCount);
             const bool newPage = page.usedBytes + bytes > MeshletPageCapacity(pageIndex);
@@ -80,7 +85,7 @@ bool WalkPageLayout(const MeshletFileData& data, OnPage onPage, OnPart onPart)
         }
     }
 
-    if (nextMeshlet != count || (partitioned && groupCount != data.numPartitions))
+    if (nextMeshlet != count || groupCount != data.groups.size())
         return false;
     if (count == 0)
         return true;
@@ -90,7 +95,7 @@ bool WalkPageLayout(const MeshletFileData& data, OnPage onPage, OnPart onPart)
 
 bool MeshletBuilder::AllocatePages(MeshletFileData& data)
 {
-    if (data.HasClusterData() && !data.HasValidClusterHierarchy())
+    if (!data.meshlets.empty() && !data.HasValidClusterHierarchy())
         return false;
 
     std::vector<MeshletPage> pages;

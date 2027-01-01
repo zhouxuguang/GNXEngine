@@ -16,7 +16,6 @@ NS_RENDERSYSTEM_BEGIN
 
 namespace
 {
-constexpr uint32_t kPageTag = 0x3147504d; // "MPG1" (little-endian)
 constexpr uint32_t kClusterTag = 0x3247504d; // "MPG2"
 static_assert(sizeof(Meshlet) == 64 && sizeof(MeshletVertex) == 12);
 static_assert(sizeof(MeshletPage) == 20 && sizeof(MeshletGroupPart) == 20);
@@ -265,8 +264,7 @@ bool MeshletFileData::HasValidClusterHierarchy() const
 
 bool SerializeMeshletFile(const MeshletFileData& data, std::vector<uint8_t>& bytes)
 {
-    const bool hasClusters = data.HasClusterData();
-    if (!(hasClusters ? data.HasValidClusterHierarchy() : ValidGeometry(data)) || !data.HasValidPageLayout())
+    if (!data.HasValidClusterHierarchy() || !data.HasValidPageLayout())
         return false;
 
     bytes.clear();
@@ -297,26 +295,23 @@ bool SerializeMeshletFile(const MeshletFileData& data, std::vector<uint8_t>& byt
     writeValue(data.numPartitions);
     writeArray(data.meshletPartitions);
 
-    writeValue(hasClusters ? kClusterTag : kPageTag);
+    writeValue(kClusterTag);
     writeCounted(data.pages);
     writeCounted(data.groupParts);
-    if (hasClusters)
+    writeValue(data.vertexAttributeCount);
+    writeArray(data.vertexAttributes);
+    for (const MeshletCluster& c : data.clusters)
     {
-        writeValue(data.vertexAttributeCount);
-        writeArray(data.vertexAttributes);
-        for (const MeshletCluster& c : data.clusters)
-        {
-            const auto& s = c.lodBounds;
-            writeValue(StoredCluster{c.bounds, {s.x, s.y, s.z, s.w}, c.memberOfGroup, c.generatedByGroup});
-        }
-        writeValue(static_cast<uint32_t>(data.groups.size()));
-        for (const MeshletGroup& g : data.groups)
-        {
-            const auto& s = g.parentLodBounds;
-            writeValue(StoredGroup{g.lodLevel, g.bounds, g.parentLodError, {s.x, s.y, s.z, s.w}});
-            writeCounted(g.children);
-            writeCounted(g.parents);
-        }
+        const auto& s = c.lodBounds;
+        writeValue(StoredCluster{c.bounds, {s.x, s.y, s.z, s.w}, c.memberOfGroup, c.generatedByGroup});
+    }
+    writeValue(static_cast<uint32_t>(data.groups.size()));
+    for (const MeshletGroup& g : data.groups)
+    {
+        const auto& s = g.parentLodBounds;
+        writeValue(StoredGroup{g.lodLevel, g.bounds, g.parentLodError, {s.x, s.y, s.z, s.w}});
+        writeCounted(g.children);
+        writeCounted(g.parents);
     }
     return true;
 }
@@ -325,27 +320,18 @@ bool DeserializeMeshletFile(std::span<const uint8_t> bytes, MeshletFileData& out
 {
     Reader reader{bytes};
     MeshletFileData data;
-    uint32_t vertexCount;
+    uint32_t vertexCount, tag;
     if (!reader.Read(vertexCount) || !reader.ReadArray(data.vertexPositions, uint64_t(vertexCount) * 3) ||
         !reader.Read(data.lodCount) || !reader.ReadArray(data.lodMeshletOffsets, data.lodCount) ||
         !reader.ReadArray(data.lodMeshletCounts, data.lodCount) ||
         !reader.ReadCounted(data.meshlets) || !reader.ReadCounted(data.meshletVertices) ||
         !reader.ReadCounted(data.meshletTriangles) || !reader.Read(data.numPartitions) ||
         (data.numPartitions && !reader.ReadArray(data.meshletPartitions, data.meshlets.size())) ||
-        !ValidGeometry(data))
+        !reader.Read(tag) || tag != kClusterTag ||
+        !reader.ReadCounted(data.pages, data.meshlets.size()) ||
+        !reader.ReadCounted(data.groupParts, data.meshlets.size()) ||
+        !ReadClusters(reader, data) || !reader.remaining.empty() || !data.HasValidPageLayout())
         return false;
-
-    // 旧文件不含生成关系，不能从分区号推断出父簇。MPG2 必须完整包含两张表。
-    if (!reader.remaining.empty())
-    {
-        uint32_t tag;
-        if (!reader.Read(tag) || (tag != kPageTag && tag != kClusterTag) ||
-            !reader.ReadCounted(data.pages, data.meshlets.size()) ||
-            !reader.ReadCounted(data.groupParts, data.meshlets.size()) ||
-            (tag == kClusterTag && !ReadClusters(reader, data)) || !reader.remaining.empty() ||
-            !data.HasValidPageLayout())
-            return false;
-    }
 
     outData = std::move(data);
     return true;
