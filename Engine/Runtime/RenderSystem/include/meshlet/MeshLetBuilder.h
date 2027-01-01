@@ -145,11 +145,11 @@ public:
         struct MeshletFileData& inOutData, uint32_t weldAttributePrefix = 0);
 
     // 所有 LOD 构建完成后调用。按粗到细、组和簇的 AABB 中心 Morton 码重排，
-    // 保留逻辑 LOD 编号，重建物理偏移及全局连续组号。失败时输入保持不变。
+    // 保留逻辑 LOD 编号，重建物理偏移及全局连续组号，清空旧分页和 BVH。失败时输入保持不变。
     static bool SortMeshletsForPaging(struct MeshletFileData& data);
 
-    // 论文 §4.4.2，按排序后的物理顺序为整簇分配页。只更新页表和组切片，
-    // 不修改几何及 LOD。失败时保留原来的分页结果。
+    // 论文 §4.4.2，按排序后的物理顺序为整簇分配页。更新页表和组切片并清空旧 BVH，
+    // 不修改几何及 LOD。失败时保留原来的分页结果和 BVH。
     static bool AllocatePages(struct MeshletFileData& data);
 
     // §4.5.2、算法 4.6 第 18～23 行。按逻辑 LOD 收集叶节点，层内保留切片顺序。

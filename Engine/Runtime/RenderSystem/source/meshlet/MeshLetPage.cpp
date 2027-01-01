@@ -107,6 +107,7 @@ bool MeshletBuilder::AllocatePages(MeshletFileData& data)
 
     data.pages.swap(pages);
     data.groupParts.swap(parts);
+    data.hierarchy = {}; // 原有叶节点的切片号、页内偏移和请求区间可能已失效。
     return true;
 }
 

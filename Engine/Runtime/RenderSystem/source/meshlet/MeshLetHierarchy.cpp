@@ -215,6 +215,16 @@ struct NodeWriter
     }
 };
 
+// 建树和读回校验共用均分规则。上层按 LOD 根数划分，各层内部按切片数划分。
+struct FourWaySplit
+{
+    explicit FourWaySplit(size_t size)
+        : count(std::min<size_t>(Node::kMaxChildren, size)), base(size / count), extra(size % count) {}
+
+    size_t ChildSize(size_t i) const { return base + (i < extra); }
+    size_t count, base, extra;
+};
+
 uint32_t BuildSubtree(std::span<const Node> leaves, std::span<uint32_t> indices, NodeWriter& writer)
 {
     // §4.5.3.2 合并时 indices 已指向各层子树根，既不复制它们，也不改变其子节点。
@@ -225,11 +235,10 @@ uint32_t BuildSubtree(std::span<const Node> leaves, std::span<uint32_t> indices,
     if (!mergingLODs)
         SortLeafIndices(leaves, indices);
     Node node;
-    const size_t count = std::min<size_t>(Node::kMaxChildren, indices.size());
-    const size_t base = indices.size() / count, extra = indices.size() % count;
-    for (size_t i = 0; i < count; ++i)
+    const FourWaySplit split(indices.size());
+    for (size_t i = 0; i < split.count; ++i)
     {
-        const size_t size = base + (i < extra);
+        const size_t size = split.ChildSize(i);
         const uint32_t child = BuildSubtree(leaves, indices.first(size), writer);
         if (child == Node::kInvalidIndex)
             return Node::kInvalidIndex;
@@ -247,14 +256,11 @@ uint64_t InternalNodeCount(uint64_t leafCount)
         count += std::min(width, leafCount - width);
     return count;
 }
-} // namespace
 
-bool MeshletBuilder::BuildHierarchyLeaves(const MeshletFileData& data, HierarchyLeavesByLOD& outLeaves)
+// 按物理切片顺序计算叶节点。校验时逐个对照文件中的叶节点，无需重排或重建整棵树。
+template <typename OnLeaf>
+bool WalkLeaves(const MeshletFileData& data, OnLeaf onLeaf)
 {
-    if (!data.HasValidPageLayout() || (!data.meshlets.empty() && !data.HasValidClusterHierarchy()))
-        return false;
-
-    HierarchyLeavesByLOD leaves(data.lodCount);
     const auto& parts = data.groupParts;
     for (size_t begin = 0; begin < parts.size();)
     {
@@ -265,11 +271,10 @@ bool MeshletBuilder::BuildHierarchyLeaves(const MeshletFileData& data, Hierarchy
             ++end;
 
         const auto& group = data.groups[first.groupIndex];
-        auto& level = leaves[first.lodLevel];
         for (size_t i = begin; i < end; ++i)
         {
             const auto& part = parts[i];
-            auto& leaf = level.emplace_back();
+            Node leaf;
             leaf.groupPartIndex = static_cast<uint32_t>(i);
             leaf.pageClusterOffset = part.firstMeshlet - data.pages[part.pageIndex].firstMeshlet;
             leaf.numClusters = static_cast<uint16_t>(part.meshletCount);
@@ -277,13 +282,91 @@ bool MeshletBuilder::BuildHierarchyLeaves(const MeshletFileData& data, Hierarchy
             leaf.requestPageCount = static_cast<uint16_t>(end - begin);
             std::copy_n(group.parentLodBounds.GetPtr(), 4, leaf.lodSphereBounds);
             leaf.maxParentLodError = group.parentLodError;
-            if (!SetLeafBounds(leaf, data, part))
+            if (!SetLeafBounds(leaf, data, part) || !onLeaf(first.lodLevel, leaf))
                 return false;
         }
         begin = end;
     }
+    return true;
+}
+} // namespace
+
+bool MeshletBuilder::BuildHierarchyLeaves(const MeshletFileData& data, HierarchyLeavesByLOD& outLeaves)
+{
+    if (!data.HasValidPageLayout() || (!data.meshlets.empty() && !data.HasValidClusterHierarchy()))
+        return false;
+
+    HierarchyLeavesByLOD leaves(data.lodCount);
+    if (!WalkLeaves(data, [&](uint32_t lod, const Node& leaf) {
+        leaves[lod].push_back(leaf);
+        return true;
+    }))
+        return false;
     outLeaves.swap(leaves);
     return true;
+}
+
+bool MeshletFileData::HasValidHierarchy() const
+{
+    const auto& nodes = hierarchy.nodes;
+    if (hierarchy.rootIndex != 0 || hierarchy.lodRoots.size() != lodCount ||
+        nodes.size() > Node::kInvalidIndex || nodes.size() < groupParts.size() ||
+        nodes.size() >= 2ull * groupParts.size() || !HasValidClusterHierarchy() || !HasValidPageLayout())
+        return false;
+
+    std::vector<uint32_t> partsPerLOD(lodCount);
+    for (const auto& part : groupParts)
+        ++partsPerLOD[part.lodLevel];
+
+    // 由已校验的层数和切片数决定递归深度，不允许文件里的子索引拉长调用栈。
+    // 从总根按逻辑 LOD 顺序进入每棵子树，拒绝反向边、共享节点和重复切片。
+    std::vector<bool> visited(nodes.size());
+    std::vector<uint32_t> leafForPart(groupParts.size(), Node::kInvalidIndex);
+    auto visit = [&](auto&& self, uint32_t index, uint32_t lod, size_t count, bool mergingLODs) -> bool {
+        if (index >= nodes.size() || visited[index])
+            return false;
+        visited[index] = true;
+        const Node& node = nodes[index];
+        if (mergingLODs && count == 1)
+        {
+            if (hierarchy.lodRoots[lod] != index)
+                return false;
+            count = partsPerLOD[lod];
+            mergingLODs = false;
+        }
+        if (count == 1)
+        {
+            const uint32_t part = node.groupPartIndex;
+            if (!node.IsLeaf() || part >= groupParts.size() || groupParts[part].lodLevel != lod ||
+                leafForPart[part] != Node::kInvalidIndex || !ValidLeafBounds(node))
+                return false;
+            leafForPart[part] = index;
+            return true;
+        }
+
+        Node expected;
+        const FourWaySplit split(count);
+        for (size_t i = 0; i < split.count; ++i)
+        {
+            const uint32_t child = node.childNodeIndices[i];
+            const size_t size = split.ChildSize(i);
+            if (child <= index || !self(self, child, lod, size, mergingLODs))
+                return false;
+            expected.childNodeIndices[i] = child;
+            if (mergingLODs)
+                lod += static_cast<uint32_t>(size);
+        }
+        // 用实际子节点复算包围体和最大误差。多余的子槽、页请求或物理页号也必须为空。
+        return MergeChildren(expected, nodes, split.count) && node == expected;
+    };
+    if (!visit(visit, hierarchy.rootIndex, 0, lodCount, true) ||
+        std::find(visited.begin(), visited.end(), false) != visited.end())
+        return false;
+
+    return WalkLeaves(*this, [&](uint32_t, const Node& expected) {
+        const uint32_t index = leafForPart[expected.groupPartIndex];
+        return index != Node::kInvalidIndex && nodes[index] == expected;
+    });
 }
 
 namespace

@@ -160,6 +160,7 @@ struct alignas(16) MeshletHierarchyNode
 
     constexpr bool IsLeaf() const { return childNodeIndices[0] == kInvalidIndex; }
     constexpr bool HasResidentPage() const { return IsLeaf() && clusterPageIndex != kInvalidIndex; }
+    bool operator==(const MeshletHierarchyNode&) const = default;
 };
 
 static_assert(kMeshletMaxGroupSize <= UINT16_MAX);
@@ -214,11 +215,15 @@ struct MeshletFileData
     std::vector<MeshletPage>      pages;
     std::vector<MeshletGroupPart> groupParts;
 
+    MeshletHierarchy hierarchy;
+
     uint32_t GetVertexCount() const { return static_cast<uint32_t>(vertexPositions.size() / 3); }
     uint32_t GetMeshletCount() const { return static_cast<uint32_t>(meshlets.size()); }
     uint32_t GetLODCount() const { return lodCount; }
     RENDERSYSTEM_API bool HasValidClusterHierarchy() const;
     RENDERSYSTEM_API bool HasValidPageLayout() const;
+    // 校验簇组、分页和磁盘中的总树，包括根、切片覆盖、包围体及最大父级误差。
+    RENDERSYSTEM_API bool HasValidHierarchy() const;
 
     uint32_t GetRootPageCount() const
     {
