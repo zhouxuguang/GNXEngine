@@ -74,18 +74,43 @@ TEST_CASE("Hierarchy leaves keep a page-local slice separate from the whole grou
     AddMeshlet(data, 0);
     for (uint32_t i = 0; i < 32; ++i)
         AddMeshlet(data, 1);
+
+    // 同组的两片在空间上分离。每个指定簇的第一个顶点移到新位置，其余顶点仍在原点。
+    auto& group = data.groups[1];
+    group.parentLodBounds = {3, 2, -1, 128};
+    for (uint32_t id : group.children)
+        data.meshlets[id].parentBoundingSphere = group.parentLodBounds;
+    auto moveVertex = [&](uint32_t id, std::array<float, 3> pos) {
+        auto& m = data.meshlets[id];
+        data.meshletVertices[m.vertexOffset] = data.GetVertexCount();
+        data.vertexPositions.insert(data.vertexPositions.end(), pos.begin(), pos.end());
+        m.boundingSphere = {0, 0, 0, 64};
+        data.clusters[id].lodBounds = m.boundingSphere;
+        data.clusters[id].bounds.Include(pos.data());
+        group.bounds.Include(pos.data());
+    };
+    moveVertex(1, {-8, 2, 0});
+    moveVertex(16, {4, 6, -2});
+    moveVertex(32, {30, -4, 8});
     REQUIRE(MeshletBuilder::AllocatePages(data));
     REQUIRE(data.groupParts.size() == 3);
 
+    MeshletBuilder::HierarchyLeavesByLOD leaves;
+    REQUIRE(MeshletBuilder::BuildHierarchyLeaves(data, leaves));
+    REQUIRE(leaves.size() == 1);
+    REQUIRE(leaves[0].size() == 3);
+    CHECK(leaves[0][0].requestPageCount == 1);
+    CHECK(std::to_array(leaves[0][1].boundsCenter) == std::array<float, 3>{-2, 3, -1});
+    CHECK(std::to_array(leaves[0][1].boundsExtent) == std::array<float, 3>{6, 3, 1});
+    CHECK(std::to_array(leaves[0][2].boundsCenter) == std::array<float, 3>{15, -2, 4});
+    CHECK(std::to_array(leaves[0][2].boundsExtent) == std::array<float, 3>{15, 2, 4});
     for (uint32_t index : {1u, 2u})
     {
-        const auto& part = data.groupParts[index];
-        MeshletHierarchyNode leaf;
-        leaf.groupPartIndex = index;
-        leaf.pageClusterOffset = part.firstMeshlet - data.pages[part.pageIndex].firstMeshlet;
-        leaf.numClusters = static_cast<uint16_t>(part.meshletCount);
-        leaf.requestPageBegin = data.groupParts[1].pageIndex;
-        leaf.requestPageCount = 2;
+        auto& leaf = leaves[0][index];
+        CHECK(std::to_array(leaf.lodSphereBounds) == std::array<float, 4>{3, 2, -1, 128});
+        CHECK(leaf.maxParentLodError == std::numeric_limits<float>::infinity());
+        for (uint32_t child : leaf.childNodeIndices)
+            CHECK(child == UINT32_MAX);
         CHECK(leaf.IsLeaf());
         CHECK_FALSE(leaf.HasResidentPage());
         // 逻辑页 0、1 分别映射到 GPU 页 7、0，物理页 0 也有效。
@@ -105,6 +130,55 @@ TEST_CASE("Hierarchy leaves keep a page-local slice separate from the whole grou
         CHECK_FALSE(leaf.HasResidentPage());
         CHECK(leaf.groupPartIndex == index);
     }
+}
+
+TEST_CASE("All six slices of a group request the same full range of logical pages", "[meshlet][hierarchy]")
+{
+    MeshletFileData data;
+    for (uint32_t i = 0; i < 32; ++i)
+        AddMeshlet(data, 0);
+    data.vertexAttributeCount = 80; // 每簇 16 KiB，跨两张根页和四张流送页。
+    data.vertexAttributes.resize(data.GetVertexCount() * data.vertexAttributeCount);
+    REQUIRE(MeshletBuilder::AllocatePages(data));
+    MeshletBuilder::HierarchyLeavesByLOD leaves;
+    REQUIRE(MeshletBuilder::BuildHierarchyLeaves(data, leaves));
+    REQUIRE(leaves.size() == 1);
+    REQUIRE(leaves[0].size() == 6);
+    for (uint32_t i = 0; i < 6; ++i)
+    {
+        const auto& leaf = leaves[0][i];
+        CHECK(leaf.groupPartIndex == i);
+        CHECK(leaf.numClusters == (i < 2 ? 2 : i == 5 ? 4 : 8));
+        CHECK(leaf.requestPageBegin == 0);
+        CHECK(leaf.requestPageCount == 6);
+        CHECK_FALSE(leaf.HasResidentPage());
+    }
+}
+
+TEST_CASE("Invalid slices or group metadata leave the previous hierarchy leaves intact", "[meshlet][hierarchy]")
+{
+    MeshletFileData data;
+    AddMeshlet(data, 0);
+    REQUIRE(MeshletBuilder::AllocatePages(data));
+    MeshletBuilder::HierarchyLeavesByLOD leaves;
+    REQUIRE(MeshletBuilder::BuildHierarchyLeaves(data, leaves));
+    REQUIRE(leaves.size() == 1);
+    REQUIRE(leaves[0].size() == 1);
+    leaves[0][0].clusterPageIndex = 7;
+
+    SECTION("missing page table") { data.pages.clear(); }
+    SECTION("missing slice") { data.groupParts.clear(); }
+    SECTION("invalid page") { data.groupParts[0].pageIndex = UINT32_MAX; }
+    SECTION("invalid group") { data.groupParts[0].groupIndex = UINT32_MAX; }
+    SECTION("invalid LOD") { ++data.groupParts[0].lodLevel; }
+    SECTION("invalid cluster range") { data.groupParts[0].meshletCount = UINT32_MAX; }
+    SECTION("stale geometry") { data.clusters[0].bounds.upper[2] = 1; }
+    SECTION("invalid error") { data.groups[0].parentLodError = std::numeric_limits<float>::quiet_NaN(); }
+
+    CHECK_FALSE(MeshletBuilder::BuildHierarchyLeaves(data, leaves));
+    REQUIRE(leaves.size() == 1);
+    REQUIRE(leaves[0].size() == 1);
+    CHECK(leaves[0][0].clusterPageIndex == 7);
 }
 
 TEST_CASE("Exact fits preserve the 32-cluster limit on 32 and 128 KiB pages", "[meshlet][pages]")
@@ -154,7 +228,7 @@ TEST_CASE("A group split between two pages cannot contain a 33rd cluster", "[mes
     CHECK_FALSE(SerializeMeshletFile(data, bytes));
 }
 
-TEST_CASE("Four bytes over capacity opens a page and simultaneous group changes create one part", "[meshlet][pages]")
+TEST_CASE("Four bytes over capacity opens a page and simultaneous group changes create one part", "[meshlet][pages][hierarchy]")
 {
     MeshletFileData data;
     for (uint32_t i = 0; i < 66; ++i)
@@ -170,16 +244,36 @@ TEST_CASE("Four bytes over capacity opens a page and simultaneous group changes 
     {
         auto& group = data.groups[i + 1];
         group.parents = {i};
-        group.parentLodError = 0;
+        group.parentLodError = data.meshlets[i].lodError = i * 0.75f;
         data.clusters[i].generatedByGroup = i + 1;
         for (auto id : group.children)
-            data.meshlets[id].parentLodError = 0;
+            data.meshlets[id].parentLodError = group.parentLodError;
     }
 
     const auto before = data;
+    MeshletBuilder::HierarchyLeavesByLOD leaves;
     for (int pass = 0; pass < 2; ++pass)
     {
         REQUIRE(MeshletBuilder::AllocatePages(data));
+        REQUIRE(MeshletBuilder::BuildHierarchyLeaves(data, leaves));
+        REQUIRE(leaves.size() == 2);
+        REQUIRE(leaves[1].size() == 1);
+        REQUIRE(leaves[0].size() == 4);
+        CHECK(leaves[1][0].groupPartIndex == 0);
+        CHECK(leaves[1][0].maxParentLodError == std::numeric_limits<float>::infinity());
+        CHECK(leaves[0][0].maxParentLodError == 0);
+        CHECK(leaves[0][0].pageClusterOffset == 3);
+        for (uint32_t i : {1u, 2u})
+        {
+            const auto& leaf = leaves[0][i];
+            CHECK(leaf.groupPartIndex == i + 1);
+            CHECK(leaf.maxParentLodError == 0.75f);
+            CHECK(leaf.requestPageBegin == 1);
+            CHECK(leaf.requestPageCount == 2);
+        }
+        CHECK(leaves[0][3].requestPageBegin == 2);
+        CHECK(leaves[0][3].requestPageCount == 1);
+        CHECK(leaves[0][3].pageClusterOffset == 1);
         CHECK(data.RootPagesCoverCoarsestLOD());
         CHECK(data.pages == std::vector<MeshletPage>{
             {0, 31, 0, 2, 31744}, {31, 31, 2, 1, 31748}, {62, 4, 3, 2, 4096}});
@@ -193,15 +287,19 @@ TEST_CASE("Four bytes over capacity opens a page and simultaneous group changes 
     }
 }
 
-TEST_CASE("Empty input and a single unpartitioned meshlet need no dummy pages or groups", "[meshlet][pages]")
+TEST_CASE("Empty input and a single unpartitioned meshlet need no dummy pages or groups", "[meshlet][pages][hierarchy]")
 {
     MeshletFileData data;
     REQUIRE(MeshletBuilder::AllocatePages(data));
     CHECK(data.pages.empty());
     CHECK(data.groupParts.empty());
     CHECK_FALSE(data.RootPagesCoverCoarsestLOD());
+    MeshletBuilder::HierarchyLeavesByLOD leaves;
+    REQUIRE(MeshletBuilder::BuildHierarchyLeaves(data, leaves));
+    CHECK(leaves.empty());
 
-    const float positions[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    // X 轴中点无法精确表示，Y 轴半尺寸会向下舍入，Z 轴退化。
+    const float positions[] = {16777216, -1e-8f, 0, 16777218, 0, 0, 16777216, 1, 0};
     const uint32_t indices[] = {0, 1, 2};
     MeshletBuilder builder;
     for (int pass = 0; pass < 2; ++pass)
@@ -217,10 +315,22 @@ TEST_CASE("Empty input and a single unpartitioned meshlet need no dummy pages or
         CHECK(data.RootPagesCoverCoarsestLOD());
         CHECK(data.pages == std::vector<MeshletPage>{{0, 1, 0, 1, 104}});
         CHECK(data.groupParts == std::vector<MeshletGroupPart>{{0, 0, 0, 0, 1}});
+        REQUIRE(MeshletBuilder::BuildHierarchyLeaves(data, leaves));
+        REQUIRE(leaves.size() == 1);
+        REQUIRE(leaves[0].size() == 1);
+        const auto& leaf = leaves[0][0];
+        CHECK(leaf.groupPartIndex == 0);
+        CHECK(leaf.numClusters == 1);
+        CHECK(leaf.boundsExtent[2] == 0);
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            CHECK(double(leaf.boundsCenter[axis]) - leaf.boundsExtent[axis] <= data.clusters[0].bounds.lower[axis]);
+            CHECK(double(leaf.boundsCenter[axis]) + leaf.boundsExtent[axis] >= data.clusters[0].bounds.upper[axis]);
+        }
     }
 }
 
-TEST_CASE("Sorting and paging a simplified grid keeps the complete coarsest LOD resident", "[meshlet][pages]")
+TEST_CASE("Sorting and paging a simplified grid keeps the complete coarsest LOD resident", "[meshlet][pages][hierarchy]")
 {
     constexpr uint32_t side = 81;
     std::vector<float> positions;
@@ -259,6 +369,27 @@ TEST_CASE("Sorting and paging a simplified grid keeps the complete coarsest LOD 
     CHECK(loaded.groupParts == data.groupParts);
     CHECK(loaded.meshletVertices == data.meshletVertices);
     CHECK(loaded.meshletTriangles == data.meshletTriangles);
+
+    // MPG2 不存储节点。用读回的元数据重建时，每个切片必须恰好恢复一个相同的叶节点。
+    MeshletBuilder::HierarchyLeavesByLOD built, rebuilt;
+    REQUIRE(MeshletBuilder::BuildHierarchyLeaves(data, built));
+    REQUIRE(MeshletBuilder::BuildHierarchyLeaves(loaded, rebuilt));
+    REQUIRE(built.size() == data.lodCount);
+    REQUIRE(rebuilt.size() == data.lodCount);
+    size_t part = 0;
+    for (uint32_t lod = data.lodCount; lod-- > 0;)
+    {
+        REQUIRE(built[lod].size() == rebuilt[lod].size());
+        for (size_t i = 0; i < built[lod].size(); ++i, ++part)
+        {
+            REQUIRE(part < data.groupParts.size());
+            CHECK(data.groupParts[part].lodLevel == lod);
+            CHECK(built[lod][i].groupPartIndex == part);
+            using Words = std::array<uint32_t, 20>;
+            CHECK(std::bit_cast<Words>(built[lod][i]) == std::bit_cast<Words>(rebuilt[lod][i]));
+        }
+    }
+    CHECK(part == data.groupParts.size());
 }
 
 TEST_CASE("Locked isolated triangles cannot produce duplicate LODs to satisfy the root budget", "[meshlet][pages]")
