@@ -62,10 +62,20 @@ void CheckHierarchy(const MeshletFileData& data, const MeshletHierarchy& hierarc
 
     const auto& nodes = hierarchy.nodes;
     std::vector<bool> seen(nodes.size());
+    const bool combined = hierarchy.rootIndex != Node::kInvalidIndex;
+    uint32_t nextLOD = 0;
     auto visit = [&](auto&& self, uint32_t index, uint32_t lod) -> uint32_t {
         CAPTURE(lod, index);
         REQUIRE(index < nodes.size());
         REQUIRE_FALSE(seen[index]);
+        // 上层按 LOD 根数均分，进入各层后按切片数均分。深度优先遇到的根必须依次为 LOD0、1、…
+        if (lod == data.lodCount && nextLOD < data.lodCount && index == hierarchy.lodRoots[nextLOD])
+        {
+            const uint32_t level = nextLOD++;
+            const uint32_t count = self(self, index, level);
+            CHECK(count == leaves[level].size());
+            return 1;
+        }
         seen[index] = true;
         const auto& node = nodes[index];
         if (node.IsLeaf())
@@ -93,7 +103,7 @@ void CheckHierarchy(const MeshletFileData& data, const MeshletHierarchy& hierarc
                 continue;
             REQUIRE(node.childNodeIndices[count] == child); // 有效槽连续
             ++count;
-            REQUIRE(child < index); // 全局后序下标
+            REQUIRE((combined ? child > index : child < index));
             const uint32_t size = self(self, child, lod);
             total += size;
             smallest = std::min(smallest, size);
@@ -119,8 +129,18 @@ void CheckHierarchy(const MeshletFileData& data, const MeshletHierarchy& hierarc
         CHECK(node.maxParentLodError == maxError);
         return total;
     };
-    for (uint32_t lod = 0; lod < data.lodCount; ++lod)
-        CHECK(visit(visit, hierarchy.lodRoots[lod], lod) == leaves[lod].size());
+    if (combined)
+    {
+        REQUIRE(hierarchy.rootIndex == 0);
+        const uint32_t count = visit(visit, hierarchy.rootIndex, data.lodCount);
+        CHECK(count == data.lodCount);
+        CHECK(nextLOD == data.lodCount);
+    }
+    else
+    {
+        for (uint32_t lod = 0; lod < data.lodCount; ++lod)
+            CHECK(visit(visit, hierarchy.lodRoots[lod], lod) == leaves[lod].size());
+    }
     CHECK(std::find(seen.begin(), seen.end(), false) == seen.end());
     CHECK(std::all_of(expected.begin(), expected.end(), [](const Node* n) { return n == nullptr; }));
 }
@@ -130,9 +150,12 @@ TEST_CASE("An empty meshlet set has no LOD roots or dummy nodes", "[meshlet][hie
     MeshletHierarchy hierarchy;
     hierarchy.nodes.emplace_back();
     hierarchy.lodRoots.push_back(0);
-    REQUIRE(MeshletBuilder::BuildHierarchyByLOD({}, hierarchy));
+    hierarchy.rootIndex = 0;
+    SECTION("independent LOD trees") { REQUIRE(MeshletBuilder::BuildHierarchyByLOD({}, hierarchy)); }
+    SECTION("combined tree") { REQUIRE(MeshletBuilder::BuildHierarchy({}, hierarchy)); }
     CHECK(hierarchy.nodes.empty());
     CHECK(hierarchy.lodRoots.empty());
+    CHECK(hierarchy.rootIndex == Node::kInvalidIndex);
 }
 
 TEST_CASE("Balanced four-way splits handle incomplete levels and coincident centers", "[meshlet][hierarchy]")
@@ -143,6 +166,7 @@ TEST_CASE("Balanced four-way splits handle incomplete levels and coincident cent
         CAPTURE(n);
         const auto data = PointGroups(std::vector<Point>(n, {1, -3, 8}));
         REQUIRE(MeshletBuilder::BuildHierarchyByLOD(data, hierarchy));
+        CHECK(hierarchy.rootIndex == Node::kInvalidIndex);
         CheckHierarchy(data, hierarchy);
         REQUIRE(hierarchy.lodRoots[0] == hierarchy.nodes.size() - 1);
         CHECK(hierarchy.nodes.back().IsLeaf() == (n == 1));
@@ -153,6 +177,63 @@ TEST_CASE("Balanced four-way splits handle incomplete levels and coincident cent
                 CHECK(node.groupPartIndex == expectedPart);
                 ++expectedPart;
             }
+
+        // 单层总树复用原根，不加只有一个子节点的包装层。
+        const size_t nodeCount = hierarchy.nodes.size();
+        REQUIRE(MeshletBuilder::BuildHierarchy(data, hierarchy));
+        REQUIRE(hierarchy.rootIndex == 0);
+        CHECK(hierarchy.lodRoots == std::vector<uint32_t>{0});
+        CHECK(hierarchy.nodes.size() == nodeCount);
+        CheckHierarchy(data, hierarchy);
+    }
+}
+
+TEST_CASE("The root BVH preserves logical LOD order and links every level exactly once", "[meshlet][hierarchy]")
+{
+    for (uint32_t count : {2u, 3u, 4u, 5u, 6u, 7u, 8u, 15u, 16u, 17u, 20u, 65u})
+    {
+        CAPTURE(count);
+        // 每层只有一个切片。物理顺序从粗到细，几何中心左右交错，均与逻辑 LOD 顺序不同。
+        std::vector<Point> points;
+        for (uint32_t lod = count; lod-- > 0;)
+            points.push_back({lod % 2 ? -float(lod) : float(lod), 0, 0});
+        auto data = PointGroups(points);
+        data.lodCount = count;
+        data.lodMeshletCounts.assign(count, 1);
+        data.lodMeshletOffsets.resize(count);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const uint32_t lod = count - 1 - i;
+            data.lodMeshletOffsets[lod] = i;
+            auto& group = data.groups[i];
+            auto& meshlet = data.meshlets[i];
+            group.lodLevel = lod;
+            group.parentLodBounds = meshlet.parentBoundingSphere = {0, 0, 0, float(lod + 1)};
+            meshlet.lodError = float(lod);
+            if (i > 0)
+            {
+                group.parents = {i - 1};
+                group.parentLodError = meshlet.parentLodError = float(lod + 1);
+                data.clusters[i - 1].generatedByGroup = i;
+                data.clusters[i - 1].lodBounds = group.parentLodBounds;
+            }
+        }
+        REQUIRE(MeshletBuilder::AllocatePages(data));
+        MeshletHierarchy tree;
+        REQUIRE(MeshletBuilder::BuildHierarchy(data, tree));
+        REQUIRE(tree.rootIndex == 0);
+        CheckHierarchy(data, tree);
+        const auto& root = tree.nodes.at(0);
+        CHECK(root.maxParentLodError == std::numeric_limits<float>::infinity());
+        CHECK(root.lodSphereBounds[3] == float(count));
+        if (count <= Node::kMaxChildren)
+        {
+            CHECK(tree.nodes.size() == count + 1);
+            for (uint32_t lod = 0; lod < count; ++lod)
+                CHECK(root.childNodeIndices[lod] == tree.lodRoots[lod]);
+        }
+        if (count == 20)
+            CHECK(tree.nodes.size() == 29); // 20 个原根 + 4 个两叉 + 4 个四叉 + 总根
     }
 }
 
@@ -252,6 +333,14 @@ TEST_CASE("Each simplified LOD has an independent root and survives a file round
     }
     CHECK(built.nodes.at(built.lodRoots.back()).maxParentLodError == std::numeric_limits<float>::infinity());
 
+    MeshletHierarchy combined;
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, combined));
+    REQUIRE(combined.rootIndex == 0);
+    REQUIRE(combined.nodes.size() == built.nodes.size() + 1);
+    CheckHierarchy(data, combined);
+    for (uint32_t lod = 0; lod < data.lodCount; ++lod)
+        CHECK(combined.nodes[0].childNodeIndices[lod] == combined.lodRoots[lod]);
+
     MeshletFileData loaded;
     REQUIRE(DeserializeMeshletFile(bytes, loaded));
     CHECK(data.groupParts == loaded.groupParts);
@@ -262,13 +351,19 @@ TEST_CASE("Each simplified LOD has an independent root and survives a file round
     REQUIRE(built.nodes.size() == rebuilt.nodes.size());
     for (size_t i = 0; i < built.nodes.size(); ++i)
         CHECK(std::bit_cast<Words>(built.nodes[i]) == std::bit_cast<Words>(rebuilt.nodes[i]));
+    REQUIRE(MeshletBuilder::BuildHierarchy(loaded, rebuilt));
+    CHECK(combined.rootIndex == rebuilt.rootIndex);
+    CHECK(combined.lodRoots == rebuilt.lodRoots);
+    REQUIRE(combined.nodes.size() == rebuilt.nodes.size());
+    for (size_t i = 0; i < combined.nodes.size(); ++i)
+        CHECK(std::bit_cast<Words>(combined.nodes[i]) == std::bit_cast<Words>(rebuilt.nodes[i]));
 }
 
 TEST_CASE("Invalid pages and unrepresentable parent spheres preserve the old trees", "[meshlet][hierarchy]")
 {
     auto data = PointGroups({{0, 0, 0}});
     MeshletHierarchy hierarchy;
-    REQUIRE(MeshletBuilder::BuildHierarchyByLOD(data, hierarchy));
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, hierarchy));
     const auto oldLeaf = std::bit_cast<Words>(hierarchy.nodes.at(0));
     SECTION("stale group parts") { data.groupParts.clear(); }
     SECTION("required sphere radius exceeds the float range")
@@ -277,6 +372,8 @@ TEST_CASE("Invalid pages and unrepresentable parent spheres preserve the old tre
         data = PointGroups({{-m, -m, -m}, {m, m, m}});
     }
     CHECK_FALSE(MeshletBuilder::BuildHierarchyByLOD(data, hierarchy));
+    CHECK_FALSE(MeshletBuilder::BuildHierarchy(data, hierarchy));
+    CHECK(hierarchy.rootIndex == 0);
     CHECK(hierarchy.lodRoots == std::vector<uint32_t>{0});
     REQUIRE(hierarchy.nodes.size() == 1);
     CHECK(std::bit_cast<Words>(hierarchy.nodes[0]) == oldLeaf);
