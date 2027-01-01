@@ -93,7 +93,7 @@ std::vector<uint32_t> CheckedSelection(const MeshletLOD::MeshletFileData& data, 
 }
 }
 
-bool MeshletFrameWork::ValidateBVH(std::string path, bool sweep)
+bool MeshletFrameWork::ValidateBVH(std::string path, bool sweep, bool singleOnly)
 {
     RenderSystem::MeshletFileData data;
     AxisAlignedBoxf bounds;
@@ -102,14 +102,14 @@ bool MeshletFrameWork::ValidateBVH(std::string path, bool sweep)
         return false;
 
     const auto layout = MeshletLOD::MakeBVHLayout(data);
-    const auto instances = MakeInstances(extent, true);
+    const auto instances = MakeInstances(extent, true, singleOnly);
     auto p = MeshletLOD::MakeParams(data);
     std::printf("Meshlet CPU BVH format=MPG3 levels=%u clusters=%u parts=%zu nodes=%zu\n",
                 data.lodCount, data.GetMeshletCount(), data.groupParts.size(), data.hierarchy.nodes.size());
 
     // The rendered test uses two frames for the same grid pose. Here we
     // check every pose, including every sweep point, in both culling modes.
-    constexpr uint32_t poses = GridFrame + 1;
+    const uint32_t poses = singleOnly ? GridFrame : GridFrame + 1;
     const uint32_t samples = poses + (sweep ? SweepFrames : 0);
     for (uint32_t cull : {0u, 1u})
     {
@@ -155,6 +155,8 @@ void MeshletFrameWork::ConfigureValidationFrame()
 {
     auto camera = RenderSystem::SceneManager::GetInstance()->GetCamera("MainCamera");
     const auto center = mBounds.center;
+    if (mOptions.singleOnly && mValidationFrame == GridFrame)
+        mValidationFrame = FirstImage;
     const uint32_t frame = mValidationFrame;
     auto s = ValidationSample(frame, mExtent);
     mSingle = !s.grid;

@@ -38,7 +38,7 @@ void MeshletFrameWork::Initlize()
 
     if (!LoadMeshletData(mOptions.path, mData, mBounds, mExtent))
         return Fail("Failed to load the meshlet asset");
-    mInstances = MakeInstances(mExtent, mOptions.validate);
+    mInstances = MakeInstances(mExtent, mOptions.validate, mOptions.singleOnly);
     LOG_INFO("Cluster hierarchy: %u LODs, %zu groups, %u attributes per vertex",
              mData.lodCount, mData.groups.size(), mData.vertexAttributeCount);
     if (!mData.pages.empty())
@@ -88,14 +88,16 @@ bool MeshletFrameWork::LoadMeshletData(std::string& path, MeshletFileData& data,
     return true;
 }
 
-std::vector<MeshletLOD::Instance> MeshletFrameWork::MakeInstances(float extent, bool validation)
+std::vector<MeshletLOD::Instance> MeshletFrameWork::MakeInstances(float extent, bool validation, bool singleOnly)
 {
     // Slot 0 is the single model at the origin. Slots 1..200 are the original grid.
     std::vector<MeshletLOD::Instance> instances;
-    instances.reserve(GridInstances + 1);
+    instances.reserve(singleOnly ? 1 : GridInstances + 1);
     Matrix4x4f identity;
     identity.MakeIdentity();
     instances.push_back(MeshletLOD::MakeInstance(identity));
+    if (singleOnly)
+        return instances;
     const float spacing = 1.6f * extent;
     for (uint32_t i = 0; i < GridInstances; ++i)
     {
@@ -142,7 +144,7 @@ bool MeshletFrameWork::InitCullingData()
 
     // Persistent zero source for blits. Only explicit validation transfers ID masks.
     auto maxParams = mParams;
-    maxParams.instanceCount = GridInstances;
+    maxParams.instanceCount = mOptions.singleOnly ? 1 : GridInstances;
     const size_t words = maxParams.FeedbackWords(Capture::Selection);
     if (words > UINT32_MAX / sizeof(uint32_t))
         return false;
@@ -262,13 +264,14 @@ void MeshletFrameWork::DrawPanel()
         mUntilSample = 0;
     }
     bool grid = !mSingle;
-    if (ImGui::Checkbox("200 实例", &grid))
+    if (!mOptions.singleOnly && ImGui::Checkbox("200 实例", &grid))
     {
         mSingle = !grid;
         mUntilSample = 0;
         FrameModel();
     }
-    ImGui::SameLine();
+    if (!mOptions.singleOnly)
+        ImGui::SameLine();
     if (ImGui::Button("重置视角"))
         FrameModel();
 
