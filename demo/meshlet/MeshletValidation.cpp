@@ -171,7 +171,13 @@ bool MeshletFrameWork::RenderValidationImage(const RenderCore::CommandBufferPtr&
         ImGui::GetDrawData()->ScaleClipRects({float(w) / mWidth, float(h) / mHeight});
     Draw(encoder);
     encoder->EndEncode();
+
+    // The render pass leaves this attachment in the backend's post-render layout.
+    // Make its writes visible to the copy and transition it to a transfer source.
+    command->ResourceBarrier(mImage, ResourceAccessType::TransferSrc);
     auto copy = command->CreateBlitEncoder();
+    if (!copy)
+        return false;
     copy->CopyTextureToBuffer(mImage, 0, 0, {0, 0}, {int(w), int(h)}, mImageReadback, 0, w * 4, 0);
     copy->EndEncode();
     return true;
