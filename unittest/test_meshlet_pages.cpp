@@ -4,6 +4,8 @@
 #include "Runtime/RenderSystem/include/meshlet/MeshLetFile.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <limits>
 #include <random>
 
@@ -45,6 +47,64 @@ void AddMeshlet(MeshletFileData& data, uint32_t group, uint32_t vertices = 48, u
     data.meshletPartitions.push_back(group);
     data.numPartitions = group + 1;
     ++data.lodMeshletCounts[0];
+}
+
+TEST_CASE("Hierarchy nodes use the first child slot to distinguish leaves from four-way branches", "[meshlet][hierarchy]")
+{
+    MeshletHierarchyNode node;
+    CHECK(node.IsLeaf());
+    CHECK_FALSE(node.HasResidentPage());
+    CHECK(node.groupPartIndex == UINT32_MAX);
+    CHECK(node.clusterPageIndex == UINT32_MAX);
+    CHECK(node.numClusters == 0);
+    CHECK(node.requestPageCount == 0);
+    REQUIRE(std::size(node.childNodeIndices) == 4);
+    for (uint32_t child : node.childNodeIndices)
+        CHECK(child == UINT32_MAX);
+
+    node.childNodeIndices[0] = 0; // 0 是有效节点索引。
+    CHECK_FALSE(node.IsLeaf());
+    node.clusterPageIndex = 0; // 内部节点不使用物理页号。
+    CHECK_FALSE(node.HasResidentPage());
+}
+
+TEST_CASE("Hierarchy leaves keep a page-local slice separate from the whole group's request", "[meshlet][hierarchy]")
+{
+    MeshletFileData data;
+    AddMeshlet(data, 0);
+    for (uint32_t i = 0; i < 32; ++i)
+        AddMeshlet(data, 1);
+    REQUIRE(MeshletBuilder::AllocatePages(data));
+    REQUIRE(data.groupParts.size() == 3);
+
+    for (uint32_t index : {1u, 2u})
+    {
+        const auto& part = data.groupParts[index];
+        MeshletHierarchyNode leaf;
+        leaf.groupPartIndex = index;
+        leaf.pageClusterOffset = part.firstMeshlet - data.pages[part.pageIndex].firstMeshlet;
+        leaf.numClusters = static_cast<uint16_t>(part.meshletCount);
+        leaf.requestPageBegin = data.groupParts[1].pageIndex;
+        leaf.requestPageCount = 2;
+        CHECK(leaf.IsLeaf());
+        CHECK_FALSE(leaf.HasResidentPage());
+        // 逻辑页 0、1 分别映射到 GPU 页 7、0，物理页 0 也有效。
+        const uint32_t gpuPage = index == 1 ? 7u : 0u;
+        leaf.clusterPageIndex = gpuPage;
+        CHECK(leaf.HasResidentPage());
+
+        // 按 GPU 的 32 位字布局读取，第二片的全局起点为 32，页内偏移为 0。
+        const auto words = std::bit_cast<std::array<uint32_t, 20>>(leaf);
+        CHECK(words[11] == index);
+        CHECK(words[16] == (index == 1 ? 1u : 0u));
+        CHECK(words[17] == 0);
+        CHECK(words[18] == gpuPage);
+        CHECK(words[19] == ((2u << 16) | (index == 1 ? 31u : 1u)));
+
+        leaf.clusterPageIndex = MeshletHierarchyNode::kInvalidIndex;
+        CHECK_FALSE(leaf.HasResidentPage());
+        CHECK(leaf.groupPartIndex == index);
+    }
 }
 
 TEST_CASE("Exact fits preserve the 32-cluster limit on 32 and 128 KiB pages", "[meshlet][pages]")
