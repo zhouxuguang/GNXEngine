@@ -1,0 +1,209 @@
+#include <catch2/catch_test_macros.hpp>
+#include "MeshletLOD.h"
+#include "Runtime/RenderSystem/include/meshlet/MeshLetBuilder.h"
+#include <array>
+#include <cmath>
+#include <limits>
+#include <map>
+
+namespace
+{
+using namespace MeshletLOD;
+using namespace mathutil;
+constexpr double Inf = std::numeric_limits<double>::infinity();
+
+Matrix4x4f Identity()
+{
+    Matrix4x4f m;
+    m.MakeIdentity();
+    return m;
+}
+
+MeshletFileData TestAsset()
+{
+    // A curved open surface creates non-zero group errors and split replacement sets.
+    std::vector<float> xyz;
+    std::vector<uint32_t> ids;
+    constexpr unsigned side = 37;
+    for (unsigned y = 0; y < side; ++y)
+        for (unsigned x = 0; x < side; ++x)
+        {
+            xyz.insert(xyz.end(), {float(x) / 18 - 1, float(y) / 18 - 1,
+                                   0.02f * float((x * y + 3 * y) % 7)});
+            const auto v = y * side + x;
+            if (x + 1 < side && y + 1 < side)
+                ids.insert(ids.end(), {v, v + 1, v + side + 1, v, v + side + 1, v + side});
+        }
+    RenderSystem::MeshletBuilder builder;
+    builder.SetMaxTriangles(12);
+    builder.SetGroupTargetSize(6);
+    builder.SetTargetError(1.0f);
+    MeshletFileData data;
+    REQUIRE(builder.Build(xyz.data(), xyz.size() / 3, ids.data(), ids.size(), data));
+    for (unsigned l = 0; l < 3; ++l)
+        REQUIRE(builder.BuildNextLOD(data));
+    REQUIRE(builder.SortMeshletsForPaging(data));
+    REQUIRE(builder.AllocatePages(data));
+    REQUIRE(data.HasValidClusterHierarchy());
+    return data;
+}
+}
+
+TEST_CASE("Projection handles zero error, virtual roots, near plane and oblique tangents", "[meshlet][lod]")
+{
+    CHECK(ProjectError({0, 0, 0, 3}, 0, 400, 0.1) == 0);
+    CHECK(ProjectError({0, 0, -5, 1}, std::numeric_limits<float>::infinity(), 400, 0.1) == Inf);
+    CHECK(ProjectError({0, 0, -1, 0.75f}, 1, 400, 0.25) == Inf);
+    CHECK(ProjectError({0, 0, 2, 1}, 1, 400, 0.1) == Inf);
+    CHECK(ProjectError({0, 0, -5, 0}, 0.125f, 400, 0.1) == 10);
+    CHECK(ProjectError({3, 0, -4, 0}, 1, 400, 0.1) == 125);
+
+    // Independent angular construction of the tangent. Both radius and off-axis
+    // position contribute; substituting just z or distance would not satisfy it.
+    const double angle = std::atan2(5.0, 12.0) + std::asin(2.0 / 13.0);
+    const double projected = ProjectError({3, 4, -12, 2}, 0.5f, 720, 0.1);
+    CHECK(std::abs(projected - 36.0 / std::cos(angle)) < 1.e-10);
+    CHECK(ProjectError({3, 4, -12, 2}, 0.5f, 1440, 0.1) == projected * 2);
+    CHECK(ProjectError({6, 8, -24, 4}, 1, 720, 0.1) == projected);
+    CHECK(ProjectError({3, 4, -12, 3}, 0.5f, 720, 0.1) > projected);
+}
+
+TEST_CASE("At equality only the coarser replacement is accepted", "[meshlet][lod]")
+{
+    CHECK(PassesCut(0, 1, 0));
+    CHECK_FALSE(PassesCut(0, 1, 1));
+    CHECK_FALSE(PassesCut(1, 1, 1));
+    CHECK(PassesCut(1, 2, 1));
+    CHECK(PassesCut(2, Inf, 2));
+    CHECK_FALSE(PassesCut(Inf, Inf, 4));
+    CHECK(PassesCut(0, Inf, 0));
+}
+
+TEST_CASE("Instance bounds use maximum geometric stretch, independent of translation", "[meshlet][lod]")
+{
+    CHECK(MakeInstance(Matrix4x4f::CreateTranslate(10000, 0, -17)).scale == 1);
+    CHECK(MakeInstance(Matrix4x4f::CreateScale(-2, 1, 3)).scale == 3);
+    const auto m = Matrix4x4f::CreateRotationY(0.7f) * Matrix4x4f::CreateScale(2, 1, 4);
+    CHECK(std::abs(MakeInstance(m).scale - 4) < 1.e-5f);
+    auto shear = Identity();
+    shear[0][1] = 1;
+    CHECK(MakeInstance(shear).scale >= 1.618f);
+}
+
+TEST_CASE("A mixed LOD replacement preserves unpaired half-edges even when reverse edges exist", "[meshlet][lod]")
+{
+    // A tetrahedron with one repeated face has three edges with 2:1 incidence.
+    // Its neighbour still needs one copy of each edge when this group simplifies.
+    const float positions[] = {0,0,0, 0.001f,0,0, 0,1,0, 0,0,1, 2,0,0, 3,0,0, 3,1,0};
+    RenderSystem::MergedGroup group;
+    group.triangleIndices = {0,2,1, 0,1,3, 1,2,3, 2,0,3, 0,2,1, 4,5,6};
+    const auto simplified = group.Simplify(positions, 7, 3, 1.0f);
+    auto boundary = [](const std::vector<uint32_t>& indices)
+    {
+        std::map<std::pair<uint32_t, uint32_t>, int> edges;
+        for (size_t t = 0; t < indices.size(); t += 3)
+            for (size_t k = 0; k < 3; ++k)
+            {
+                const auto a = indices[t + k], b = indices[t + (k + 1) % 3];
+                edges[std::minmax(a, b)] += int(a < b) - int(a > b);
+            }
+        std::erase_if(edges, [](const auto& edge) { return edge.second == 0; });
+        return edges;
+    };
+    CHECK(boundary(group.triangleIndices) == boundary(simplified));
+}
+
+TEST_CASE("A sorted MPG2 cut covers every path, including both limits and multiple instances", "[meshlet][lod]")
+{
+    const auto data = TestAsset();
+    auto p = MakeParams(data);
+    CHECK(p.mode == ViewMode::Cluster);
+    CHECK(p.taskCount == data.groupParts.size());
+    CHECK(p.groupsX == p.taskCount);
+    CHECK(p.DispatchZ() == 1);
+    p.instanceCount = 2;
+    p.firstInstance = 1;
+    p.frustumCull = 0;
+    CHECK(p.FeedbackWords(Capture::Counts) == 4 + data.lodCount);
+    const std::array instances{MakeInstance(Identity()), MakeInstance(Identity()),
+                               MakeInstance(Matrix4x4f::CreateTranslate(4, 1, -10))};
+    Camera view{Identity(), Matrix4x4f::CreateInfiniteReverseZPerspective(45, 16.f / 9, 0.1f), 1280, 0.1f};
+    for (float z : {0.1f, 1.5f, 3.f, 6.f, 12.f, 50.f, 1000.f})
+    {
+        view.view = Matrix4x4f::CreateTranslate(0, 0, -z);
+        for (float threshold : {0.f, 0.25f, 1.f, 2.f, 4.f, 100000.f})
+        {
+            p.threshold = threshold;
+            auto result = Reference(data, p, instances, view);
+            REQUIRE(result.size() == p.FeedbackWords(Capture::Selection));
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                auto mask = std::span(result).subspan(4 + data.lodCount + i * p.maskWords, p.maskWords);
+                CHECK(HasExactCoverage(data, mask));
+                uint32_t n = 0, triangles = 0;
+                for (uint32_t id = 0; id < data.GetMeshletCount(); ++id)
+                    if (mask[id / 32] & (1u << (id % 32)))
+                    {
+                        ++n;
+                        triangles += data.meshlets[id].triangleCount;
+                    }
+                CHECK(n == result[2 * i]);
+                CHECK(triangles == result[2 * i + 1]);
+                if (threshold == 100000 && z > 6)
+                    CHECK(n == data.lodMeshletCounts.back());
+                // Flipping a hit on a leaf must introduce a gap or double coverage.
+                const uint32_t leaf = data.lodMeshletOffsets.front();
+                mask[leaf / 32] ^= 1u << (leaf % 32);
+                CHECK_FALSE(HasExactCoverage(data, mask));
+            }
+        }
+    }
+    CHECK_FALSE(HasExactCoverage(data, {}));
+}
+
+TEST_CASE("Task dispatch covers every group part, even when a dispatch row overflows", "[meshlet][lod]")
+{
+    MeshletFileData data;
+    data.lodCount = 1;
+    data.lodMeshletOffsets = {0};
+    data.lodMeshletCounts = {1};
+    data.groups.resize(1);
+    // Only the number of leaf records is relevant to the dispatch dimensions.
+    for (const uint32_t leaves : {0u, 1u, 32u, 65535u, 65536u, 65537u, 131071u})
+    {
+        data.groupParts.resize(leaves);
+        const auto p = MakeParams(data);
+        CHECK(p.taskCount == leaves);
+        CHECK(p.groupsX <= 65535u);
+        CHECK(p.DispatchZ() == (leaves + 65534u) / 65535u);
+        CHECK(p.groupsX * p.DispatchZ() >= leaves);
+        if (leaves)
+            CHECK(p.groupsX * p.DispatchZ() - leaves < p.DispatchZ());
+    }
+}
+
+TEST_CASE("The default cluster ID view culls by geometric bounds and keeps global IDs", "[meshlet][lod]")
+{
+    const float xyz[] = {0, 0, -3, 0.2f, 0, -3, 0, 0.2f, -3,
+                         100, 0, -3, 101, 0, -3, 100, 1, -3};
+    const uint32_t indices[] = {0, 1, 2, 3, 4, 5};
+    RenderSystem::MeshletBuilder builder;
+    builder.SetMaxTriangles(1);
+    MeshletFileData data;
+    REQUIRE(builder.Build(xyz, 6, indices, 6, data));
+    REQUIRE(builder.SortMeshletsForPaging(data));
+    REQUIRE(builder.AllocatePages(data));
+    REQUIRE(data.groups.size() == 1);
+    REQUIRE(data.GetMeshletCount() == 2);
+    auto p = MakeParams(data);
+    CHECK(p.mode == ViewMode::Cluster);
+    CHECK(p.taskCount == 1);
+    CHECK(p.levelCount == 1);
+    const std::array instances{MakeInstance(Identity()), MakeInstance(Matrix4x4f::CreateTranslate(1000, 0, 0))};
+    const Camera view{Identity(), Matrix4x4f::CreateInfiniteReverseZPerspective(45, 1.f, 0.1f), 720, 0.1f};
+    p.instanceCount = 2;
+    p.frustumCull = 0;
+    CHECK(Reference(data, p, instances, view) == std::vector<uint32_t>{2, 2, 2, 2, 4, 3, 3});
+    p.frustumCull = 1;
+    CHECK(Reference(data, p, instances, view) == std::vector<uint32_t>{1, 1, 0, 0, 1, 1, 0});
+}

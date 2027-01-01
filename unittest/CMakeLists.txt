@@ -78,3 +78,23 @@ add_executable(test_meshlet_clusters test_meshlet_clusters.cpp)
 target_link_libraries(test_meshlet_clusters PRIVATE Catch2::Catch2WithMain GNXEngine meshoptimizer)
 set_property(TARGET test_meshlet_clusters PROPERTY FOLDER "unittest")
 add_test(NAME test_meshlet_clusters COMMAND test_meshlet_clusters)
+
+add_executable(test_meshlet_lod test_meshlet_lod.cpp ../demo/meshlet/MeshletLOD.cpp)
+target_include_directories(test_meshlet_lod PRIVATE ../demo/meshlet)
+target_link_libraries(test_meshlet_lod PRIVATE Catch2::Catch2WithMain GNXEngine meshoptimizer)
+set_property(TARGET test_meshlet_lod PROPERTY FOLDER "unittest")
+add_test(NAME test_meshlet_lod COMMAND test_meshlet_lod)
+
+# Requires a desktop session, the demo assets and hardware with Task/Mesh support.
+option(GNX_MESHLET_GPU_TESTS "Run Meshlet LOD validation on the available desktop backends" OFF)
+if(GNX_MESHLET_GPU_TESTS AND TARGET meshlet AND NOT APPLE AND NOT ANDROID)
+    set(meshlet_backends vulkan)
+    if(WIN32)
+        list(APPEND meshlet_backends dx12)
+    endif()
+    foreach(backend IN LISTS meshlet_backends)
+        add_test(NAME test_meshlet_lod_${backend} COMMAND meshlet --validate-lod)
+        set_tests_properties(test_meshlet_lod_${backend} PROPERTIES
+            ENVIRONMENT "GNX_RENDER_BACKEND=${backend}" RUN_SERIAL TRUE TIMEOUT 120 LABELS gpu)
+    endforeach()
+endif()
