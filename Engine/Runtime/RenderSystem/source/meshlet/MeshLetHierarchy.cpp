@@ -47,6 +47,22 @@ bool SetLeafBounds(Node& leaf, const MeshletFileData& data, const MeshletGroupPa
     return true;
 }
 
+// 包围盒的每个轴和球半径都需覆盖中心偏移与子节点半尺寸之和。
+// 尺度悬殊时，连 double 加法也会丢失较小项，先减去较大项再检查余量。
+bool IncludeSpan(float& extent, double offset, double childExtent)
+{
+    const double larger = std::max(offset, childExtent), smaller = std::min(offset, childExtent);
+    if (double(extent) - larger >= smaller)
+        return true;
+    const double required = larger + smaller;
+    if (required > std::numeric_limits<float>::max())
+        return false;
+    extent = static_cast<float>(required);
+    if (double(extent) - larger < smaller)
+        extent = std::nextafter(extent, std::numeric_limits<float>::infinity());
+    return std::isfinite(extent);
+}
+
 // §4.5.2 只合并有效子节点。内部节点不引用切片，也不持有页请求。
 bool MergeChildren(Node& parent, std::span<const Node> nodes, size_t childCount)
 {
@@ -66,37 +82,100 @@ bool MergeChildren(Node& parent, std::span<const Node> nodes, size_t childCount)
     }
 
     mathutil::Sphered merged;
+    float maxError = 0;
     for (uint32_t index : children)
     {
         const Node& child = nodes[index];
-        parent.maxParentLodError = std::max(parent.maxParentLodError, child.maxParentLodError);
+        maxError = std::max(maxError, child.maxParentLodError);
         const auto& s = child.lodSphereBounds;
         const mathutil::Sphered sphere({s[0], s[1], s[2]}, s[3]);
         merged = index == children.front() ? sphere : mathutil::Sphered::Merge(merged, sphere);
     }
 
-    // 球心转成 float 后重新求包含所有子球的半径，不能只把合并结果截断为 float。
+    // 以实际存储的 float 中心检查包含关系，不让端点计算或球心舍入缩小包围体。
     auto& bounds = parent.lodSphereBounds;
     bounds[0] = static_cast<float>(merged.mCenter.x);
     bounds[1] = static_cast<float>(merged.mCenter.y);
     bounds[2] = static_cast<float>(merged.mCenter.z);
-    float radius = 0;
+    bounds[3] = 0;
     for (uint32_t index : children)
     {
-        const auto& s = nodes[index].lodSphereBounds;
+        const Node& child = nodes[index];
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            const double offset = std::abs(double(parent.boundsCenter[axis]) - child.boundsCenter[axis]);
+            if (!IncludeSpan(parent.boundsExtent[axis], offset, child.boundsExtent[axis]))
+                return false;
+        }
+        const auto& s = child.lodSphereBounds;
         const double distance = std::sqrt(meshlet_detail::DistanceSquared(bounds, s));
-        const double childRadius = s[3];
-        const double required = distance + childRadius;
-        if (required > std::numeric_limits<float>::max())
+        if (!IncludeSpan(bounds[3], distance, s[3]))
             return false;
-        // 尺度相差很大时，连 double 加法也可能舍去较小项。先减较大项再检查余量。
-        float enclosing = static_cast<float>(required);
-        if (double(enclosing) - std::max(distance, childRadius) < std::min(distance, childRadius))
-            enclosing = std::nextafter(enclosing, std::numeric_limits<float>::infinity());
-        radius = std::max(radius, enclosing);
     }
-    bounds[3] = radius;
-    return std::isfinite(radius);
+    parent.maxParentLodError = maxError;
+    return true;
+}
+
+bool ValidLeafBounds(const Node& leaf)
+{
+    for (int axis = 0; axis < 3; ++axis)
+        if (!std::isfinite(leaf.boundsCenter[axis]) || !std::isfinite(leaf.boundsExtent[axis]) ||
+            leaf.boundsExtent[axis] < 0 || !std::isfinite(leaf.lodSphereBounds[axis]))
+            return false;
+    // 最粗层的父级误差为正无穷，零误差同样有效。
+    return std::isfinite(leaf.lodSphereBounds[3]) && leaf.lodSphereBounds[3] >= 0 &&
+           leaf.maxParentLodError >= 0;
+}
+
+bool PropagateBounds(std::span<Node> nodes, std::span<const uint32_t> lodRoots, uint32_t rootIndex)
+{
+    const bool combined = rootIndex != Node::kInvalidIndex;
+    if (nodes.empty())
+        return !combined && lodRoots.empty();
+    if (nodes.size() > Node::kInvalidIndex || lodRoots.empty())
+        return false;
+
+    // 分层树以各层根为入口，总树只有一个入口。其余节点必须恰好被一个父节点引用。
+    std::vector<bool> linked(nodes.size());
+    for (uint32_t root : lodRoots)
+    {
+        if (root >= nodes.size() || linked[root])
+            return false;
+        linked[root] = true;
+    }
+    if (combined)
+    {
+        if (rootIndex != 0 || linked[0] != (lodRoots.size() == 1))
+            return false;
+        std::fill(linked.begin(), linked.end(), false);
+        linked[0] = true;
+    }
+
+    // 分层树按后序正向扫描，总树按逆后序反向扫描。读取子节点时它的三个属性都已就绪。
+    for (size_t step = 0; step < nodes.size(); ++step)
+    {
+        const size_t index = combined ? nodes.size() - 1 - step : step;
+        Node& node = nodes[index];
+        size_t count = 0;
+        for (uint32_t child : node.childNodeIndices)
+        {
+            if (child == Node::kInvalidIndex)
+                continue;
+            if (child >= nodes.size() || linked[child] || node.childNodeIndices[count] != child ||
+                (combined ? child <= index : child >= index))
+                return false;
+            linked[child] = true;
+            ++count;
+        }
+        if (count == 0)
+        {
+            if (!ValidLeafBounds(node))
+                return false;
+        }
+        else if (count < 2 || !MergeChildren(node, nodes, count))
+            return false;
+    }
+    return std::find(linked.begin(), linked.end(), false) == linked.end();
 }
 
 void SortLeafIndices(std::span<const Node> leaves, std::span<uint32_t> indices)
@@ -157,8 +236,6 @@ uint32_t BuildSubtree(std::span<const Node> leaves, std::span<uint32_t> indices,
         node.childNodeIndices[i] = child;
         indices = indices.subspan(size);
     }
-    if (!MergeChildren(node, writer.nodes, count))
-        return Node::kInvalidIndex;
     return writer.Write(node);
 }
 
@@ -246,7 +323,8 @@ bool BuildTrees(const MeshletFileData& data, MeshletHierarchy& outHierarchy, boo
         if (hierarchy.rootIndex != 0)
             return false;
     }
-    if (writer.written != hierarchy.nodes.size())
+    if (writer.written != hierarchy.nodes.size() ||
+        !PropagateBounds(hierarchy.nodes, hierarchy.lodRoots, hierarchy.rootIndex))
         return false;
     outHierarchy = std::move(hierarchy);
     return true;
@@ -261,6 +339,16 @@ bool MeshletBuilder::BuildHierarchyByLOD(const MeshletFileData& data, MeshletHie
 bool MeshletBuilder::BuildHierarchy(const MeshletFileData& data, MeshletHierarchy& outHierarchy)
 {
     return BuildTrees(data, outHierarchy, true);
+}
+
+bool MeshletBuilder::PropagateHierarchyBounds(MeshletHierarchy& hierarchy)
+{
+    // 已有树可能在合并到上层时才发现无效输入或浮点溢出。成功后再写回，保留原数组地址。
+    auto updated = hierarchy.nodes;
+    if (!PropagateBounds(updated, hierarchy.lodRoots, hierarchy.rootIndex))
+        return false;
+    std::copy(updated.begin(), updated.end(), hierarchy.nodes.begin());
+    return true;
 }
 
 NS_RENDERSYSTEM_END

@@ -165,6 +165,10 @@ public:
     // 非空时总根位于 nodes[0]，父节点排在子节点之前。失败时保留原输出。
     static bool BuildHierarchy(const MeshletFileData& data, MeshletHierarchy& outHierarchy);
 
+    // §4.5.2 从当前叶节点重新向上传播几何 AABB、LOD 球和最大父级误差。
+    // 适用于分层树和总树。保留树结构、叶节点和页映射，失败时不修改任何节点。
+    static bool PropagateHierarchyBounds(MeshletHierarchy& hierarchy);
+
 private:
     void GroupLastLOD(struct MeshletFileData& data);
 
