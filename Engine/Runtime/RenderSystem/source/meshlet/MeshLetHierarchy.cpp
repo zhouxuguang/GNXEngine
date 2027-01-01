@@ -117,35 +117,58 @@ void SortLeafIndices(std::span<const Node> leaves, std::span<uint32_t> indices)
     });
 }
 
-uint32_t BuildSubtree(std::span<const Node> leaves, std::span<uint32_t> indices, std::vector<Node>& nodes)
+// 后序递归最后生成总根。总树从尾部写入，直接得到根在 0 的全局下标，
+// 无需再移动节点和重映射所有子节点及 LOD 根引用。
+struct NodeWriter
 {
-    Node node;
-    if (indices.size() == 1)
-    {
-        node = leaves[indices.front()];
-    }
-    else
-    {
-        SortLeafIndices(leaves, indices);
-        const size_t count = std::min<size_t>(Node::kMaxChildren, indices.size());
-        const size_t base = indices.size() / count, extra = indices.size() % count;
-        for (size_t i = 0; i < count; ++i)
-        {
-            const size_t size = base + (i < extra);
-            const uint32_t child = BuildSubtree(leaves, indices.first(size), nodes);
-            if (child == Node::kInvalidIndex)
-                return Node::kInvalidIndex;
-            node.childNodeIndices[i] = child;
-            indices = indices.subspan(size);
-        }
-        if (!MergeChildren(node, nodes, count))
-            return Node::kInvalidIndex;
-    }
+    std::span<Node> nodes;
+    bool rootFirst;
+    size_t written = 0;
 
-    // 递归区间属于当前 LOD，返回值必须是整个层次缓冲中的真实下标。
-    const auto index = static_cast<uint32_t>(nodes.size());
-    nodes.push_back(node);
-    return index;
+    uint32_t Write(const Node& node)
+    {
+        if (written == nodes.size())
+            return Node::kInvalidIndex;
+        const size_t index = rootFirst ? nodes.size() - 1 - written : written;
+        nodes[index] = node;
+        ++written;
+        return static_cast<uint32_t>(index);
+    }
+};
+
+uint32_t BuildSubtree(std::span<const Node> leaves, std::span<uint32_t> indices, NodeWriter& writer)
+{
+    // §4.5.3.2 合并时 indices 已指向各层子树根，既不复制它们，也不改变其子节点。
+    const bool mergingLODs = leaves.empty();
+    if (indices.size() == 1)
+        return mergingLODs ? indices.front() : writer.Write(leaves[indices.front()]);
+
+    if (!mergingLODs)
+        SortLeafIndices(leaves, indices);
+    Node node;
+    const size_t count = std::min<size_t>(Node::kMaxChildren, indices.size());
+    const size_t base = indices.size() / count, extra = indices.size() % count;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const size_t size = base + (i < extra);
+        const uint32_t child = BuildSubtree(leaves, indices.first(size), writer);
+        if (child == Node::kInvalidIndex)
+            return Node::kInvalidIndex;
+        node.childNodeIndices[i] = child;
+        indices = indices.subspan(size);
+    }
+    if (!MergeChildren(node, writer.nodes, count))
+        return Node::kInvalidIndex;
+    return writer.Write(node);
+}
+
+// 均分时，第 d 层最多有 4^d 个内部节点。每个分支至少分到两个叶子才需要展开。
+uint64_t InternalNodeCount(uint64_t leafCount)
+{
+    uint64_t count = 0;
+    for (uint64_t width = 1; width < leafCount; width *= Node::kMaxChildren)
+        count += std::min(width, leafCount - width);
+    return count;
 }
 } // namespace
 
@@ -186,36 +209,58 @@ bool MeshletBuilder::BuildHierarchyLeaves(const MeshletFileData& data, Hierarchy
     return true;
 }
 
-bool MeshletBuilder::BuildHierarchyByLOD(const MeshletFileData& data, MeshletHierarchy& outHierarchy)
+namespace
 {
-    HierarchyLeavesByLOD leaves;
-    if (!BuildHierarchyLeaves(data, leaves))
+bool BuildTrees(const MeshletFileData& data, MeshletHierarchy& outHierarchy, bool mergeLODs)
+{
+    MeshletBuilder::HierarchyLeavesByLOD leaves;
+    if (!MeshletBuilder::BuildHierarchyLeaves(data, leaves))
         return false;
 
-    // 均分时，第 d 层有至多 4^d 个内部节点。先给每个分支一个叶节点，
-    // 每多分到一个叶节点，才需要把对应分支展开。提前检查全局索引并一次分配。
+    // LOD 根已计入各层，合并只需分配新增的内部节点。
     uint64_t nodeCount = data.groupParts.size();
     for (const auto& level : leaves)
-        for (uint64_t width = 1; width < level.size(); width *= Node::kMaxChildren)
-            nodeCount += std::min(width, level.size() - width);
+        nodeCount += InternalNodeCount(level.size());
+    if (mergeLODs)
+        nodeCount += InternalNodeCount(leaves.size());
     if (nodeCount > Node::kInvalidIndex)
         return false;
 
     MeshletHierarchy hierarchy;
-    hierarchy.nodes.reserve(static_cast<size_t>(nodeCount));
+    hierarchy.nodes.resize(static_cast<size_t>(nodeCount));
     hierarchy.lodRoots.reserve(leaves.size());
+    NodeWriter writer{hierarchy.nodes, mergeLODs};
     std::vector<uint32_t> indices;
     for (const auto& level : leaves)
     {
         indices.resize(level.size());
         std::iota(indices.begin(), indices.end(), 0u);
-        const uint32_t root = BuildSubtree(level, indices, hierarchy.nodes);
+        const uint32_t root = BuildSubtree(level, indices, writer);
         if (root == Node::kInvalidIndex)
             return false;
         hierarchy.lodRoots.push_back(root);
     }
+    if (mergeLODs && !hierarchy.lodRoots.empty())
+    {
+        hierarchy.rootIndex = BuildSubtree({}, hierarchy.lodRoots, writer);
+        if (hierarchy.rootIndex != 0)
+            return false;
+    }
+    if (writer.written != hierarchy.nodes.size())
+        return false;
     outHierarchy = std::move(hierarchy);
     return true;
+}
+} // namespace
+
+bool MeshletBuilder::BuildHierarchyByLOD(const MeshletFileData& data, MeshletHierarchy& outHierarchy)
+{
+    return BuildTrees(data, outHierarchy, false);
+}
+
+bool MeshletBuilder::BuildHierarchy(const MeshletFileData& data, MeshletHierarchy& outHierarchy)
+{
+    return BuildTrees(data, outHierarchy, true);
 }
 
 NS_RENDERSYSTEM_END

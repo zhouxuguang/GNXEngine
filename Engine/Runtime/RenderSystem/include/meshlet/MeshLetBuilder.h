@@ -161,6 +161,10 @@ public:
     // 只重排临时叶节点索引，保留原始页表和切片。失败时保留原输出。
     static bool BuildHierarchyByLOD(const MeshletFileData& data, MeshletHierarchy& outHierarchy);
 
+    // §4.5.3.2 从分页结果构建总 BVH。按逻辑 LOD 顺序合并各层根，不再做空间排序。
+    // 非空时总根位于 nodes[0]，父节点排在子节点之前。失败时保留原输出。
+    static bool BuildHierarchy(const MeshletFileData& data, MeshletHierarchy& outHierarchy);
+
 private:
     void GroupLastLOD(struct MeshletFileData& data);
 

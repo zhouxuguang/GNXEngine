@@ -168,11 +168,12 @@ static_assert(sizeof(MeshletHierarchyNode) == 80 && alignof(MeshletHierarchyNode
 static_assert(offsetof(MeshletHierarchyNode, childNodeIndices) == 48);
 static_assert(offsetof(MeshletHierarchyNode, numClusters) == 76 && offsetof(MeshletHierarchyNode, requestPageCount) == 78);
 
-// §4.5.3.1 每个逻辑 LOD 独立建树，所有根和子节点都用同一数组的全局下标。
+// §4.5.3 所有根和子节点都使用同一数组的全局下标。合并后仍保留各层入口。
 struct MeshletHierarchy
 {
     std::vector<MeshletHierarchyNode> nodes;
     std::vector<uint32_t> lodRoots; // lodRoots[0] 对应最细层，单切片的根本身就是叶节点。
+    uint32_t rootIndex = MeshletHierarchyNode::kInvalidIndex; // 非空总树为 0，空输入或仅分层时无效。
 };
 
 // -----------------------------------------------------------------------
