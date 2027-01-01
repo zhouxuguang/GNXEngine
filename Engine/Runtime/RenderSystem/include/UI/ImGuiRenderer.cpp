@@ -327,8 +327,10 @@ bool ImGuiRenderer::EnsureVertexCapacity(uint32_t vertexCount)
         return true;
     }
 
-    uint32_t capacity = std::max(vertexCount, mVertexCapacity ? mVertexCapacity * 2 : 4096u);
-    capacity = std::max(capacity, 4096u);
+    constexpr uint32_t maxVertices = UINT32_MAX / (sizeof(float) * 2);
+    if (vertexCount > maxVertices)
+        return false;
+    const uint32_t capacity = std::min(maxVertices, std::max(vertexCount, mVertexCapacity ? mVertexCapacity * 2 : 4096u));
 
     const uint32_t posBytes   = capacity * sizeof(float) * 2;
     const uint32_t uvBytes    = capacity * sizeof(float) * 2;
@@ -642,17 +644,11 @@ void ImGuiRenderer::ExpandDrawData()
         return;
     }
 
-    uint32_t totalVertices = 0;
-    for (int i = 0; i < drawData->CmdLists.Size; ++i)
-    {
-        totalVertices += (uint32_t)drawData->CmdLists[i]->VtxBuffer.Size;
-    }
-    if (totalVertices == 0)
+    // 下方按索引展开为非索引绘制，每个索引都要上传一个顶点，包括复用的顶点。
+    if (drawData->TotalIdxCount <= 0 || !EnsureVertexCapacity(uint32_t(drawData->TotalIdxCount)))
     {
         return;
     }
-
-    EnsureVertexCapacity(totalVertices);
 
     const float scale = std::max(mDPIScale, 1.0f);
     const float clipW = (float)mWidth;
