@@ -25,6 +25,9 @@ public:
     bool ValidateUpload(const RenderSystem::MeshletFileData& data, const MeshletLOD::BVHLayout& layout);
     bool RecordQueueReadback(const RenderCore::CommandBufferPtr& command, uint32_t instanceCount) const;
     bool ValidateQueues(uint32_t instanceCount) const;
+    bool RecordResultReadback(const RenderCore::CommandBufferPtr& command, uint32_t instanceCount) const;
+    bool ValidateResult(const RenderSystem::MeshletFileData& data, uint32_t instanceCount,
+                        std::vector<MeshletLOD::CandidatePart>& expected, uint32_t& taskCount) const;
 
 private:
     struct NodeTask { uint32_t instanceIndex, nodeIndex; };
@@ -60,5 +63,5 @@ private:
     RenderCore::RCBufferPtr mHierarchyNodes, mNodePadding;
     RenderCore::RCBufferPtr mLeaves, mLinks;
     RenderCore::RCBufferPtr mNodeQueues[2], mCandidateParts, mQueueState, mIndirectArgs;
-    RenderCore::RCBufferPtr mNodeReadback, mPaddingReadback, mQueueReadback;
+    RenderCore::RCBufferPtr mNodeReadback, mPaddingReadback, mQueueReadback, mResultReadback;
 };

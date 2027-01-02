@@ -536,6 +536,8 @@ bool MeshletFrameWork::RenderScene()
         copy->CopyBuffer(mFeedback, 0, mReadback, 0, bytes);
         copy->EndEncode();
     }
+    if (mOptions.validate && !mGpuCull.RecordResultReadback(command, gpuParams.instanceCount))
+        return false;
     command->PresentFrameBuffer();
 
     if (mParams.capture == Capture::Counts)

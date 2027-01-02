@@ -14,7 +14,8 @@ namespace
 constexpr uint32_t GridFrame = 9;
 constexpr uint32_t FirstImage = GridFrame + 2;
 constexpr uint32_t FirstBVH = FirstImage + 6;
-constexpr uint32_t BasicFrames = FirstBVH + 4 * 2;
+constexpr uint32_t HiddenFrame = FirstBVH + 4 * 2;
+constexpr uint32_t BasicFrames = HiddenFrame + 1;
 constexpr float Distances[] = {1, 2, 3, 4, 8, 12};
 constexpr float Thresholds[] = {0.25f, 0.5f, 1, 2, 4};
 constexpr uint32_t SweepFrames = 191 * std::size(Thresholds);
@@ -63,10 +64,11 @@ Sample ValidationSample(uint32_t frame, float extent)
 std::vector<uint32_t> CheckedSelection(const MeshletLOD::MeshletFileData& data, const MeshletLOD::BVHLayout& layout,
                                       const MeshletLOD::Params& p, std::span<const MeshletLOD::Instance> instances,
                                       const MeshletLOD::Camera& view, uint32_t frame,
-                                      MeshletLOD::TraversalStats* stats = nullptr)
+                                      MeshletLOD::TraversalStats* stats = nullptr,
+                                      std::vector<MeshletLOD::CandidatePart>* candidates = nullptr)
 {
     const auto reference = MeshletLOD::Reference(data, p, instances, view);
-    auto bvh = MeshletLOD::TraverseBVH(data, layout, p, instances, view, nullptr, stats);
+    auto bvh = MeshletLOD::TraverseBVH(data, layout, p, instances, view, nullptr, stats, candidates);
     const auto diff = MeshletLOD::SelectionDifference(p, reference, bvh);
     if (!diff.empty())
     {
@@ -164,9 +166,9 @@ void MeshletFrameWork::ConfigureValidationFrame()
     mShowPanel = frame < FirstImage;
     mImageName = nullptr;
     mParams.capture = MeshletLOD::Capture::Selection;
-    mParams.frustumCull = frame == GridFrame + 1;
+    mParams.frustumCull = frame == GridFrame + 1 || frame == HiddenFrame;
     mParams.mode = frame == 7 || frame == GridFrame + 1 ? ViewMode::BVH : MeshletLOD::Params{}.mode;
-    if (frame >= FirstImage && frame < BasicFrames)
+    if (frame >= FirstImage && frame < HiddenFrame)
     {
         // Identical geometry, different shading. Verify the actual RGBA8 attachment
         // independently of the mask written by the mesh shader.
@@ -197,13 +199,22 @@ void MeshletFrameWork::ConfigureValidationFrame()
         }
     }
     mParams.threshold = s.threshold;
-    camera->LookAt(center + s.offset, center, {0, 1, 0});
+    // Turn completely away after a non-empty frame to catch stale draws and counters.
+    if (frame == HiddenFrame)
+        s.offset = Vector3f(0, 0, mExtent * 4);
+    const auto target = frame == HiddenFrame ? center + s.offset * 2.f : center;
+    camera->LookAt(center + s.offset, target, {0, 1, 0});
     camera->SetLens(s.fov, CaptureWidth, CaptureHeight, s.nearZ, std::max(1000.0f, 100 * mExtent));
 }
 
 bool MeshletFrameWork::CompareSelection(std::span<const uint32_t> actual)
 {
-    const auto expected = CheckedSelection(mData, GetBVHLayout(), mParams, mInstances, CurrentCamera(), mValidationFrame);
+    std::vector<MeshletLOD::CandidatePart> candidates;
+    const auto expected = CheckedSelection(mData, GetBVHLayout(), mParams, mInstances, CurrentCamera(),
+                                           mValidationFrame, nullptr, mOptions.validate ? &candidates : nullptr);
+    uint32_t bvhTasks = 0;
+    if (mOptions.validate && !mGpuCull.ValidateResult(mData, mParams.instanceCount, candidates, bvhTasks))
+        return false;
     if (expected.empty())
         return false;
     const auto diff = MeshletLOD::SelectionDifference(mParams, expected, actual);
@@ -230,9 +241,11 @@ bool MeshletFrameWork::CompareSelection(std::span<const uint32_t> actual)
     if (mValidationFrame >= BasicFrames && levels > 1)
         ++mMixedFrames;
     if (mOptions.validate && mValidationFrame < BasicFrames)
-        std::printf("frame=%u instances=%u cull=%u threshold=%.2f clusters=%llu triangles=%llu levels=%u ids=match queueInit=match\n",
+        std::printf("frame=%u instances=%u cull=%u threshold=%.2f clusters=%llu triangles=%llu levels=%u "
+                    "ids=match queueInit=match candidates=%zu bvhTasks=%u tasks=%u args=match\n",
                     mValidationFrame, n, mParams.frustumCull, mParams.threshold,
-                    (unsigned long long)mTotals.clusters, (unsigned long long)mTotals.triangles, levels);
+                    (unsigned long long)mTotals.clusters, (unsigned long long)mTotals.triangles, levels,
+                    candidates.size(), bvhTasks, mOptions.direct ? n * mParams.taskCount : bvhTasks);
     return true;
 }
 

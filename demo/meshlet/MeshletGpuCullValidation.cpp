@@ -24,8 +24,12 @@ bool MeshletGpuCull::RecordUploadReadback(const RenderDevicePtr& device, const C
     if (bytes > UINT32_MAX)
         return false;
     mQueueReadback = device->CreateBuffer(RCBufferDesc(uint32_t(bytes), RCBufferUsage::TransferDst, StorageModeShared));
-    if (!mNodeReadback || !mNodeReadback->IsValid() || !mPaddingReadback || !mPaddingReadback->IsValid() ||
-        !mQueueReadback || !mQueueReadback->IsValid())
+    const uint64_t resultBytes = sizeof(QueueState) + uint64_t(mIndirectArgs->GetSize()) + mCandidateParts->GetSize();
+    if (resultBytes > UINT32_MAX)
+        return false;
+    mResultReadback = device->CreateBuffer(RCBufferDesc(uint32_t(resultBytes), RCBufferUsage::TransferDst, StorageModeShared));
+    if (!mResultReadback || !mResultReadback->IsValid() || !mNodeReadback || !mNodeReadback->IsValid() ||
+        !mPaddingReadback || !mPaddingReadback->IsValid() || !mQueueReadback || !mQueueReadback->IsValid())
         return false;
 
     command->ResourceBarrier(mHierarchyNodes, ResourceAccessType::TransferSrc);
@@ -141,4 +145,123 @@ bool MeshletGpuCull::ValidateQueues(uint32_t instanceCount) const
     }
     mQueueReadback->Unmap();
     return match;
+}
+
+bool MeshletGpuCull::RecordResultReadback(const CommandBufferPtr& command, uint32_t instanceCount) const
+{
+    if (!command || !mResultReadback || instanceCount > mMaxInstances)
+        return false;
+    const uint32_t capacity = instanceCount * mParts;
+    const uint32_t batches = mGrid.Batches(capacity);
+    command->ResourceBarrier(mQueueState, ResourceAccessType::TransferSrc);
+    command->ResourceBarrier(mIndirectArgs, ResourceAccessType::TransferSrc);
+    command->ResourceBarrier(mCandidateParts, ResourceAccessType::TransferSrc);
+    auto copy = command->CreateBlitEncoder();
+    if (!copy)
+        return false;
+    copy->CopyBuffer(mQueueState, 0, mResultReadback, 0, sizeof(QueueState));
+    copy->CopyBuffer(mIndirectArgs, 0, mResultReadback, sizeof(QueueState), batches * sizeof(DrawMeshTasksIndirectCommand));
+    if (capacity)
+        copy->CopyBuffer(mCandidateParts, 0, mResultReadback, sizeof(QueueState) + mIndirectArgs->GetSize(),
+                         capacity * sizeof(MeshletLOD::CandidatePart));
+    copy->EndEncode();
+    return true;
+}
+
+bool MeshletGpuCull::ValidateResult(const RenderSystem::MeshletFileData& data, uint32_t instanceCount,
+                                    std::vector<MeshletLOD::CandidatePart>& expected, uint32_t& taskCount) const
+{
+    if (!mResultReadback || instanceCount > mMaxInstances)
+        return false;
+    const auto* bytes = static_cast<const uint8_t*>(mResultReadback->Map());
+    if (!bytes)
+        return false;
+    QueueState state;
+    std::memcpy(&state, bytes, sizeof(state));
+    const uint32_t count = state.candidateCount;
+    const uint32_t capacity = instanceCount * mParts;
+    taskCount = state.drawCount;
+    bool ok = !state.overflow && !state.nodeCounts[mPasses & 1] && count <= capacity && count == expected.size() &&
+              taskCount <= count && state.compactCount <= taskCount;
+    if (!ok)
+        std::fprintf(stderr, "GPU BVH candidates=%u expected=%zu overflow=%u pending=%u\n",
+                     count, expected.size(), state.overflow, state.nodeCounts[mPasses & 1]);
+    for (uint32_t i = 0; ok && i < mGrid.Batches(capacity); ++i)
+    {
+        DrawMeshTasksIndirectCommand args;
+        std::memcpy(&args, bytes + sizeof(state) + i * sizeof(args), sizeof(args));
+        const uint32_t tasks = mGrid.Tasks(taskCount, i);
+        const uint32_t groupsX = mGrid.guardEmpty && !tasks ? 1 : std::min(tasks, mGrid.width);
+        ok = args.groupCountX == groupsX &&
+             args.groupCountY == mGrid.Rows(tasks) && args.groupCountZ == 1;
+        if (!ok)
+            std::fprintf(stderr, "GPU BVH batch %u: got=(%u,%u,%u) expected=(%u,%u,1)\n",
+                         i, args.groupCountX, args.groupCountY, args.groupCountZ,
+                         groupsX, mGrid.Rows(tasks));
+    }
+    std::vector<MeshletLOD::CandidatePart> actual;
+    if (ok && count)
+    {
+        actual.resize(count);
+        std::memcpy(actual.data(), bytes + sizeof(state) + mIndirectArgs->GetSize(), count * sizeof(actual.front()));
+    }
+    mResultReadback->Unmap();
+    if (!ok)
+        return false;
+
+    std::sort(expected.begin(), expected.end());
+    // The GPU keeps rejected parts after the draw range for this independent check.
+    if (instanceCount == 1 && mParts <= 2048 && mGrid.Batches(capacity) <= 64)
+    {
+        std::vector<bool> refined(data.groups.size(), false);
+        for (const auto& p : expected)
+            refined[data.groupParts[p.groupPartIndex].groupIndex] = true;
+        // Mirror the mesh-output guard in MeshletBuildIndirectArgs.shader.
+        constexpr uint32_t meshBlock = 1024, maxMeshesPerTask = 32;
+        uint32_t upper = 0, draws = 0, compact = 0;
+        for (const auto& p : expected)
+        {
+            const auto& part = data.groupParts[p.groupPartIndex];
+            const uint32_t before = upper;
+            for (uint32_t j = 0; j < part.meshletCount; ++j)
+            {
+                const auto g = data.clusters[part.firstMeshlet + j].generatedByGroup;
+                upper += g == RenderSystem::kInvalidMeshletGroup || !refined[g];
+            }
+            if (upper == before)
+                continue;
+            if (draws >= taskCount || actual[draws++] != p)
+            {
+                std::fprintf(stderr, "GPU BVH draw order mismatch at part %u\n", p.groupPartIndex);
+                return false;
+            }
+            if (!mGrid.guardEmpty || upper <= meshBlock - maxMeshesPerTask)
+                compact = draws;
+        }
+        if (mGrid.guardEmpty && upper > meshBlock * 3 / 2)
+            compact = 0;
+        if (draws != taskCount || compact != state.compactCount)
+        {
+            std::fprintf(stderr, "GPU BVH draw / compact counts %u/%u, expected %u/%u\n",
+                         taskCount, state.compactCount, draws, compact);
+            return false;
+        }
+    }
+    else if (count != taskCount)
+        return false;
+
+    // Compare the complete multiset, including leaves that will issue no tasks.
+    std::sort(actual.begin(), actual.end());
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto& part = actual[i];
+        if (part.instanceIndex >= instanceCount || part.groupPartIndex >= mParts ||
+            part != expected[i] || (i && part == actual[i - 1]))
+        {
+            std::fprintf(stderr, "GPU BVH candidate %u: got=(%u,%u) expected=(%u,%u)\n", i,
+                         part.instanceIndex, part.groupPartIndex, expected[i].instanceIndex, expected[i].groupPartIndex);
+            return false;
+        }
+    }
+    return true;
 }
