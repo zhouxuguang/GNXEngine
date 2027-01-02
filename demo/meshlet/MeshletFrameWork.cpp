@@ -44,7 +44,11 @@ void MeshletFrameWork::Initlize()
 
     // On UHD 630, object grids above 1024 can finish without launching any mesh groups.
     const auto backend = mRenderDevice->GetRenderDeviceType();
+    const auto& features = mRenderDevice->GetFeatures();
     const bool intelMetal = backend == RenderDeviceType::METAL && mRenderDevice->GetFeatures().deviceInfo.vendorName == "Intel";
+    const auto& limits = features.limits;
+    mGrid = MeshletLOD::MakeTaskGrid(limits.maxTaskWorkGroupCount[0], limits.maxTaskWorkGroupCount[1],
+                                     limits.maxTaskWorkGroupTotalCount);
     constexpr uint32_t intelTaskLimit = 1024;
     mOptions.singleOnly = mOptions.singleOnly || intelMetal;
     if (intelMetal && tasks.size() > intelTaskLimit)
@@ -77,7 +81,8 @@ void MeshletFrameWork::Initlize()
         return Fail("Failed to create the meshlet buffers or pipeline");
 
     // Size traversal by simultaneous instances, excluding the separate single-model slot.
-    if (!mGpuCull.Init(mRenderDevice, mData, GetBVHLayout(), mOptions.singleOnly ? 1 : GridInstances))
+    if (!mGpuCull.Init(mRenderDevice, mData, GetBVHLayout(), mOptions.singleOnly ? 1 : GridInstances,
+                       mGrid, mLeavesSSBO, mLinksSSBO))
     {
         if (mOptions.validate)
             return Fail("Failed to initialize GPU BVH resources");

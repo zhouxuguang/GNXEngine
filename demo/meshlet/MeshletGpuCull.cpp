@@ -11,8 +11,11 @@ using namespace RenderCore;
 
 namespace
 {
-struct CandidatePart { uint32_t instanceIndex, groupPartIndex; };
-static_assert(sizeof(CandidatePart) == 8);
+struct TraversalParams
+{
+    uint32_t readQueue, queueCapacity, partCapacity, batchSize;
+};
+static_assert(sizeof(TraversalParams) == 16);
 static_assert(sizeof(DrawMeshTasksIndirectCommand) == 12);
 static_assert(offsetof(MeshletLOD::Params, instanceCount) == 0);
 
@@ -33,10 +36,13 @@ float MeshletGpuCull::ConservativePadding(double radius)
 }
 
 bool MeshletGpuCull::Init(const RenderDevicePtr& device, const RenderSystem::MeshletFileData& data,
-                          const MeshletLOD::BVHLayout& layout, uint32_t maxInstances)
+                          const MeshletLOD::BVHLayout& layout, uint32_t maxInstances, MeshletLOD::TaskGrid grid,
+                          const RCBufferPtr& leaves, const RCBufferPtr& links)
 {
     const auto& nodes = data.hierarchy.nodes;
-    if (!device || !maxInstances || nodes.empty() || data.hierarchy.rootIndex != 0 ||
+    if (!device || !maxInstances || !grid.width || !grid.batchSize || !leaves || !links ||
+        grid.batchSize % grid.width || (grid.guardEmpty && grid.batchSize != grid.width) ||
+        nodes.empty() || layout.layers.empty() || data.hierarchy.rootIndex != 0 ||
         nodes.size() != layout.nodes.size())
         return false;
 
@@ -51,13 +57,19 @@ bool MeshletGpuCull::Init(const RenderDevicePtr& device, const RenderSystem::Mes
     const uint32_t nodeBytes = BufferBytes(nodes.size(), sizeof(RenderSystem::MeshletHierarchyNode), limit);
     const uint32_t paddingBytes = BufferBytes(nodes.size(), sizeof(float), limit);
     const uint32_t queueBytes = BufferBytes(queueCapacity, sizeof(NodeTask), limit);
-    const uint32_t partBytes = BufferBytes(partCapacity, sizeof(CandidatePart), limit);
+    const uint32_t partBytes = BufferBytes(partCapacity, sizeof(MeshletLOD::CandidatePart), limit);
     if (!nodeBytes || !paddingBytes || !queueBytes || !partBytes)
     {
         std::fprintf(stderr, "Meshlet BVH buffers exceed storage range: nodes=%zu width=%zu parts=%zu instances=%u limit=%u\n",
                      nodes.size(), widest, data.groupParts.size(), maxInstances, limit);
         return false;
     }
+
+    const uint32_t batches = grid.Batches(uint32_t(partCapacity));
+    const uint32_t argBytes = BufferBytes(std::max(2u, batches), sizeof(DrawMeshTasksIndirectCommand), limit);
+    // All three backends allow at least 65535 groups per compute dimension.
+    if (!argBytes || batches > 64u * 65535u)
+        return false;
 
     std::vector<float> padding;
     padding.reserve(layout.nodes.size());
@@ -80,17 +92,35 @@ bool MeshletGpuCull::Init(const RenderDevicePtr& device, const RenderSystem::Mes
 
     // Publish only a complete set. Shared handles release partial allocations on failure.
     MeshletGpuCull next;
-    const auto shader = RenderSystem::LoadShaderAsset("MeshShader/MeshletCullInit");
-    if (!shader.computeShader)
-        return false;
-    next.mInitPipeline = device->CreateComputePipeline(*shader.computeShader);
-    if (!next.mInitPipeline)
+    auto load = [&](const char* name) -> ComputePipelinePtr {
+        auto shader = RenderSystem::LoadShaderAsset(name);
+        return shader.computeShader ? device->CreateComputePipeline(*shader.computeShader) : nullptr;
+    };
+    next.mInitPipeline = load("MeshShader/MeshletCullInit");
+    next.mNodePipeline = load("MeshShader/MeshletNodeCull");
+    next.mArgsPipeline = load("MeshShader/MeshletBuildIndirectArgs");
+    if (!next.mInitPipeline || !next.mNodePipeline || !next.mArgsPipeline)
         return false;
     uint32_t y = 0, z = 0;
     next.mInitPipeline->GetThreadGroupSizes(next.mInitThreads, y, z);
     if (!next.mInitThreads || y != 1 || z != 1)
         return false;
     next.mMaxInstances = maxInstances;
+    // MeshletNodeCull handles one root and its next three levels per pass.
+    next.mPasses = 1 + (uint32_t(layout.layers.size()) - 1) / 4;
+    next.mParts = uint32_t(data.groupParts.size());
+    next.mGrid = grid;
+    next.mLeaves = leaves;
+    next.mLinks = links;
+    for (uint32_t mode = 0; mode < 3; ++mode)
+    {
+        const TraversalParams params{mode, uint32_t(queueCapacity), uint32_t(partCapacity), grid.batchSize};
+        auto& ubo = next.mTraversal[mode];
+        ubo = device->CreateUniformBufferWithSize(sizeof(params));
+        if (!ubo)
+            return false;
+        ubo->SetData(&params, 0, sizeof(params));
+    }
 
     constexpr auto src = RCBufferUsage::TransferSrc;
     constexpr auto validationTransfers = src | RCBufferUsage::TransferDst;
@@ -100,7 +130,7 @@ bool MeshletGpuCull::Init(const RenderDevicePtr& device, const RenderSystem::Mes
         !create(next.mNodeQueues[1], "Meshlet_NodeQueueB", queueBytes) ||
         !create(next.mCandidateParts, "Meshlet_CandidateParts", partBytes, src) ||
         !create(next.mQueueState, "Meshlet_QueueState", sizeof(QueueState), validationTransfers) ||
-        !create(next.mIndirectArgs, "Meshlet_IndirectArgs", sizeof(DrawMeshTasksIndirectCommand),
+        !create(next.mIndirectArgs, "Meshlet_IndirectArgs", argBytes,
                 RCBufferUsage::IndirectBuffer | validationTransfers))
         return false;
 
@@ -133,5 +163,76 @@ bool MeshletGpuCull::InitQueues(const CommandBufferPtr& command, const UniformBu
     const uint32_t groups = instanceCount ? 1 + (instanceCount - 1) / mInitThreads : 1;
     encoder->Dispatch(groups, 1, 1);
     encoder->EndEncode();
+    return true;
+}
+
+bool MeshletGpuCull::BuildArgs(const CommandBufferPtr& command, const UniformBufferPtr& params,
+                               uint32_t mode, uint32_t groups) const
+{
+    command->ResourceBarrier(mCandidateParts, ResourceAccessType::ComputeShaderWrite);
+    command->ResourceBarrier(mQueueState, ResourceAccessType::ComputeShaderWrite);
+    command->ResourceBarrier(mIndirectArgs, ResourceAccessType::ComputeShaderWrite);
+    auto encoder = command->CreateComputeEncoder();
+    if (!encoder)
+        return false;
+    encoder->SetComputePipeline(mArgsPipeline);
+    encoder->SetStorageBuffer("CandidateParts", mCandidateParts);
+    encoder->SetStorageBuffer("LodLeaves", mLeaves);
+    encoder->SetStorageBuffer("ClusterLinks", mLinks);
+    encoder->SetUniformBuffer("cbMeshletParams", params);
+    encoder->SetUniformBuffer("cbTraversal", mTraversal[mode]);
+    encoder->SetStorageBuffer("QueueState", mQueueState);
+    encoder->SetStorageBuffer("IndirectArgs", mIndirectArgs);
+    encoder->Dispatch(groups, 1, 1);
+    encoder->EndEncode();
+    command->ResourceBarrier(mIndirectArgs, ResourceAccessType::IndirectCommandRead);
+    return true;
+}
+
+bool MeshletGpuCull::Traverse(const CommandBufferPtr& command, const UniformBufferPtr& params,
+                              const UniformBufferPtr& camera, const RCBufferPtr& instances,
+                              uint32_t instanceCount) const
+{
+    if (!command || !camera || !params || !instances || !IsReady() || instanceCount > mMaxInstances)
+        return false;
+    const float color[] = {0.1f, 0.8f, 0.6f, 1.0f};
+    SCOPED_DEBUGMARKER_EVENT(command, "MeshletBVH", color);
+    for (uint32_t pass = 0; pass < mPasses; ++pass)
+    {
+        const uint32_t read = pass & 1;
+        // Initialization already produced the root dispatch and cleared queue B.
+        if (pass == 0)
+            command->ResourceBarrier(mIndirectArgs, ResourceAccessType::IndirectCommandRead);
+        else if (!BuildArgs(command, params, read, 1))
+            return false;
+        command->ResourceBarrier(mNodeQueues[read], ResourceAccessType::ComputeShaderRead);
+        command->ResourceBarrier(mNodeQueues[1 - read], ResourceAccessType::ComputeShaderWrite);
+        command->ResourceBarrier(mQueueState, ResourceAccessType::ComputeShaderWrite);
+        command->ResourceBarrier(mCandidateParts, ResourceAccessType::ComputeShaderWrite);
+        auto encoder = command->CreateComputeEncoder();
+        if (!encoder)
+            return false;
+        encoder->SetComputePipeline(mNodePipeline);
+        encoder->SetUniformBuffer("cbPerCamera", camera);
+        encoder->SetUniformBuffer("cbMeshletParams", params);
+        encoder->SetUniformBuffer("cbTraversal", mTraversal[read]);
+        encoder->SetStorageBuffer("Instances", instances);
+        encoder->SetStorageBuffer("HierarchyNodes", mHierarchyNodes);
+        encoder->SetStorageBuffer("NodePadding", mNodePadding);
+        encoder->SetStorageBuffer("InputQueue", mNodeQueues[read]);
+        encoder->SetStorageBuffer("OutputQueue", mNodeQueues[1 - read]);
+        encoder->SetStorageBuffer("QueueState", mQueueState);
+        encoder->SetStorageBuffer("CandidateParts", mCandidateParts);
+        const bool ok = encoder->DispatchIndirect(mIndirectArgs, sizeof(DrawMeshTasksIndirectCommand));
+        encoder->EndEncode();
+        if (!ok)
+            return false;
+    }
+
+    const uint32_t batches = mGrid.Batches(instanceCount * mParts);
+    if (!BuildArgs(command, params, 2, (batches + 63) / 64))
+        return false;
+    command->ResourceBarrier(mCandidateParts, ResourceAccessType::ShaderRead);
+    command->ResourceBarrier(mQueueState, ResourceAccessType::ShaderRead);
     return true;
 }

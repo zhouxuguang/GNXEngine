@@ -62,6 +62,7 @@ private:
     RenderCore::GraphicsPipelinePtr mMeshPipeline;
     RenderCore::RCBufferPtr mMeshletDescSSBO, mMeshletVertsSSBO, mMeshletTriSSBO, mVertexPosSSBO;
     RenderCore::RCBufferPtr mLinksSSBO, mGroupsSSBO, mLeavesSSBO, mInstanceSSBO;
+    MeshletLOD::TaskGrid mGrid{};
     RenderCore::UniformBufferPtr mParamsUBO;
     RenderCore::RCBufferPtr mFeedback, mReadback, mClearBuffer;
     RenderCore::CommandBufferPtr mPendingStats;
