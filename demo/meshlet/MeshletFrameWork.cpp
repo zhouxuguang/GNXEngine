@@ -50,7 +50,10 @@ void MeshletFrameWork::Initlize()
                                      limits.maxTaskWorkGroupTotalCount);
     if (intelMetal)
     {
-        mGrid.width = mGrid.batchSize = std::min(mGrid.width, 1024u);
+        // MeshletDemo reserves every eighth mesh group on Intel. Keep the
+        // padded output of a whole draw within the UHD 630's 32K mesh groups.
+        constexpr uint32_t meshGroupsPerTask = ((kMeshletMaxGroupSize + 6u) / 7u) * 8u;
+        mGrid.width = mGrid.batchSize = std::min(mGrid.width, 32768u / meshGroupsPerTask);
         mGrid.guardEmpty = true;
         mOptions.singleOnly = true;
     }

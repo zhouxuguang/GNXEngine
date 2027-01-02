@@ -58,6 +58,7 @@ struct Payload
 {
     uint CullBackfaces;
     uint InstanceIndex;
+    uint MeshletCount;
     uint MeshletIndices[AS_GROUP_SIZE];
     uint LodIndex;
     float PixelErrors[AS_GROUP_SIZE];
@@ -149,16 +150,15 @@ void TS(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
         sPayload.MeshletIndices[index] = id;
         sPayload.PixelErrors[index] = error;
     }
-    // A batch with no mesh invocations can reuse stale output on Intel Metal.
-    // Its last task supplies an empty mesh with no geometry or feedback writes.
-    if (guard && n == 0)
-    {
-        if (gtid == 0)
-            sPayload.MeshletIndices[0] = INVALID_GROUP;
-        n = 1;
-    }
+    if (gtid == 0)
+        sPayload.MeshletCount = n;
     GroupMemoryBarrierWithGroupSync();
-    DispatchMesh(n, 1, 1, sPayload);
+
+    // Intel UHD 630 can drop raster output at 1024-mesh-group boundaries even
+    // when every invocation runs. Keep the last slot of each eight empty.
+    // A completely empty batch also needs one invocation to retire stale output.
+    uint groups = (gTaskFlags & GUARD_EMPTY) != 0 ? ((n + 6u) / 7u) * 8u : n;
+    DispatchMesh(guard && n == 0 ? 1u : groups, 1, 1, sPayload);
 }
 
 float3 IdColor(uint id)
@@ -214,10 +214,14 @@ void MS(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
         out indices uint3 triangles[124],
         out vertices MeshOutput vertices[64])
 {
-    uint id = payload.MeshletIndices[gid];
+    bool guarded = (gTaskFlags & GUARD_EMPTY) != 0;
+    uint index = guarded ? gid - gid / 8u : gid;
+    bool valid = index < payload.MeshletCount && (!guarded || gid % 8u != 7u);
+    if (!valid)
+        index = 0;
+    uint id = valid ? payload.MeshletIndices[index] : 0;
     uint instanceIndex = payload.InstanceIndex;
-    bool valid = id != INVALID_GROUP;
-    Meshlet m = Meshlets[valid ? id : 0];
+    Meshlet m = Meshlets[id];
     float4 view = 0, clip = 0;
     bool cullBackfaces = valid && payload.CullBackfaces != 0;
     if (valid && gtid < m.VertexCount)
@@ -284,7 +288,7 @@ void MS(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
         triangles[slot] = uint3(packed, packed >> 8, packed >> 16) & 255u;
     }
 
-    float3 color = DebugColor(id, payload.LodIndex, payload.PixelErrors[gid], instanceIndex);
+    float3 color = DebugColor(id, payload.LodIndex, payload.PixelErrors[index], instanceIndex);
     if (gtid < m.VertexCount && total != 0)
     {
         vertices[gtid].Position = clip;
