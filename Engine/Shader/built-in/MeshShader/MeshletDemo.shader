@@ -56,6 +56,7 @@ struct MeshOutput
 
 struct Payload
 {
+    uint CullBackfaces;
     uint InstanceIndex;
     uint MeshletIndices[AS_GROUP_SIZE];
     uint LodIndex;
@@ -95,6 +96,7 @@ void TS(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     {
         sVisibleMask = 0;
         sRange = uint2(0, 0);
+        sPayload.CullBackfaces = 0;
         sPayload.InstanceIndex = 0;
         sPayload.LodIndex = 0;
         if (taskIndex < count)
@@ -105,6 +107,7 @@ void TS(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
             else
                 task = uint2(taskIndex / gTaskCount, taskIndex % gTaskCount);
             LodLeaf leaf = LodLeaves[task.y];
+            sPayload.CullBackfaces = useBVH && taskIndex < QueueState[COMPACT_COUNT] ? 1 : 0;
             sPayload.InstanceIndex = task.x;
             // The BVH already applied the parent error test at the leaf.
             if (useBVH || ProjectGroupError(leaf.GroupIndex, Instances[gFirstInstance + task.x]) > gPixelThreshold)
@@ -190,8 +193,22 @@ float3 DebugColor(uint id, uint level, float error, uint instanceIndex)
     return IdColor(level + 2);
 }
 
+groupshared float3 sProjected[64];
+groupshared uint sAlive[4];
+
+// Only reject definite backfaces. Keep triangles intersecting the near plane
+// and allow for the rasterizer snapping both endpoints to subpixel positions.
+bool KeepTriangle(uint3 index)
+{
+    float3 a = sProjected[index.x], b = sProjected[index.y], c = sProjected[index.z];
+    float2 d = b.xy - a.xy, e = c.xy - a.xy;
+    float det = d.x * e.y - d.y * e.x;
+    float margin = 0.02 * dot(abs(d) + abs(e), 1.0.xx) + 0.001;
+    return min(a.z, min(b.z, c.z)) <= _ProjectionParams.y || det >= -margin;
+}
+
 [outputtopology("triangle")]
-[numthreads(128, 1, 1)]
+[numthreads(64, 1, 1)]
 void MS(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
         in payload Payload payload,
         out indices uint3 triangles[124],
@@ -201,7 +218,39 @@ void MS(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
     uint instanceIndex = payload.InstanceIndex;
     bool valid = id != INVALID_GROUP;
     Meshlet m = Meshlets[valid ? id : 0];
-    SetMeshOutputCounts(valid ? m.VertexCount : 0, valid ? m.TriangleCount : 0);
+    float4 view = 0, clip = 0;
+    bool cullBackfaces = valid && payload.CullBackfaces != 0;
+    if (valid && gtid < m.VertexCount)
+    {
+        Vertex vertex = Vertices[VertexIndices[m.VertexOffset + gtid]];
+        float4 pos = float4(vertex.Position[0], vertex.Position[1], vertex.Position[2], 1.0);
+        float4 world = mul(pos, Instances[gFirstInstance + instanceIndex].M);
+        view = mul(world, MATRIX_V);
+        clip = mul(view, MATRIX_P);
+        if (cullBackfaces)
+            sProjected[gtid] = float3(clip.xy * (0.5 * _ScreenParams.xy / max(clip.w, 1e-6)), clip.w);
+    }
+
+    uint total = valid ? m.TriangleCount : 0;
+    uint4 flags = 0, n = 0;
+    if (cullBackfaces)
+    {
+        if (gtid < 4)
+            sAlive[gtid] = 0;
+        GroupMemoryBarrierWithGroupSync();
+        for (uint tri = gtid; tri < m.TriangleCount; tri += 64)
+        {
+            uint packed = TriangleIndices[m.TriangleOffset + tri];
+            uint3 idx = uint3(packed, packed >> 8, packed >> 16) & 255u;
+            if (KeepTriangle(idx))
+                InterlockedOr(sAlive[tri / 32], 1u << (tri % 32));
+        }
+        GroupMemoryBarrierWithGroupSync();
+        flags = uint4(sAlive[0], sAlive[1], sAlive[2], sAlive[3]);
+        n = countbits(flags);
+        total = n.x + n.y + n.z + n.w;
+    }
+    SetMeshOutputCounts(total == 0 ? 0 : m.VertexCount, total);
     if (!valid)
         return;
 
@@ -219,20 +268,26 @@ void MS(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
         }
     }
 
-    if (gtid < m.TriangleCount)
+    for (uint t = gtid; t < m.TriangleCount; t += 64)
     {
-        uint packed = TriangleIndices[m.TriangleOffset + gtid];
-        triangles[gtid] = uint3(packed, packed >> 8, packed >> 16) & 255u;
+        uint slot = t;
+        if (cullBackfaces)
+        {
+            // Prefix counts retain the original order of surviving primitives.
+            uint word = t / 32, bit = 1u << (t % 32);
+            if ((flags[word] & bit) == 0)
+                continue;
+            slot = countbits(flags[word] & (bit - 1)) + (word > 0 ? n.x : 0)
+                   + (word > 1 ? n.y : 0) + (word > 2 ? n.z : 0);
+        }
+        uint packed = TriangleIndices[m.TriangleOffset + t];
+        triangles[slot] = uint3(packed, packed >> 8, packed >> 16) & 255u;
     }
 
     float3 color = DebugColor(id, payload.LodIndex, payload.PixelErrors[gid], instanceIndex);
-    if (gtid < m.VertexCount)
+    if (gtid < m.VertexCount && total != 0)
     {
-        Vertex vertex = Vertices[VertexIndices[m.VertexOffset + gtid]];
-        float4 pos = float4(vertex.Position[0], vertex.Position[1], vertex.Position[2], 1.0);
-        float4 world = mul(pos, Instances[gFirstInstance + instanceIndex].M);
-        float4 view = mul(world, MATRIX_V);
-        vertices[gtid].Position = mul(view, MATRIX_P);
+        vertices[gtid].Position = clip;
         vertices[gtid].ViewPosition = view.xyz;
         vertices[gtid].Color = float4(color, gShaded != 0 && gViewMode != 3 ? 1.0 : 0.0);
     }
