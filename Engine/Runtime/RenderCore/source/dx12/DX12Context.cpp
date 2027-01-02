@@ -730,6 +730,11 @@ void DX12DestroyContext(DX12Context& context)
     context.computeQueue.Reset();
     context.graphicsQueue.Reset();
 
+    context.drawIndirectSignatures.clear();
+    context.drawIndexedIndirectSignatures.clear();
+    context.dispatchMeshIndirectSignatures.clear();
+    context.dispatchIndirectSignatures.clear();
+
     if (context.allocator != nullptr)
     {
         context.allocator->Release();
@@ -739,6 +744,62 @@ void DX12DestroyContext(DX12Context& context)
     context.device.Reset();
     context.adapter.Reset();
     context.factory.Reset();
+}
+
+ID3D12CommandSignature* DX12Context::GetIndirectSignature(
+    D3D12_INDIRECT_ARGUMENT_TYPE argumentType,
+    uint32_t stride)
+{
+    if (!device || stride == 0)
+    {
+        return nullptr;
+    }
+
+    auto* cache = &drawIndirectSignatures;
+    if (argumentType == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED)
+    {
+        cache = &drawIndexedIndirectSignatures;
+    }
+    else if (argumentType == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH)
+    {
+        cache = &dispatchMeshIndirectSignatures;
+    }
+    else if (argumentType == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH)
+    {
+        cache = &dispatchIndirectSignatures;
+    }
+    else if (argumentType != D3D12_INDIRECT_ARGUMENT_TYPE_DRAW)
+    {
+        return nullptr;
+    }
+
+    std::lock_guard<std::mutex> lock(indirectSignatureMutex);
+    auto found = cache->find(stride);
+    if (found != cache->end())
+    {
+        return found->second.Get();
+    }
+
+    D3D12_INDIRECT_ARGUMENT_DESC argument = {};
+    argument.Type = argumentType;
+    D3D12_COMMAND_SIGNATURE_DESC desc = {};
+    desc.ByteStride = stride;
+    desc.NumArgumentDescs = 1;
+    desc.pArgumentDescs = &argument;
+
+    ComPtr<ID3D12CommandSignature> signature;
+    const HRESULT hr = device->CreateCommandSignature(
+        &desc, nullptr, IID_PPV_ARGS(&signature));
+    if (FAILED(hr))
+    {
+        LOG_ERROR("[DX12] CreateCommandSignature failed: type=%u stride=%u hr=0x%08X",
+                  (uint32_t)argumentType, stride, (uint32_t)hr);
+        return nullptr;
+    }
+
+    ID3D12CommandSignature* result = signature.Get();
+    cache->emplace(stride, std::move(signature));
+    return result;
 }
 
 NAMESPACE_RENDERCORE_END

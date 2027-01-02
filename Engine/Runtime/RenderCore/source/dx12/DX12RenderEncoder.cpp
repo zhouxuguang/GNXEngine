@@ -999,55 +999,6 @@ void DX12RenderEncoder::DrawIndexedInstancePrimitives(PrimitiveMode mode, int si
 
 namespace
 {
-ID3D12CommandSignature* GetIndirectSignature(
-    DX12Context* context,
-    D3D12_INDIRECT_ARGUMENT_TYPE argumentType,
-    uint32_t stride)
-{
-    if (!context || !context->device || stride == 0)
-    {
-        return nullptr;
-    }
-
-    auto* cache = &context->drawIndirectSignatures;
-    if (argumentType == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED)
-    {
-        cache = &context->drawIndexedIndirectSignatures;
-    }
-    else if (argumentType == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH)
-    {
-        cache = &context->dispatchMeshIndirectSignatures;
-    }
-
-    std::lock_guard<std::mutex> lock(context->indirectSignatureMutex);
-    auto found = cache->find(stride);
-    if (found != cache->end())
-    {
-        return found->second.Get();
-    }
-
-    D3D12_INDIRECT_ARGUMENT_DESC argument = {};
-    argument.Type = argumentType;
-    D3D12_COMMAND_SIGNATURE_DESC desc = {};
-    desc.ByteStride = stride;
-    desc.NumArgumentDescs = 1;
-    desc.pArgumentDescs = &argument;
-
-    ComPtr<ID3D12CommandSignature> signature;
-    const HRESULT hr = context->device->CreateCommandSignature(
-        &desc, nullptr, IID_PPV_ARGS(&signature));
-    if (FAILED(hr))
-    {
-        LOG_ERROR("[DX12] CreateCommandSignature failed: type=%u stride=%u hr=0x%08X",
-                  (uint32_t)argumentType, stride, (uint32_t)hr);
-        return nullptr;
-    }
-
-    ID3D12CommandSignature* result = signature.Get();
-    cache->emplace(stride, std::move(signature));
-    return result;
-}
-
 bool ValidateIndirectBuffer(const DX12RCBufferPtr& buffer, uint32_t offset,
                             uint32_t count, uint32_t stride, uint32_t minimumStride,
                             const char* operation)
@@ -1078,8 +1029,8 @@ void DX12RenderEncoder::DrawPrimitivesIndirect(PrimitiveMode mode, RCBufferPtr b
     {
         return;
     }
-    ID3D12CommandSignature* signature = GetIndirectSignature(
-        mContext, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, stride);
+    ID3D12CommandSignature* signature = mContext->GetIndirectSignature(
+        D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, stride);
     if (!signature)
     {
         return;
@@ -1106,8 +1057,8 @@ void DX12RenderEncoder::DrawIndexedPrimitivesIndirect(PrimitiveMode mode, RCBuff
     {
         return;
     }
-    ID3D12CommandSignature* signature = GetIndirectSignature(
-        mContext, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, stride);
+    ID3D12CommandSignature* signature = mContext->GetIndirectSignature(
+        D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, stride);
     if (!signature)
     {
         return;
@@ -1140,8 +1091,8 @@ void DX12RenderEncoder::DrawIndexedPrimitivesIndirectCount(PrimitiveMode mode, R
     {
         return;
     }
-    ID3D12CommandSignature* signature = GetIndirectSignature(
-        mContext, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, stride);
+    ID3D12CommandSignature* signature = mContext->GetIndirectSignature(
+        D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, stride);
     if (!signature)
     {
         return;
@@ -1191,8 +1142,8 @@ void DX12RenderEncoder::DrawMeshTasksIndirect(RCBufferPtr buffer, uint32_t offse
     {
         return;
     }
-    ID3D12CommandSignature* signature = GetIndirectSignature(
-        mContext, D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH, stride);
+    ID3D12CommandSignature* signature = mContext->GetIndirectSignature(
+        D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH, stride);
     if (!signature)
     {
         return;

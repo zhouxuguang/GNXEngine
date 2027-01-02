@@ -117,6 +117,8 @@ struct DX12Context
     std::unordered_map<uint32_t, ComPtr<ID3D12CommandSignature>> drawIndirectSignatures;
     std::unordered_map<uint32_t, ComPtr<ID3D12CommandSignature>> drawIndexedIndirectSignatures;
     std::unordered_map<uint32_t, ComPtr<ID3D12CommandSignature>> dispatchMeshIndirectSignatures;
+    std::unordered_map<uint32_t, ComPtr<ID3D12CommandSignature>> dispatchIndirectSignatures;
+    ID3D12CommandSignature* GetIndirectSignature(D3D12_INDIRECT_ARGUMENT_TYPE argumentType, uint32_t stride);
 
     // ---- 队列栅栏 ----
     DX12Fence graphicsFence;
