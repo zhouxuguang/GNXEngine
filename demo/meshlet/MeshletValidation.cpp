@@ -230,7 +230,7 @@ bool MeshletFrameWork::CompareSelection(std::span<const uint32_t> actual)
     if (mValidationFrame >= BasicFrames && levels > 1)
         ++mMixedFrames;
     if (mOptions.validate && mValidationFrame < BasicFrames)
-        std::printf("frame=%u instances=%u cull=%u threshold=%.2f clusters=%llu triangles=%llu levels=%u ids=match\n",
+        std::printf("frame=%u instances=%u cull=%u threshold=%.2f clusters=%llu triangles=%llu levels=%u ids=match queueInit=match\n",
                     mValidationFrame, n, mParams.frustumCull, mParams.threshold,
                     (unsigned long long)mTotals.clusters, (unsigned long long)mTotals.triangles, levels);
     return true;

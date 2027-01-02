@@ -435,6 +435,12 @@ bool MeshletFrameWork::RenderScene()
         gpuParams.shaded = 0; // Pixel derivatives are undefined for hardware lines.
     mParamsUBO->SetData(&gpuParams, 0, sizeof(gpuParams));
 
+    // Seed the BVH before either render target. Direct drawing remains independent.
+    if (mGpuCull.IsReady() && !mGpuCull.InitQueues(command, mParamsUBO, gpuParams.instanceCount))
+        return false;
+    if (mOptions.validate && !mGpuCull.RecordQueueReadback(command, gpuParams.instanceCount))
+        return false;
+
     if (mImageName)
     {
         if (!RenderValidationImage(command))
@@ -462,6 +468,8 @@ bool MeshletFrameWork::RenderScene()
     {
         command->WaitUntilCompleted();
         if (checkUpload && !mGpuCull.ValidateUpload(mData, GetBVHLayout()))
+            return false;
+        if (mOptions.validate && !mGpuCull.ValidateQueues(gpuParams.instanceCount))
             return false;
         if (!ReadSelection() || (mImageName && !CheckImage()))
             return false;

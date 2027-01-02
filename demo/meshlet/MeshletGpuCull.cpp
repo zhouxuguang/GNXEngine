@@ -1,5 +1,6 @@
 #include "MeshletGpuCull.h"
 #include "Runtime/RenderCore/include/RenderDescriptor.h"
+#include "Runtime/RenderSystem/include/ShaderAssetLoader.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -10,17 +11,10 @@ using namespace RenderCore;
 
 namespace
 {
-// Both queues use uint2 entries. Instance indices are relative to firstInstance.
-struct NodeTask { uint32_t instanceIndex, nodeIndex; };
 struct CandidatePart { uint32_t instanceIndex, groupPartIndex; };
-struct QueueState
-{
-    uint32_t nodeCounts[2];
-    uint32_t candidateCount;
-    uint32_t overflow;
-};
-static_assert(sizeof(NodeTask) == 8 && sizeof(CandidatePart) == 8 && sizeof(QueueState) == 16);
+static_assert(sizeof(CandidatePart) == 8);
 static_assert(sizeof(DrawMeshTasksIndirectCommand) == 12);
+static_assert(offsetof(MeshletLOD::Params, instanceCount) == 0);
 
 // An unspecified device limit still has to fit RCBufferDesc::size.
 constexpr uint32_t BufferBytes(uint64_t count, uint32_t stride, uint32_t limit)
@@ -42,7 +36,8 @@ bool MeshletGpuCull::Init(const RenderDevicePtr& device, const RenderSystem::Mes
                           const MeshletLOD::BVHLayout& layout, uint32_t maxInstances)
 {
     const auto& nodes = data.hierarchy.nodes;
-    if (!device || !maxInstances || nodes.empty() || nodes.size() != layout.nodes.size())
+    if (!device || !maxInstances || nodes.empty() || data.hierarchy.rootIndex != 0 ||
+        nodes.size() != layout.nodes.size())
         return false;
 
     // A level is consumed completely before its queue is reused. Leaves from
@@ -85,19 +80,58 @@ bool MeshletGpuCull::Init(const RenderDevicePtr& device, const RenderSystem::Mes
 
     // Publish only a complete set. Shared handles release partial allocations on failure.
     MeshletGpuCull next;
+    const auto shader = RenderSystem::LoadShaderAsset("MeshShader/MeshletCullInit");
+    if (!shader.computeShader)
+        return false;
+    next.mInitPipeline = device->CreateComputePipeline(*shader.computeShader);
+    if (!next.mInitPipeline)
+        return false;
+    uint32_t y = 0, z = 0;
+    next.mInitPipeline->GetThreadGroupSizes(next.mInitThreads, y, z);
+    if (!next.mInitThreads || y != 1 || z != 1)
+        return false;
+    next.mMaxInstances = maxInstances;
+
     constexpr auto src = RCBufferUsage::TransferSrc;
+    constexpr auto validationTransfers = src | RCBufferUsage::TransferDst;
     if (!create(next.mHierarchyNodes, "Meshlet_HierarchyNodes", nodeBytes, src, nodes.data()) ||
         !create(next.mNodePadding, "Meshlet_NodePadding", paddingBytes, src, padding.data()) ||
-        !create(next.mNodeQueues[0], "Meshlet_NodeQueueA", queueBytes) ||
+        !create(next.mNodeQueues[0], "Meshlet_NodeQueueA", queueBytes, validationTransfers) ||
         !create(next.mNodeQueues[1], "Meshlet_NodeQueueB", queueBytes) ||
         !create(next.mCandidateParts, "Meshlet_CandidateParts", partBytes, src) ||
-        !create(next.mQueueState, "Meshlet_QueueState", sizeof(QueueState), src) ||
+        !create(next.mQueueState, "Meshlet_QueueState", sizeof(QueueState), validationTransfers) ||
         !create(next.mIndirectArgs, "Meshlet_IndirectArgs", sizeof(DrawMeshTasksIndirectCommand),
-                RCBufferUsage::IndirectBuffer | src))
+                RCBufferUsage::IndirectBuffer | validationTransfers))
         return false;
 
     *this = std::move(next);
     std::printf("GPU BVH buffers layers=%zu instances=%u queueCapacity=%u partCapacity=%u nodeBytes=%u paddingBytes=%u\n",
                 layout.layers.size(), maxInstances, uint32_t(queueCapacity), uint32_t(partCapacity), nodeBytes, paddingBytes);
+    return true;
+}
+
+bool MeshletGpuCull::InitQueues(const CommandBufferPtr& command, const UniformBufferPtr& params,
+                                uint32_t instanceCount) const
+{
+    if (!command || !params || !IsReady() || instanceCount > mMaxInstances)
+        return false;
+
+    const float color[] = {0.1f, 0.6f, 0.9f, 1.0f};
+    SCOPED_DEBUGMARKER_EVENT(command, "MeshletCullInit", color);
+    command->ResourceBarrier(mNodeQueues[0], ResourceAccessType::ComputeShaderWrite);
+    command->ResourceBarrier(mQueueState, ResourceAccessType::ComputeShaderWrite);
+    command->ResourceBarrier(mIndirectArgs, ResourceAccessType::ComputeShaderWrite);
+    auto encoder = command->CreateComputeEncoder();
+    if (!encoder)
+        return false;
+    encoder->SetComputePipeline(mInitPipeline);
+    encoder->SetUniformBuffer("cbMeshletParams", params);
+    encoder->SetStorageBuffer("NodeQueueA", mNodeQueues[0]);
+    encoder->SetStorageBuffer("QueueState", mQueueState);
+    encoder->SetStorageBuffer("IndirectArgs", mIndirectArgs);
+    // Thread zero resets the counters and indirect command even for an empty view.
+    const uint32_t groups = instanceCount ? 1 + (instanceCount - 1) / mInitThreads : 1;
+    encoder->Dispatch(groups, 1, 1);
+    encoder->EndEncode();
     return true;
 }

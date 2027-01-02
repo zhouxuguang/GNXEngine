@@ -1,6 +1,7 @@
 #include "MeshletGpuCull.h"
 #include "MeshletLOD.h"
 #include "Runtime/RenderCore/include/RenderDevice.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -18,16 +19,30 @@ bool MeshletGpuCull::RecordUploadReadback(const RenderDevicePtr& device, const C
     };
     mNodeReadback = readback(mHierarchyNodes);
     mPaddingReadback = readback(mNodePadding);
-    if (!mNodeReadback || !mNodeReadback->IsValid() || !mPaddingReadback || !mPaddingReadback->IsValid())
+    const size_t rootBytes = size_t(mMaxInstances) * sizeof(NodeTask);
+    const size_t bytes = sizeof(QueueReadbackHeader) + rootBytes;
+    if (bytes > UINT32_MAX)
+        return false;
+    mQueueReadback = device->CreateBuffer(RCBufferDesc(uint32_t(bytes), RCBufferUsage::TransferDst, StorageModeShared));
+    if (!mNodeReadback || !mNodeReadback->IsValid() || !mPaddingReadback || !mPaddingReadback->IsValid() ||
+        !mQueueReadback || !mQueueReadback->IsValid())
         return false;
 
     command->ResourceBarrier(mHierarchyNodes, ResourceAccessType::TransferSrc);
     command->ResourceBarrier(mNodePadding, ResourceAccessType::TransferSrc);
+    command->ResourceBarrier(mNodeQueues[0], ResourceAccessType::TransferDst);
+    command->ResourceBarrier(mQueueState, ResourceAccessType::TransferDst);
+    command->ResourceBarrier(mIndirectArgs, ResourceAccessType::TransferDst);
     auto copy = command->CreateBlitEncoder();
     if (!copy)
         return false;
     copy->CopyBuffer(mHierarchyNodes, 0, mNodeReadback, 0, mHierarchyNodes->GetSize());
     copy->CopyBuffer(mNodePadding, 0, mPaddingReadback, 0, mNodePadding->GetSize());
+    // The MPG3 root is always zero. A missing GPU store must fail even on zeroed memory.
+    const std::vector<uint8_t> stale(std::max(rootBytes, sizeof(QueueState)), 0xff);
+    copy->FillBuffer(mNodeQueues[0], 0, stale.data(), rootBytes);
+    copy->FillBuffer(mQueueState, 0, stale.data(), sizeof(QueueState));
+    copy->FillBuffer(mIndirectArgs, 0, stale.data(), sizeof(DrawMeshTasksIndirectCommand));
     copy->EndEncode();
     command->ResourceBarrier(mHierarchyNodes, ResourceAccessType::ComputeShaderRead);
     command->ResourceBarrier(mNodePadding, ResourceAccessType::ComputeShaderRead);
@@ -70,5 +85,53 @@ bool MeshletGpuCull::ValidateUpload(const RenderSystem::MeshletFileData& data, c
     if (match)
         std::printf("GPU BVH upload nodes=%zu stride=%zu leaves=%zu crossPageLeaves=%zu padding=match records=match\n",
                     nodes.size(), sizeof(Node), leaves, crossPageLeaves);
+    return match;
+}
+
+bool MeshletGpuCull::RecordQueueReadback(const CommandBufferPtr& command, uint32_t instanceCount) const
+{
+    if (!command || !mQueueReadback || instanceCount > mMaxInstances)
+        return false;
+    command->ResourceBarrier(mQueueState, ResourceAccessType::TransferSrc);
+    command->ResourceBarrier(mIndirectArgs, ResourceAccessType::TransferSrc);
+    command->ResourceBarrier(mNodeQueues[0], ResourceAccessType::TransferSrc);
+    auto copy = command->CreateBlitEncoder();
+    if (!copy)
+        return false;
+    copy->CopyBuffer(mQueueState, 0, mQueueReadback, 0, sizeof(QueueState));
+    copy->CopyBuffer(mIndirectArgs, 0, mQueueReadback, sizeof(QueueState), sizeof(DrawMeshTasksIndirectCommand));
+    if (instanceCount)
+        copy->CopyBuffer(mNodeQueues[0], 0, mQueueReadback, sizeof(QueueReadbackHeader), instanceCount * sizeof(NodeTask));
+    copy->EndEncode();
+    return true;
+}
+
+bool MeshletGpuCull::ValidateQueues(uint32_t instanceCount) const
+{
+    if (!mQueueReadback || instanceCount > mMaxInstances)
+        return false;
+    const auto* bytes = static_cast<const uint8_t*>(mQueueReadback->Map());
+    if (!bytes)
+        return false;
+    QueueReadbackHeader header;
+    std::memcpy(&header, bytes, sizeof(header));
+    const auto& [state, args] = header;
+    bool match = state.nodeCounts[0] == instanceCount && state.nodeCounts[1] == 0 &&
+                 state.candidateCount == 0 && state.overflow == 0 &&
+                 args.groupCountX == 0 && args.groupCountY == 0 && args.groupCountZ == 0;
+    if (!match)
+        std::fprintf(stderr, "GPU BVH init mismatch: instances=%u queues=(%u,%u) candidates=%u overflow=%u args=(%u,%u,%u)\n",
+                     instanceCount, state.nodeCounts[0], state.nodeCounts[1], state.candidateCount, state.overflow,
+                     args.groupCountX, args.groupCountY, args.groupCountZ);
+    for (uint32_t i = 0; match && i < instanceCount; ++i)
+    {
+        NodeTask task;
+        std::memcpy(&task, bytes + sizeof(header) + i * sizeof(NodeTask), sizeof(task));
+        match = task.instanceIndex == i && task.nodeIndex == 0;
+        if (!match)
+            std::fprintf(stderr, "GPU BVH init task %u: got=(%u,%u) expected=(%u,0)\n",
+                         i, task.instanceIndex, task.nodeIndex, i);
+    }
+    mQueueReadback->Unmap();
     return match;
 }
