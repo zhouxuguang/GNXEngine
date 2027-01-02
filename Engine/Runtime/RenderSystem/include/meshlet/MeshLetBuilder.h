@@ -12,6 +12,7 @@
 #include "MeshLetFile.h"
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -66,7 +67,7 @@ public:
     void SetTargetError(float error) { mTargetError = error; }
     float GetTargetError() const { return mTargetError; }
 
-    // 设置最大 LOD 级别数（默认 20）
+    // 可选的层数上限。默认简化到单簇，只有三角形数严格下降时才允许追加一层。
     void SetMaxLodLevels(int levels) { mMaxLodLevels = levels; }
     int GetMaxLodLevels() const { return mMaxLodLevels; }
 
@@ -144,6 +145,12 @@ public:
     bool BuildNextLOD(
         struct MeshletFileData& inOutData, uint32_t weldAttributePrefix = 0);
 
+    // 论文图 4.4：从已有 LOD 继续简化，直到最粗层只有一个簇。
+    // 整层合为一组或简化停滞后允许简化外轮廓，跨组公共顶点仍锁定。
+    // 簇数停滞时，后续简化可忽略指定的属性前缀来焊接接缝。
+    // 达到层数上限或无法再简化时返回 false，保留已完成的层。
+    bool BuildToSingleMeshlet(MeshletFileData& data, uint32_t weldAttributePrefix = 0);
+
     // 所有 LOD 构建完成后调用。按粗到细、组和簇的 AABB 中心 Morton 码重排，
     // 保留逻辑 LOD 编号，重建物理偏移及全局连续组号，清空旧分页和 BVH。失败时输入保持不变。
     static bool SortMeshletsForPaging(struct MeshletFileData& data);
@@ -170,7 +177,9 @@ public:
     static bool PropagateHierarchyBounds(MeshletHierarchy& hierarchy);
 
 private:
-    void GroupLastLOD(struct MeshletFileData& data);
+    bool AppendLOD(MeshletFileData& data, uint32_t weldAttributePrefix, bool simplifyOuterBorder,
+                   std::span<const uint32_t> positionIds = {});
+    void GroupLastLOD(MeshletFileData& data, std::span<const uint32_t> positionIds = {});
 
     // 单 LOD meshlet 构建
     void BuildSingleLod(
@@ -195,6 +204,7 @@ private:
      * @param meshlets           meshlet 数组
      * @param meshletVertices    meshlet 顶点索引数组 (local -> global)
      * @param meshletTriangles   meshlet 打包三角形索引 (uint32_t, 每3byte一个local索引)
+     * @param positionIds        可选的同位置顶点编号，只用于识别跨属性接缝的共享边
      * @param outXadj            输出 CSR xadj (size = meshletCount + 1)
      * @param outAdjncy          输出 CSR adjncy (size = 2*边数)
      * @param outAdjwgt          输出 CSR adjwgt (size = 2*边数, 即共享边数量)
@@ -203,6 +213,7 @@ private:
         std::span<const Meshlet>       meshlets,
         const std::vector<uint32_t>&   meshletVertices,
         const std::vector<uint32_t>&   meshletTriangles,
+        std::span<const uint32_t>      positionIds,
         std::vector<metis_idx_t>&      outXadj,
         std::vector<metis_idx_t>&      outAdjncy,
         std::vector<metis_idx_t>&      outAdjwgt);
@@ -232,7 +243,7 @@ private:
     uint32_t mMaxVertices      = kMeshletMaxVertices;
     uint32_t mMaxTriangles     = kMeshletMaxTriangles;
     float    mTargetError      = 0.01f;
-    int      mMaxLodLevels     = 20;
+    int      mMaxLodLevels     = std::numeric_limits<int>::max();
     size_t   mMinTriangles     = kMeshletMaxTriangles;
     float    mLodSimplifyRatio = 0.5f;
     uint32_t mGroupTargetSize  = kMeshletMaxGroupSize;

@@ -11,7 +11,6 @@
 //  See MeshLetFile.h for the binary layout and logical LOD indexing.
 //
 
-#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -40,22 +39,7 @@ static void PrintUsage(const char* appName)
     std::cerr << "  engine's MeshImporter, deduplicates positions, builds" << std::endl;
     std::cerr << "  meshlets, and writes them to <output_file>." << std::endl;
     std::cerr << "  --attributes preserves normal.xyz and uv0.xy (zero for missing channels)." << std::endl;
-    std::cerr << "  If simplification stalls above the root budget, coarse LODs may weld normal seams." << std::endl;
-}
-
-// 在 Morton 排序前判断最粗层是否一定能装入根页。每次换页浪费的空间
-// 小于本层最大的簇，预留这部分空间后，组内排序不会影响容量保证。
-static uint64_t RequiredRootBytes(const MeshletFileData& data)
-{
-    uint64_t total = 0;
-    uint64_t largest = 0;
-    for (size_t i = data.lodMeshletOffsets.back(); i < data.meshlets.size(); ++i)
-    {
-        const uint64_t bytes = MeshletStorageBytes(data.meshlets[i], data.vertexAttributeCount);
-        total += bytes;
-        largest = std::max(largest, bytes);
-    }
-    return total + (kMeshletMaxRootPages - 1) * largest;
+    std::cerr << "  Builds LODs down to one meshlet. Coarse LODs may weld normal seams if simplification stalls." << std::endl;
 }
 
 // -----------------------------------------------------------------------
@@ -218,36 +202,24 @@ int main(int argc, char* argv[])
     std::cout << "  Groups:         " << outData.groups.size() << std::endl;
 
     // ===================================================================
-    // 5. 递归构建 LOD 层级：MergeGroups → Simplify → BuildMeshlets
+    // 5. 论文图 4.4，逐层简化到只剩一个簇。根页容量在实际分页后检查。
     // ===================================================================
-    if (outData.GetMeshletCount() > 1)
+    std::cout << "\n--- Building LOD Hierarchy ---" << std::endl;
+    if (!builder.BuildToSingleMeshlet(outData, withAttributes ? 3u : 0u))
     {
-        std::cout << "\n--- Building LOD Hierarchy ---" << std::endl;
-
-        constexpr uint64_t rootCapacity = kMeshletMaxRootPages * kMeshletRootPageBytes;
-        uint64_t required = RequiredRootBytes(outData);
-        uint32_t weldPrefix = 0;
-        while (outData.lodCount < static_cast<uint32_t>(builder.GetMaxLodLevels()) &&
-               (outData.lodMeshletCounts.back() > kMeshletMaxGroupSize || required > rootCapacity))
+        std::cerr << "Error: Cannot simplify LOD " << outData.lodCount - 1 << " further, "
+                  << outData.lodMeshletCounts.back()
+                  << " meshlets remaining. The coarsest LOD must contain one meshlet." << std::endl;
+        if (withAttributes)
         {
-            const uint64_t previous = required;
-            const bool built = builder.BuildNextLOD(outData, weldPrefix);
-            if (built)
-            {
-                required = RequiredRootBytes(outData);
-                std::cout << "  LOD " << outData.lodCount - 1 << ": "
-                          << outData.lodMeshletCounts.back() << " meshlets" << std::endl;
-            }
-            // 64 顶点预算下，三角形虽减少，重切引入的重复顶点却可能增加页占用。
-            // 以根页所需字节判断停滞，仅在放不下时对后续粗层焊接法线变体。
-            if (withAttributes && !weldPrefix && required > rootCapacity && required >= previous)
-            {
-                weldPrefix = 3;
-                std::cout << "  Retrying coarse LODs with normal seams welded, preserving UVs." << std::endl;
-            }
-            else if (!built)
-                break;
+            std::cerr << "  --attributes keeps UV seams. For geometry only, omit --attributes." << std::endl;
         }
+        return 1;
+    }
+    for (uint32_t lod = 1; lod < outData.lodCount; ++lod)
+    {
+        const uint32_t count = outData.lodMeshletCounts[lod];
+        std::cout << "  LOD " << lod << ": " << count << (count == 1 ? " meshlet" : " meshlets") << std::endl;
     }
 
     // ===================================================================

@@ -120,6 +120,8 @@ TEST_CASE("A single leaf has its own geometry bounds, attributes and terminal gr
     CHECK(data.meshlets.front().lodError == 0);
     CHECK(group.parentLodError == std::numeric_limits<float>::infinity());
     CHECK(data.meshlets.front().parentLodError == group.parentLodError);
+    REQUIRE(builder.BuildToSingleMeshlet(data));
+    CHECK(data.lodCount == 1);
     CHECK_FALSE(builder.BuildNextLOD(data));
     const auto bytes = Save(data);
     CHECK(data.pages.at(0).usedBytes == 64 + 3 * (12 + 8) + 4);
@@ -201,6 +203,106 @@ TEST_CASE("Meshlet capacity is 64 vertices and 124 triangles, including local in
     CHECK(triangles(decoded) == triangles(mesh.indices));
 }
 
+TEST_CASE("LOD generation continues past a single page-sized group to one meshlet", "[meshlet][clusters]")
+{
+    // 88 个开放边界顶点超过单簇上限，但整层已在一个组内，无需锁住组间边界。
+    MeshletBuilder builder;
+    MeshletFileData data;
+    Grid(23).Build(builder, data);
+    REQUIRE(data.groups.size() == 1);
+    REQUIRE(data.lodMeshletCounts.back() > 1);
+    const auto fineCount = data.lodMeshletCounts.front();
+
+    REQUIRE(builder.BuildToSingleMeshlet(data));
+    REQUIRE(data.lodMeshletCounts.back() == 1);
+    CHECK(data.lodMeshletCounts.front() == fineCount);
+    CHECK(data.lodMeshletCounts[data.lodCount - 2] > 1);
+    CHECK(data.HasValidClusterHierarchy());
+    const uint32_t levels = data.lodCount;
+    REQUIRE(builder.BuildToSingleMeshlet(data));
+    CHECK(data.lodCount == levels);
+
+    MeshletFileData loaded;
+    REQUIRE(DeserializeMeshletFile(Save(data), loaded));
+    REQUIRE(loaded.RootPagesCoverCoarsestLOD());
+    REQUIRE(loaded.lodMeshletCounts.back() == 1);
+    CHECK(loaded.lodMeshletOffsets.back() == 0);
+    CHECK(loaded.groups.front().children == std::vector<uint32_t>{0});
+    CHECK(loaded.groups.front().parents.empty());
+    CHECK(std::isinf(loaded.meshlets.front().parentLodError));
+    const auto& root = loaded.hierarchy.nodes.at(loaded.hierarchy.lodRoots.back());
+    CHECK(root.IsLeaf());
+    CHECK(root.numClusters == 1);
+}
+
+TEST_CASE("The LOD limit does not turn a partial chain into a successful single root", "[meshlet][clusters]")
+{
+    MeshletBuilder builder;
+    MeshletFileData data;
+    Grid(23).Build(builder, data);
+    const int defaultLimit = builder.GetMaxLodLevels();
+    builder.SetMaxLodLevels(2);
+    CHECK_FALSE(builder.BuildToSingleMeshlet(data));
+    CHECK(data.lodCount == 2);
+    CHECK(data.lodMeshletCounts.back() > 1);
+    CHECK(data.HasValidClusterHierarchy());
+    builder.SetMaxLodLevels(defaultLimit);
+    REQUIRE(builder.BuildToSingleMeshlet(data));
+    CHECK(data.lodMeshletCounts.back() == 1);
+}
+
+TEST_CASE("A stalled open surface keeps both copies of its shared seam", "[meshlet][clusters]")
+{
+    // 两条窄带各占一簇，所有顶点都是边界。接缝 y=1 的位置相同，索引和 UV 不同。
+    Geometry strips;
+    constexpr uint32_t width = 32;
+    for (uint32_t strip = 0; strip < 2; ++strip)
+    {
+        for (uint32_t x = 0; x < width; ++x)
+        {
+            const auto v = static_cast<uint32_t>(strips.positions.size() / 3);
+            strips.positions.insert(strips.positions.end(), {float(x), float(strip), 0, float(x), float(strip + 1), 0});
+            strips.attributes.insert(strips.attributes.end(), {float(x), 0, float(x), 1});
+            if (x + 1 < width)
+            {
+                strips.indices.insert(strips.indices.end(), {v, v + 2, v + 1, v + 1, v + 2, v + 3});
+            }
+        }
+    }
+    MeshletBuilder builder;
+    builder.SetGroupTargetSize(1);
+    MeshletFileData data;
+    strips.Build(builder, data);
+    REQUIRE(data.groups.size() == 2);
+    CHECK_FALSE(builder.BuildNextLOD(data));
+    builder.SetGroupTargetSize(kMeshletMaxGroupSize);
+    REQUIRE(builder.BuildToSingleMeshlet(data));
+    REQUIRE(data.lodMeshletCounts.back() == 1);
+    REQUIRE(data.lodCount >= 3);
+    const auto begin = data.meshletVertices.begin() + data.meshlets[data.lodMeshletOffsets[1]].vertexOffset;
+    const auto end = data.meshletVertices.begin() + data.meshlets[data.lodMeshletOffsets[2]].vertexOffset;
+    for (uint32_t x = 0; x < width; ++x)
+    {
+        CHECK(std::find(begin, end, 2 * x + 1) != end);
+        CHECK(std::find(begin, end, 2 * (width + x)) != end);
+    }
+}
+
+TEST_CASE("An irreducible group cannot produce an empty or duplicate LOD", "[meshlet][clusters]")
+{
+    MeshletBuilder builder;
+    builder.SetMaxTriangles(1);
+    builder.SetGroupTargetSize(1);
+    MeshletFileData data;
+    Grid(2).Build(builder, data);
+    REQUIRE(data.groups.size() == 2);
+    const auto before = Signatures(data);
+    CHECK_FALSE(builder.BuildToSingleMeshlet(data));
+    CHECK(data.lodCount == 1);
+    CHECK(Signatures(data) == before);
+    CHECK(data.HasValidClusterHierarchy());
+}
+
 TEST_CASE("Disconnected clusters are grouped without exceeding the hard cap", "[meshlet][clusters]")
 {
     for (uint32_t n : {32u, 33u, 65u})
@@ -229,6 +331,8 @@ TEST_CASE("Disconnected clusters are grouped without exceeding the hard cap", "[
         CHECK(data.HasValidClusterHierarchy());
         CHECK(Signatures(data) == before);
         CHECK(data.lodCount == 1);
+        REQUIRE(builder.BuildToSingleMeshlet(data));
+        CHECK(data.lodMeshletCounts.back() == 1);
     }
 }
 
@@ -397,6 +501,19 @@ TEST_CASE("Coarse normal welding preserves the input, UV splits and group border
     normals.Build(builder, data);
     const auto fineIds = data.meshletVertices;
     const auto fineFaces = data.meshletTriangles;
+    // 把硬边拆分后的网格分到多个组中，靠位置识别相邻的簇，保留原始属性索引。
+    MeshletBuilder chainBuilder;
+    chainBuilder.SetGroupTargetSize(4);
+    MeshletFileData chain;
+    normals.Build(chainBuilder, chain);
+    REQUIRE(chain.groups.size() > 1);
+    CHECK_FALSE(chainBuilder.BuildToSingleMeshlet(chain, 6));
+    REQUIRE(chainBuilder.BuildToSingleMeshlet(chain, 3));
+    CHECK(chain.lodMeshletCounts.back() == 1);
+    CHECK(chain.vertexAttributes == normals.attributes);
+    CHECK(std::equal(fineIds.begin(), fineIds.end(), chain.meshletVertices.begin()));
+    CHECK(std::equal(fineFaces.begin(), fineFaces.end(), chain.meshletTriangles.begin()));
+
     CHECK_FALSE(builder.BuildNextLOD(data, 6));
     REQUIRE(builder.BuildNextLOD(data, 3));
     CHECK(data.meshletTriangles.size() - fineFaces.size() <= fineFaces.size() * 3 / 4);

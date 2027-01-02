@@ -15,6 +15,7 @@
 #include "Runtime/MathUtil/include/Sphere.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <set>
@@ -134,6 +135,7 @@ void MeshletBuilder::BuildConnectivityGraph(
     std::span<const Meshlet>       meshlets,
     const std::vector<uint32_t>&   meshletVertices,
     const std::vector<uint32_t>&   meshletTriangles,
+    std::span<const uint32_t>      positionIds,
     std::vector<metis_idx_t>&      outXadj,
     std::vector<metis_idx_t>&      outAdjncy,
     std::vector<metis_idx_t>&      outAdjwgt)
@@ -161,6 +163,12 @@ void MeshletBuilder::BuildConnectivityGraph(
             uint32_t globalIdx0 = meshletVertices[meshlet.vertexOffset + localIdx0];
             uint32_t globalIdx1 = meshletVertices[meshlet.vertexOffset + localIdx1];
             uint32_t globalIdx2 = meshletVertices[meshlet.vertexOffset + localIdx2];
+            if (!positionIds.empty())
+            {
+                globalIdx0 = positionIds[globalIdx0];
+                globalIdx1 = positionIds[globalIdx1];
+                globalIdx2 = positionIds[globalIdx2];
+            }
 
             // 3 条无序边
             Edge e0 = { std::min(globalIdx0, globalIdx1), std::max(globalIdx0, globalIdx1) };
@@ -300,7 +308,7 @@ bool MeshletBuilder::PartitionWithMetis(
 }
 
 // 每个新层先作为根层。只有下一轮确实减少了三角形，才提交其父簇和有限替换误差。
-void MeshletBuilder::GroupLastLOD(MeshletFileData& data)
+void MeshletBuilder::GroupLastLOD(MeshletFileData& data, std::span<const uint32_t> positionIds)
 {
     const uint32_t start = data.lodMeshletOffsets.back();
     const uint32_t count = data.lodMeshletCounts.back();
@@ -310,7 +318,7 @@ void MeshletBuilder::GroupLastLOD(MeshletFileData& data)
     {
         std::vector<metis_idx_t> xadj, adjncy, adjwgt;
         BuildConnectivityGraph(std::span<const Meshlet>(data.meshlets).subspan(start, count),
-                               data.meshletVertices, data.meshletTriangles, xadj, adjncy, adjwgt);
+                               data.meshletVertices, data.meshletTriangles, positionIds, xadj, adjncy, adjwgt);
         // 无共享边或分区失败时按原始切簇顺序均分，不能让无邻居的簇丢失。
         if (adjncy.empty() || !PartitionWithMetis(count, xadj, adjncy, adjwgt, partCount, partition))
             for (uint32_t i = 0; i < count; ++i)
@@ -388,6 +396,28 @@ struct LocalGroup
     float error = 0;
 };
 
+// 只在多组锁边简化停滞时使用。法线或 UV 分裂会产生多个同位置的全局索引，
+// 所以按位置标识公共顶点。跨组位置的所有副本都必须锁定。
+using PositionOwners = std::map<std::array<float, 3>, uint32_t>;
+
+PositionOwners FindPositionOwners(const std::vector<MergedGroup>& groups, const float* positions)
+{
+    PositionOwners owners;
+    for (const auto& group : groups)
+    {
+        for (uint32_t id : group.triangleIndices)
+        {
+            const float* p = positions + size_t(id) * 3;
+            auto [it, inserted] = owners.try_emplace(std::array{p[0], p[1], p[2]}, group.groupId);
+            if (!inserted && it->second != group.groupId)
+            {
+                it->second = kInvalidMeshletGroup;
+            }
+        }
+    }
+    return owners;
+}
+
 // LockBorder 把存在反向边的半边视作已配对。非流形边可能有两条正向、
 // 一条反向，剩下的一条仍是组边界，邻组单独切换 LOD 时必须保留它。
 std::vector<unsigned char> LockUnpairedEdges(const LocalGroup& group)
@@ -418,7 +448,8 @@ std::vector<unsigned char> LockUnpairedEdges(const LocalGroup& group)
 
 LocalGroup SimplifyGroup(const MergedGroup& source, const float* positions, size_t vertexCount,
                          size_t targetIndexCount, float targetError,
-                         std::span<const float> attributes = {}, uint32_t weldPrefix = 0)
+                         std::span<const float> attributes = {}, uint32_t weldPrefix = 0,
+                         const PositionOwners* owners = nullptr)
 {
     LocalGroup group;
     if (!positions || source.triangleIndices.empty() || source.triangleIndices.size() % 3 ||
@@ -465,8 +496,20 @@ LocalGroup SimplifyGroup(const MergedGroup& source, const float* positions, size
     std::vector<uint32_t> simplified(group.indices.size());
     float relativeError = 0;
     // 焊接后，未引用的同位置顶点不能再被简化器计入接缝。焊接不改变位置范围。
-    const unsigned options = meshopt_SimplifyLockBorder | (weldPrefix ? meshopt_SimplifySparse : 0);
-    const auto locks = LockUnpairedEdges(group);
+    const unsigned options = (owners ? 0 : meshopt_SimplifyLockBorder) |
+                             (weldPrefix ? meshopt_SimplifySparse : 0);
+    auto locks = LockUnpairedEdges(group);
+    if (owners && !owners->empty())
+    {
+        for (size_t i = 0; i < locks.size(); ++i)
+        {
+            const float* p = group.positions.data() + i * 3;
+            if (owners->at({p[0], p[1], p[2]}) == kInvalidMeshletGroup)
+            {
+                locks[i] = 1;
+            }
+        }
+    }
     const size_t count = meshopt_simplifyWithAttributes(simplified.data(), group.indices.data(), group.indices.size(),
         group.positions.data(), group.globalIds.size(), 3 * sizeof(float), nullptr, 0, nullptr, 0, locks.data(),
         target, targetError, options, &relativeError);
@@ -527,6 +570,53 @@ void MeshletBuilder::MergeGroups(
 
 bool MeshletBuilder::BuildNextLOD(MeshletFileData& data, uint32_t weldAttributePrefix)
 {
+    return AppendLOD(data, weldAttributePrefix, false);
+}
+
+bool MeshletBuilder::BuildToSingleMeshlet(MeshletFileData& data, uint32_t weldAttributePrefix)
+{
+    if (data.lodMeshletCounts.empty() || data.groups.empty() || weldAttributePrefix > data.vertexAttributeCount)
+    {
+        return false;
+    }
+    uint32_t weldPrefix = 0;
+    bool simplifyOuterBorder = false;
+    std::vector<uint32_t> positionIds;
+    while (data.lodMeshletCounts.back() > 1)
+    {
+        const uint32_t previous = data.lodMeshletCounts.back();
+        // 整层已合成一组时没有组间接缝，可直接简化外轮廓。
+        simplifyOuterBorder = simplifyOuterBorder || data.groups.back().children.size() == previous;
+        const bool built = AppendLOD(data, weldPrefix, simplifyOuterBorder, positionIds);
+        // 三角形数减少时，属性接缝仍可能让重切后的簇数不降。只允许切换一次焊接策略。
+        if (weldAttributePrefix && !weldPrefix && data.lodMeshletCounts.back() >= previous)
+        {
+            weldPrefix = weldAttributePrefix;
+            // 各组会独立选择同位置顶点的代表索引。后续分组按几何位置匹配边，
+            // 避免把跨组的法线接缝误识别为断边，不改动渲染使用的属性索引。
+            if (data.lodMeshletCounts.back() > mGroupTargetSize && data.GetVertexCount())
+            {
+                positionIds.resize(data.GetVertexCount());
+                meshopt_generateVertexRemap(positionIds.data(), nullptr, positionIds.size(),
+                                            data.vertexPositions.data(), positionIds.size(), 3 * sizeof(float));
+            }
+        }
+        else if (!built && !simplifyOuterBorder)
+        {
+            // 长外轮廓本身就可能需要超过一组的顶点预算，改为只锁定跨组公共顶点。
+            simplifyOuterBorder = true;
+        }
+        else if (!built)
+        {
+            return false;
+        }
+    }
+    return data.lodMeshletCounts.back() == 1 && data.HasValidClusterHierarchy();
+}
+
+bool MeshletBuilder::AppendLOD(MeshletFileData& data, uint32_t weldAttributePrefix, bool simplifyOuterBorder,
+                               std::span<const uint32_t> positionIds)
+{
     // 分页后层级顺序已翻转，不能再向末尾追加。
     if (!data.pages.empty() || !data.groupParts.empty() || mMaxLodLevels <= 0 ||
         weldAttributePrefix > data.vertexAttributeCount ||
@@ -534,12 +624,21 @@ bool MeshletBuilder::BuildNextLOD(MeshletFileData& data, uint32_t weldAttributeP
         data.lodCount >= static_cast<uint32_t>(mMaxLodLevels) ||
         !data.HasValidClusterHierarchy() || data.lodMeshletCounts.back() < mMinMeshletsForPartition ||
         uint64_t(data.lodMeshletOffsets.back()) + data.lodMeshletCounts.back() != data.meshlets.size())
+    {
         return false;
+    }
 
     const uint32_t start = data.lodMeshletOffsets.back();
     std::vector<MergedGroup> merged;
     MergeGroups(data, start, data.lodMeshletCounts.back(), merged);
 
+    PositionOwners owners;
+    if (simplifyOuterBorder && merged.size() > 1)
+    {
+        owners = FindPositionOwners(merged, data.vertexPositions.data());
+    }
+    // 放宽相对误差上限以继续收敛，LOD 选择仍使用实际产生的误差。
+    const float targetError = simplifyOuterBorder ? 1.0f : mTargetError;
     std::vector<Meshlet> next;
     std::vector<MeshletCluster> clusters;
     std::vector<uint32_t> vertices, triangles;
@@ -548,14 +647,19 @@ bool MeshletBuilder::BuildNextLOD(MeshletFileData& data, uint32_t weldAttributeP
         const MeshletGroup& group = data.groups[source.groupId];
         const size_t target = static_cast<size_t>(source.triangleIndices.size() * mLodSimplifyRatio);
         const auto local = SimplifyGroup(source, data.vertexPositions.data(), data.GetVertexCount(),
-                                         target, mTargetError, data.vertexAttributes, weldAttributePrefix);
+                                         target, targetError, data.vertexAttributes, weldAttributePrefix,
+                                         simplifyOuterBorder ? &owners : nullptr);
         if (local.indices.empty() || !std::isfinite(local.error))
+        {
             return false;
+        }
         float error = local.error;
 
         // 算法 4.4。新簇的自身 LOD 球来自生成组，几何球由重新切簇独立计算。
         for (uint32_t child : group.children)
+        {
             error = std::max(error, data.meshlets[child].lodError);
+        }
 
         std::vector<Meshlet> groupMeshlets;
         std::vector<uint32_t> groupVertices, groupTriangles;
@@ -564,7 +668,9 @@ bool MeshletBuilder::BuildNextLOD(MeshletFileData& data, uint32_t weldAttributeP
         if (groupMeshlets.empty() || data.meshlets.size() + next.size() + groupMeshlets.size() > UINT32_MAX ||
             data.meshletVertices.size() + vertices.size() + groupVertices.size() > UINT32_MAX ||
             data.meshletTriangles.size() + triangles.size() + groupTriangles.size() > UINT32_MAX)
+        {
             return false;
+        }
 
         for (Meshlet& m : groupMeshlets)
         {
@@ -577,14 +683,18 @@ bool MeshletBuilder::BuildNextLOD(MeshletFileData& data, uint32_t weldAttributeP
             parent.lodBounds = group.parentLodBounds;
         }
         for (uint32_t id : groupVertices)
+        {
             vertices.push_back(local.globalIds[id]);
+        }
         triangles.insert(triangles.end(), groupTriangles.begin(), groupTriangles.end());
     }
 
     // 未取得进展时保留上一层根组的无穷大误差和空 parents。
     const size_t lastTriangles = data.meshletTriangles.size() - data.meshlets[start].triangleOffset;
     if (triangles.empty() || triangles.size() >= lastTriangles)
+    {
         return false;
+    }
 
     const uint32_t offset = data.GetMeshletCount();
     for (uint32_t i = 0; i < next.size(); ++i)
@@ -594,7 +704,9 @@ bool MeshletBuilder::BuildNextLOD(MeshletFileData& data, uint32_t weldAttributeP
         {
             group.parentLodError = next[i].lodError;
             for (uint32_t child : group.children)
+            {
                 data.meshlets[child].parentLodError = group.parentLodError;
+            }
         }
         group.parents.push_back(offset + i);
     }
@@ -606,7 +718,7 @@ bool MeshletBuilder::BuildNextLOD(MeshletFileData& data, uint32_t weldAttributeP
     data.lodMeshletOffsets.push_back(offset);
     data.lodMeshletCounts.push_back(static_cast<uint32_t>(next.size()));
     ++data.lodCount;
-    GroupLastLOD(data);
+    GroupLastLOD(data, positionIds);
     return true;
 }
 
