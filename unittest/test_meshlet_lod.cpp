@@ -306,7 +306,9 @@ TEST_CASE("BVH keeps a visible cluster sphere even when its triangle box misses 
     const Camera camera{Identity(), Matrix4x4f::CreateInfiniteReverseZPerspective(45, 1.f, 0.1f), 720, 0.1f};
     const auto p = MakeParams(data);
     std::vector<Visit> trace;
-    const auto result = TraverseBVH(data, layout, p, instances, camera, &trace);
+    std::vector<CandidatePart> candidates;
+    const auto result = TraverseBVH(data, layout, p, instances, camera, &trace, nullptr, &candidates);
+    REQUIRE(candidates == std::vector<CandidatePart>{{0, 0}});
     REQUIRE(result == Reference(data, p, instances, camera));
     REQUIRE(trace.size() == 1);
     CHECK(trace.front().state == VisitState::Leaf);
@@ -366,11 +368,15 @@ TEST_CASE("BVH resolves split groups through page offsets and prunes entire subt
     p.frustumCull = 0;
     TraversalStats stats;
     std::vector<Visit> trace;
+    std::vector<CandidatePart> candidates;
     for (float threshold : {0.f, 1.f, 10000.f})
     {
         CAPTURE(threshold);
         p.threshold = threshold;
-        const auto cut = TraverseBVH(data, layout, p, instances, camera, &trace, &stats);
+        const auto cut = TraverseBVH(data, layout, p, instances, camera, &trace, &stats, &candidates);
+        std::sort(candidates.begin(), candidates.end());
+        CHECK(std::adjacent_find(candidates.begin(), candidates.end()) == candidates.end());
+        CHECK(candidates.size() == stats.visitedLeaves);
         REQUIRE(cut == Reference(source, p, instances, camera));
         CHECK(HasExactCoverage(data, std::span(cut).subspan(p.FeedbackWords(Capture::Counts))));
         uint64_t nodes = 0, leaves = 0, tested = 0;
@@ -379,7 +385,9 @@ TEST_CASE("BVH resolves split groups through page offsets and prunes entire subt
             nodes += trace[i].state != VisitState::Skipped;
             if (trace[i].state == VisitState::Leaf)
             {
-                const auto& part = data.groupParts[data.hierarchy.nodes[i].groupPartIndex];
+                const uint32_t id = data.hierarchy.nodes[i].groupPartIndex;
+                CHECK(std::binary_search(candidates.begin(), candidates.end(), CandidatePart{0, id}));
+                const auto& part = data.groupParts[id];
                 ++leaves;
                 tested += part.meshletCount;
             }
@@ -396,7 +404,8 @@ TEST_CASE("BVH resolves split groups through page offsets and prunes entire subt
 
     p.firstInstance = 1;
     p.frustumCull = 1;
-    const auto hidden = TraverseBVH(data, layout, p, instances, camera, nullptr, &stats);
+    const auto hidden = TraverseBVH(data, layout, p, instances, camera, nullptr, &stats, &candidates);
+    CHECK(candidates.empty());
     REQUIRE(hidden == Reference(source, p, instances, camera));
     CHECK(stats.visitedNodes == 1);
     CHECK(stats.frustumCulled == 1);

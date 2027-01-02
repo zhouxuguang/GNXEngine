@@ -240,8 +240,10 @@ BVHLayout MakeBVHLayout(const MeshletFileData& data)
 
 std::vector<uint32_t> TraverseBVH(const MeshletFileData& data, const BVHLayout& layout, const Params& p,
                                   std::span<const Instance> instances, const Camera& camera,
-                                  std::vector<Visit>* trace, TraversalStats* stats)
+                                  std::vector<Visit>* trace, TraversalStats* stats, std::vector<CandidatePart>* candidates)
 {
+    if (candidates)
+        candidates->clear();
     const auto& tree = data.hierarchy;
     if (stats)
         *stats = {};
@@ -282,6 +284,8 @@ std::vector<uint32_t> TraverseBVH(const MeshletFileData& data, const BVHLayout& 
             else
             {
                 state = VisitState::Leaf;
+                if (candidates)
+                    candidates->push_back({i, node.groupPartIndex});
                 const auto& part = data.groupParts[node.groupPartIndex];
                 // Resolve this leaf through its logical page. A group can span
                 // several pages, and each leaf owns only its own cluster range.

@@ -63,6 +63,13 @@ static_assert(sizeof(ClusterLinks) == 8 && sizeof(Group) == 32 && sizeof(Instanc
 static_assert(sizeof(RenderSystem::MeshletGroupPart) == 20);
 static_assert(sizeof(Params) == 64 && offsetof(Params, highlightFirst) == 48);
 
+struct CandidatePart
+{
+    uint32_t instanceIndex, groupPartIndex;
+    auto operator<=>(const CandidatePart&) const = default;
+};
+static_assert(sizeof(CandidatePart) == 8);
+
 // Two counters per instance (clusters and triangles), then a global LOD histogram.
 // Optional bitsets follow all counters, indexed by GLOBAL cluster ID.
 struct Totals
@@ -128,7 +135,7 @@ BVHLayout MakeBVHLayout(const MeshletFileData& data);
 std::vector<uint32_t> TraverseBVH(const MeshletFileData& data, const BVHLayout& layout,
                                   const Params& params, std::span<const Instance> instances,
                                   const Camera& camera, std::vector<Visit>* trace = nullptr,
-                                  TraversalStats* stats = nullptr);
+                                  TraversalStats* stats = nullptr, std::vector<CandidatePart>* candidates = nullptr);
 // Empty on an exact match. Report IDs before counters so an incorrect cut
 // can be located even when it also changes the number of selected clusters.
 std::string SelectionDifference(const Params& params, std::span<const uint32_t> reference,
