@@ -901,14 +901,16 @@ void VulkanCommandBuffer::ResourceBarrier(RCBufferPtr buffer, ResourceAccessType
         return;
     }
 
-    // 确定目标访问掩码和管道阶段
+    // A storage buffer may be read by a task or mesh shader between compute passes.
+    const VkPipelineStageFlags meshStages = mCommandInfo->vulkanContext->vulkanExtension.enableMeshShaderEXT
+        ? VK_PIPELINE_STAGE_TASK_SHADER_BIT_EXT | VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT : 0;
     VkAccessFlags dstAccessMask = 0;
     VkPipelineStageFlags dstStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 
     if (accessType == ResourceAccessType::ShaderRead)
     {
         dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        dstStageMask = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        dstStageMask = meshStages | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     }
     else if (accessType == ResourceAccessType::ComputeShaderRead)
     {
@@ -969,7 +971,7 @@ void VulkanCommandBuffer::ResourceBarrier(RCBufferPtr buffer, ResourceAccessType
     {
         srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
             VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-        srcStageMask = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+        srcStageMask = meshStages | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
     }
     else if (accessType == ResourceAccessType::GraphicsShaderWrite ||
@@ -981,9 +983,9 @@ void VulkanCommandBuffer::ResourceBarrier(RCBufferPtr buffer, ResourceAccessType
     }
     else if ((accessType & ResourceAccessType::IndirectCommandRead) == ResourceAccessType::IndirectCommandRead)
     {
-        // Compute Shader 写入 → Indirect Draw 读取
-        srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        srcStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        // Dispatch/Draw indirect arguments may also be uploaded or reset by a blit.
+        srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        srcStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
     }
 
     bool useSync2 = mCommandInfo->vulkanContext->vulkanExtension.enableSynchronization2;
