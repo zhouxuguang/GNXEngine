@@ -107,7 +107,7 @@ bool MeshletFrameWork::LoadMeshletData(std::string& path, MeshletFileData& data,
                                        AxisAlignedBoxf& bounds, float& extent)
 {
     if (path.empty())
-        path = GetProjectAssetDir() + "meshlet/dragon.meshlet";
+        path = GetProjectAssetDir() + "meshlet/xyzrgb_dragon.meshlet";
 
     if (!LoadMeshletFile(path, data))
     {

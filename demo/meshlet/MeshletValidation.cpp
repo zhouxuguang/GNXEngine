@@ -33,6 +33,8 @@ struct Sample
 Sample ValidationSample(uint32_t frame, float extent)
 {
     Sample s;
+    // Express the test poses in model extents, including the near-plane stress case.
+    s.nearZ *= extent;
     if (frame < std::size(Distances))
         s.offset.z = Distances[frame];
     else if (frame == 6)
@@ -41,14 +43,14 @@ Sample ValidationSample(uint32_t frame, float extent)
         s.offset.z = 0.05f; // eye inside the near-plane region
     else if (frame == 8)
     {
-        s.offset = Vector3f(-0.7f, 0.35f, 1.25f) * extent;
+        s.offset = Vector3f(-0.7f, 0.35f, 1.25f);
         s.threshold = 2.5f;
         s.fov = 68;
     }
     else if (frame < FirstImage)
     {
         s.grid = true;
-        s.offset = Vector3f(0, 2.5f, 5.5f) * extent;
+        s.offset = Vector3f(0, 2.5f, 5.5f);
     }
     else if (frame >= BasicFrames)
     {
@@ -56,6 +58,7 @@ Sample ValidationSample(uint32_t frame, float extent)
         s.offset.z = float(10 + index / std::size(Thresholds)) / 10.0f;
         s.threshold = Thresholds[index % std::size(Thresholds)];
     }
+    s.offset = s.offset * extent;
     return s;
 }
 
