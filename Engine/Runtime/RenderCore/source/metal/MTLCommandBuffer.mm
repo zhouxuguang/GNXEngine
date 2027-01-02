@@ -332,6 +332,12 @@ void MTLCommandBuffer::WaitUntilCompleted()
     @autoreleasepool 
     {
         [mCommandBuffer waitUntilCompleted];
+        if (mCommandBuffer.status == MTLCommandBufferStatusCompleted)
+        {
+            mGPUTimeMS = (mCommandBuffer.GPUEndTime - mCommandBuffer.GPUStartTime) * 1000.0;
+            for (auto part : mSubmitted)
+                mGPUTimeMS += (part.GPUEndTime - part.GPUStartTime) * 1000.0;
+        }
         mSubmitted.clear();
         mCommandBuffer = nil;
     }

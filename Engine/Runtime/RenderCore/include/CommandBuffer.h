@@ -40,6 +40,9 @@ public:
     //等待命令缓冲区执行完成
     virtual void WaitUntilCompleted() = 0;
 
+    // Only valid after WaitUntilCompleted. Zero when timestamps are unavailable.
+    virtual double GetGPUTimeMS() const { return 0; }
+
     //提交命令缓冲区（用于计算命令缓冲区）
     virtual void Submit() = 0;
 

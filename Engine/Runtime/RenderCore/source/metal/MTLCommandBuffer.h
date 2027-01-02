@@ -49,6 +49,7 @@ public:
     
     //等待命令缓冲区执行完成
     void WaitUntilCompleted() override;
+    double GetGPUTimeMS() const override { return mGPUTimeMS; }
     
     //提交命令缓冲区（用于计算命令缓冲区）
     void Submit() override;
@@ -79,6 +80,7 @@ private:
     /// 将 ResourceAccessType 映射到 MTLRenderStages
     static MTLRenderStages AccessTypeToStage(ResourceAccessType access);
 
+    double mGPUTimeMS = 0;
     std::vector<id<MTLCommandBuffer>> mSubmitted;
     uint32_t mBatchCount = 0;
     id<MTLCommandBuffer> mCommandBuffer;
