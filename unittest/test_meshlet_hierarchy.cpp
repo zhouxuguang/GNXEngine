@@ -497,6 +497,117 @@ TEST_CASE("Morton keys preserve low coordinate bits without reordering page reco
     }
 }
 
+TEST_CASE("MPG3 accepts unequal Morton subtrees and checks their actual child links", "[meshlet][hierarchy]")
+{
+    // 六片不触发七叶重构。按最高不同位分裂再展开到四叉，前三片聚在同一分支。
+    auto data = PointGroups({{1000, 0, 0}, {2, 0, 0}, {100, 0, 0}, {1, 0, 0}, {400, 0, 0}, {0, 0, 0}});
+    auto& tree = data.hierarchy;
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, tree));
+    CheckHierarchy(data, tree);
+    REQUIRE(tree.nodes.size() == 8);
+    const auto& root = tree.nodes.at(0);
+    auto& branch = tree.nodes.at(root.childNodeIndices[0]);
+    REQUIRE_FALSE(branch.IsLeaf());
+    CHECK(branch.boundsCenter[0] == 1);
+    CHECK(branch.boundsExtent[0] == 1);
+    CHECK(tree.nodes.at(root.childNodeIndices[1]).groupPartIndex == 2);
+    CHECK(tree.nodes.at(root.childNodeIndices[2]).groupPartIndex == 4);
+    CHECK(tree.nodes.at(root.childNodeIndices[3]).groupPartIndex == 0);
+
+    std::vector<uint8_t> bytes;
+    REQUIRE(SerializeMeshletFile(data, bytes));
+    MeshletFileData loaded;
+    REQUIRE(DeserializeMeshletFile(bytes, loaded));
+    CHECK(loaded.hierarchy.nodes == tree.nodes);
+
+    SECTION("unary branch")
+    {
+        branch.childNodeIndices[1] = branch.childNodeIndices[2] = Node::kInvalidIndex;
+    }
+    SECTION("gap")
+    {
+        branch.childNodeIndices[1] = Node::kInvalidIndex;
+    }
+    SECTION("repeated child")
+    {
+        branch.childNodeIndices[1] = branch.childNodeIndices[0];
+    }
+    CHECK_FALSE(data.HasValidHierarchy());
+}
+
+TEST_CASE("SAH treelet optimization regroups neighbors across a Morton split", "[meshlet][hierarchy]")
+{
+    // X = 50 将 2、3 分到不同的初始子树。枚举七叶的 10395 种拓扑，唯一最优解的
+    // 内部表面积之和为 26262，展开为四叉后是三对近邻和一个独立切片。
+    const auto data = PointGroups({{0, 0, 0}, {1, 1, 0}, {49, 25, 0}, {51, 26, 0},
+                                   {98, 99, 0}, {100, 100, 0}, {10, 80, 0}});
+    MeshletHierarchy tree;
+    REQUIRE(MeshletBuilder::BuildHierarchyByLOD(data, tree));
+    CheckHierarchy(data, tree);
+    std::vector<uint32_t> masks;
+    for (uint32_t child : tree.nodes.at(tree.lodRoots.at(0)).childNodeIndices)
+    {
+        const auto& node = tree.nodes.at(child);
+        if (node.IsLeaf())
+        {
+            masks.push_back(1u << node.groupPartIndex);
+            continue;
+        }
+        uint32_t mask = 0;
+        for (uint32_t id : node.childNodeIndices)
+        {
+            if (id != Node::kInvalidIndex)
+            {
+                const auto& leaf = tree.nodes.at(id);
+                REQUIRE(leaf.IsLeaf());
+                mask |= 1u << leaf.groupPartIndex;
+            }
+        }
+        masks.push_back(mask);
+    }
+    std::sort(masks.begin(), masks.end());
+    CHECK(masks == std::vector<uint32_t>{0b0000011, 0b0001100, 0b0110000, 0b1000000});
+}
+
+TEST_CASE("Large LOD rebuilds are deterministic with repeated Morton keys", "[meshlet][hierarchy]")
+{
+    std::vector<Point> points;
+    for (uint32_t i = 0; i < 2048; ++i)
+    {
+        const uint32_t cell = (i * 413) % 1024;
+        points.push_back({float(cell % 32), float(cell / 32), float(cell % 7)});
+    }
+    auto data = PointGroups(points);
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, data.hierarchy));
+    REQUIRE(data.HasValidHierarchy());
+    const auto first = data.hierarchy;
+    REQUIRE(MeshletBuilder::BuildHierarchy(data, data.hierarchy));
+    CHECK(data.hierarchy.lodRoots == first.lodRoots);
+    CHECK(data.hierarchy.nodes == first.nodes);
+}
+
+TEST_CASE("MPG3 bounds the depth of a skewed single-LOD tree", "[meshlet][hierarchy]")
+{
+    constexpr uint32_t count = 128;
+    auto data = PointGroups(std::vector<Point>(count, {0, 0, 0}));
+    MeshletBuilder::HierarchyLeavesByLOD leaves;
+    REQUIRE(MeshletBuilder::BuildHierarchyLeaves(data, leaves));
+
+    // 这条链的每条边都向前，所有切片恰好出现一次，且包围体正确。只有深度异常。
+    auto& tree = data.hierarchy;
+    tree.rootIndex = 0;
+    tree.lodRoots = {0};
+    tree.nodes.resize(count - 1);
+    tree.nodes.insert(tree.nodes.end(), leaves[0].begin(), leaves[0].end());
+    for (uint32_t i = 0; i + 1 < count; ++i)
+    {
+        tree.nodes[i].childNodeIndices[0] = i + 1;
+        tree.nodes[i].childNodeIndices[1] = count + i;
+    }
+    REQUIRE(MeshletBuilder::PropagateHierarchyBounds(tree));
+    CHECK_FALSE(data.HasValidHierarchy());
+}
+
 TEST_CASE("Parent volumes include children after rounding to a float center", "[meshlet][hierarchy]")
 {
     const auto data = PointGroups({{16777216, -1e-8f, 0}, {16777218, 1, 0}});
