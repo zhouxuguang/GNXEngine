@@ -105,6 +105,40 @@ bool MeshletBuilder::AllocatePages(MeshletFileData& data)
         [&](const MeshletGroupPart& part) { parts.push_back(part); return true; }))
         return false;
 
+    // §4.6.1 算法 4.7。按粗到细的页序遍历，父簇只会位于本页或之前的页。
+    std::vector<uint32_t> meshletPages(data.meshlets.size());
+    std::vector<uint32_t> lastSeen(pages.size(), UINT32_MAX);
+    std::vector<MeshletFileData::PageDependencyRange> ranges(pages.size());
+    std::vector<uint32_t> dependencies;
+    for (uint32_t i = 0; i < pages.size(); ++i)
+    {
+        const auto& page = pages[i];
+        std::fill_n(meshletPages.begin() + page.firstMeshlet, page.meshletCount, i);
+        auto& range = ranges[i];
+        range.start = static_cast<uint32_t>(dependencies.size());
+        for (uint32_t j = 0; j < page.partCount; ++j)
+        {
+            const auto& part = parts[page.firstPart + j];
+            for (uint32_t parent : data.groups[part.groupIndex].parents)
+            {
+                const uint32_t parentPage = meshletPages[parent];
+                if (parentPage == i || lastSeen[parentPage] == i)
+                {
+                    continue;
+                }
+                if (dependencies.size() == UINT32_MAX)
+                {
+                    return false;
+                }
+                lastSeen[parentPage] = i;
+                dependencies.push_back(parentPage);
+                ++range.count;
+            }
+        }
+    }
+
+    data.pageDependencyRanges.swap(ranges);
+    data.pageDependencies.swap(dependencies);
     data.pages.swap(pages);
     data.groupParts.swap(parts);
     data.hierarchy = {}; // 原有叶节点的切片号、页内偏移和请求区间可能已失效。

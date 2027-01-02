@@ -222,6 +222,15 @@ struct MeshletFileData
     // §4.5.3 排序、分页后构建的总树。读取 MPG3 时直接恢复，无需重新建树。
     MeshletHierarchy hierarchy;
 
+    // §4.6.1 分页时生成的直接父页。每页对应一个连续区间，不写入 MPG3。
+    struct PageDependencyRange
+    {
+        uint32_t start = 0;
+        uint32_t count = 0;
+    };
+    std::vector<PageDependencyRange> pageDependencyRanges;
+    std::vector<uint32_t> pageDependencies;
+
     uint32_t GetVertexCount() const { return static_cast<uint32_t>(vertexPositions.size() / 3); }
     uint32_t GetMeshletCount() const { return static_cast<uint32_t>(meshlets.size()); }
     uint32_t GetLODCount() const { return lodCount; }
