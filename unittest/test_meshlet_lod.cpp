@@ -444,24 +444,48 @@ TEST_CASE("Selection comparison detects equal-count ID swaps and counter-only mi
     CHECK_FALSE(SelectionDifference(p, reference, actual).empty());
 }
 
-TEST_CASE("Task dispatch covers every group part, even when a dispatch row overflows", "[meshlet][lod]")
+TEST_CASE("Task grids cover all candidates without exceeding a device or batch limit", "[meshlet][lod][bvh]")
 {
-    MeshletFileData data;
-    data.lodCount = 1;
-    data.lodMeshletOffsets = {0};
-    data.lodMeshletCounts = {1};
-    data.groups.resize(1);
-    // Only the number of leaf records is relevant to the dispatch dimensions.
-    for (const uint32_t leaves : {0u, 1u, 32u, 65535u, 65536u, 65537u, 131071u})
+    CHECK(MakeTaskGrid(0, 1, 1).batchSize == 0);
+    CHECK(MakeTaskGrid(1, 0, 1).batchSize == 0);
+    CHECK(MakeTaskGrid(1, 1, 0).batchSize == 0);
+    const auto small = MakeTaskGrid(7, 4, 25);
+    CHECK(small.width == 7);
+    CHECK(small.batchSize == 21);
+    const auto limited = MakeTaskGrid(65535, 65535, 1024);
+    CHECK(limited.Batches(1073) == 2);
+    CHECK(limited.Tasks(1073, 1) == 49);
+    CHECK(limited.Batches(214600) == 210);
+    // Guarded commands run highest slot first, including any leading empty draws.
+    const TaskGrid guarded{64, 64, true};
+    CHECK(guarded.Tasks(0, 0) == 0);
+    CHECK(guarded.Tasks(71, 2) == 0);
+    CHECK(guarded.Tasks(71, 1) == 64);
+    CHECK(guarded.Tasks(71, 0) == 7);
+    CHECK(guarded.Tasks(128, 0) == 64);
+    CHECK(guarded.Tasks(128, 1) == 64);
+    for (auto grid : {small, limited, MakeTaskGrid(65535, 65535, 1u << 22)})
     {
-        data.groupParts.resize(leaves);
-        const auto p = MakeParams(data);
-        CHECK(p.taskCount == leaves);
-        CHECK(p.groupsX <= 65535u);
-        CHECK(p.DispatchZ() == (leaves + 65534u) / 65535u);
-        CHECK(p.groupsX * p.DispatchZ() >= leaves);
-        if (leaves)
-            CHECK(p.groupsX * p.DispatchZ() - leaves < p.DispatchZ());
+        for (uint32_t count : {0u, 1u, grid.width, grid.width + 1, grid.batchSize, grid.batchSize + 1, 214600u})
+        {
+            CAPTURE(grid.width, grid.batchSize, count);
+            uint32_t covered = 0;
+            const uint32_t commands = grid.Batches(count);
+            for (uint32_t i = 0; i < commands; ++i)
+            {
+                const uint32_t n = grid.Tasks(count, i);
+                const uint32_t launched = std::min(n, grid.width) * grid.Rows(n);
+                REQUIRE(covered == i * grid.batchSize);
+                REQUIRE(launched <= grid.batchSize);
+                REQUIRE(launched >= n);
+                REQUIRE(launched - n < grid.width);
+                if (i + 1 < commands)
+                    REQUIRE(n == grid.batchSize);
+                covered += n;
+            }
+            CHECK(covered == count);
+            CHECK(grid.Tasks(count, commands) == 0);
+        }
     }
 }
 

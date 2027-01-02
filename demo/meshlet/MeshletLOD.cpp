@@ -73,6 +73,35 @@ bool BoxInFrustum(const Node& node, double padding, const Instance& inst, const 
 }
 } // namespace
 
+TaskGrid MakeTaskGrid(uint32_t maxX, uint32_t maxY, uint32_t maxTotal)
+{
+    const uint32_t width = std::min({maxX, maxTotal, 65535u});
+    if (!width || !maxY)
+        return {};
+    // Bound the product, including padding, to the device's total grid limit.
+    return {width, width * std::min({maxY, maxTotal / width, 65535u})};
+}
+
+uint32_t TaskGrid::Batches(uint32_t capacity) const
+{
+    return std::max(1u, DivideUp(capacity, batchSize));
+}
+
+uint32_t TaskGrid::Tasks(uint32_t count, uint32_t batch) const
+{
+    const uint64_t base = uint64_t(batch) * batchSize;
+    // Guarded commands execute in reverse slot order. The final partial row
+    // belongs in slot zero, after any full rows, so real task IDs stay aligned.
+    if (guardEmpty && base < count)
+        return batch ? batchSize : 1 + (count - 1) % batchSize;
+    return base < count ? std::min(count - uint32_t(base), batchSize) : 0;
+}
+
+uint32_t TaskGrid::Rows(uint32_t tasks) const
+{
+    return std::max(1u, DivideUp(tasks, width));
+}
+
 Params MakeParams(const MeshletFileData& data)
 {
     Params p;

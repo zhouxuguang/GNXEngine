@@ -63,6 +63,17 @@ static_assert(sizeof(ClusterLinks) == 8 && sizeof(Group) == 32 && sizeof(Instanc
 static_assert(sizeof(RenderSystem::MeshletGroupPart) == 20);
 static_assert(sizeof(Params) == 64 && offsetof(Params, highlightFirst) == 48);
 
+// Commands cover consecutive ranges, with only the very last row allowed to have padding.
+struct TaskGrid
+{
+    uint32_t width, batchSize;
+    bool guardEmpty = false; // Single-row Metal grids that must explicitly retire an empty batch.
+    uint32_t Batches(uint32_t capacity) const;
+    uint32_t Tasks(uint32_t count, uint32_t batch) const;
+    uint32_t Rows(uint32_t tasks) const;
+};
+TaskGrid MakeTaskGrid(uint32_t maxX, uint32_t maxY, uint32_t maxTotal);
+
 struct CandidatePart
 {
     uint32_t instanceIndex, groupPartIndex;
