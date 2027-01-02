@@ -464,20 +464,12 @@ void MTLGraphicsPipeline::Generate(const FrameBufferFormat& frameBufferFormat)
                     // fallback to PSO reflection if not available.
                     if (mShader && mShader->HasTaskThreadgroupSize())
                     {
+                        // A threadgroup can span multiple SIMD groups. Truncating it to
+                        // objectThreadExecutionWidth drops lanes required by [numthreads].
                         const uint32_t* ts = mShader->GetTaskThreadgroupSize();
                         mTaskThreadgroupSize[0] = ts[0];
                         mTaskThreadgroupSize[1] = ts[1];
                         mTaskThreadgroupSize[2] = ts[2];
-                        
-                        uint32_t objExecWidth = (uint32_t)mMeshPipelineState.objectThreadExecutionWidth;
-                        uint32_t objMaxTotal  = (uint32_t)mMeshPipelineState.maxTotalThreadsPerObjectThreadgroup;
-                        if (objExecWidth > 0 && objExecWidth < mTaskThreadgroupSize[0])
-                        {
-                            // 这里shader中指定的numthreads可能超过当前的objExecWidth最大值，需要钳制到objExecWidth和mTaskThreadgroupSize[0]最小值
-                            mTaskThreadgroupSize[0] = std::min(objExecWidth, mTaskThreadgroupSize[0]);
-                            mTaskThreadgroupSize[1] = std::min(objMaxTotal / mTaskThreadgroupSize[0], mTaskThreadgroupSize[1]);
-                            mTaskThreadgroupSize[2] = 1;
-                        }
                     }
                     else
                     {
