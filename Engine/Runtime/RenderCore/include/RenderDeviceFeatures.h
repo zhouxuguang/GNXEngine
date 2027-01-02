@@ -76,6 +76,11 @@ struct RenderDeviceFeatures
         uint32_t maxComputeWorkGroupSize[3]      = {0, 0, 0};
         uint32_t maxComputeWorkGroupCount[3]     = {0, 0, 0};
 
+        // Task grids for DrawMeshTasks[Indirect]. Conservative defaults for backends
+        // without a device query. Keep each draw inside the portable mesh grid limit.
+        uint32_t maxTaskWorkGroupCount[3] = {65535, 65535, 65535};
+        uint32_t maxTaskWorkGroupTotalCount = 1u << 22;
+
         // ---- Framebuffer ----
         uint32_t maxFramebufferWidth  = 0;
         uint32_t maxFramebufferHeight = 0;

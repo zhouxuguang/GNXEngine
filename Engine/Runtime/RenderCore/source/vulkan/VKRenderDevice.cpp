@@ -187,6 +187,13 @@ void VKRenderDevice::InitializeFeatures()
     L.maxComputeWorkGroupCount[0]      = props.limits.maxComputeWorkGroupCount[0];
     L.maxComputeWorkGroupCount[1]      = props.limits.maxComputeWorkGroupCount[1];
     L.maxComputeWorkGroupCount[2]      = props.limits.maxComputeWorkGroupCount[2];
+    if (ext.enableMeshShaderEXT)
+    {
+        const auto& mesh = ctx.deviceExtProperties.meshShaderProperties;
+        for (unsigned i = 0; i < 3; ++i)
+            L.maxTaskWorkGroupCount[i] = mesh.maxTaskWorkGroupCount[i];
+        L.maxTaskWorkGroupTotalCount = mesh.maxTaskWorkGroupTotalCount;
+    }
     L.maxFramebufferWidth              = props.limits.maxFramebufferWidth;
     L.maxFramebufferHeight             = props.limits.maxFramebufferHeight;
     L.maxFramebufferLayers             = props.limits.maxFramebufferLayers;
