@@ -57,6 +57,11 @@ void MeshletFrameWork::Initlize()
     if (!mGrid.batchSize)
         return Fail("Device has no usable task grid");
     mParams.groupsX = mGrid.width;
+    if (mOptions.benchmark)
+    {
+        mShowPanel = false;
+        mShowStats = false;
+    }
     mInstances = MakeInstances(mExtent, mOptions.validate, mOptions.singleOnly);
     LOG_INFO("Cluster hierarchy: %u LODs, %zu groups, %u attributes per vertex",
              mData.lodCount, mData.groups.size(), mData.vertexAttributeCount);
@@ -73,7 +78,7 @@ void MeshletFrameWork::Initlize()
         !mGpuCull.Init(mRenderDevice, mData, GetBVHLayout(), mOptions.singleOnly ? 1 : GridInstances,
                        mGrid, mLeavesSSBO, mLinksSSBO))
     {
-        if (mOptions.validate)
+        if (mOptions.validate || mOptions.benchmark)
             return Fail("Failed to initialize GPU BVH resources");
         mOptions.direct = true;
         std::fprintf(stderr, "Meshlet: GPU BVH resources unavailable, continuing with direct drawing\n");
@@ -223,7 +228,7 @@ bool MeshletFrameWork::CreatePipeline()
 void MeshletFrameWork::Resize(uint32_t width, uint32_t height)
 {
     // Keep the Metal drawable and ImGui scissors at the capture resolution on Retina.
-    if ((mOptions.validate) && mRenderDevice && mRenderDevice->GetRenderDeviceType() == RenderDeviceType::METAL)
+    if ((mOptions.validate || mOptions.benchmark) && mRenderDevice && mRenderDevice->GetRenderDeviceType() == RenderDeviceType::METAL)
     {
         width = CaptureWidth;
         height = CaptureHeight;
@@ -238,7 +243,7 @@ void MeshletFrameWork::Resize(uint32_t width, uint32_t height)
     if (!camera)
     {
         camera = scene->CreateCamera("MainCamera");
-        if (mOptions.validate)
+        if (mOptions.validate || mOptions.benchmark)
             scene->DestroyCameraController();
         FrameModel();
     }
@@ -521,8 +526,14 @@ bool MeshletFrameWork::RenderScene()
         mCullView = view;
     }
 
-    if (mImageName && !RenderOffscreen(command))
+    if ((mImageName || mOptions.benchmark) && !RenderOffscreen(command))
         return false;
+    if (mOptions.benchmark)
+    {
+        // Time a complete frame without swapchain pacing, overlays or a readback.
+        command->Submit();
+        return MeasureFrame(command);
+    }
     if (mImageName)
     {
         auto encoder = command->CreateDefaultRenderEncoder(MakeClearColor(0.045f, 0.065f, 0.105f, 1.0f));

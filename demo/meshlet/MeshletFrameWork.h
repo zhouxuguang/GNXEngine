@@ -19,6 +19,7 @@ struct MeshletOptions
     bool bvh = false;
     bool singleOnly = false;
     bool direct = false;
+    bool benchmark = false;
     bool rebuildBVH = false;
 };
 
@@ -57,6 +58,7 @@ private:
     bool RenderOffscreen(const RenderCore::CommandBufferPtr& command);
     bool CheckImage();
     void FinishValidationFrame(bool success);
+    bool MeasureFrame(const RenderCore::CommandBufferPtr& command);
 
     MeshletOptions mOptions;
     int mExitCode = 1;
@@ -67,6 +69,7 @@ private:
     RenderCore::RCBufferPtr mLinksSSBO, mGroupsSSBO, mLeavesSSBO, mInstanceSSBO;
     MeshletLOD::TaskGrid mGrid{};
     std::vector<RenderCore::UniformBufferPtr> mBatchParams;
+    std::vector<double> mGpuTimes;
     RenderCore::RCBufferPtr mFeedback, mReadback, mClearBuffer;
     RenderCore::CommandBufferPtr mPendingStats;
     RenderSystem::MeshletFileData mData;

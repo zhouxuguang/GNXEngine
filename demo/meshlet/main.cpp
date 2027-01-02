@@ -6,7 +6,7 @@ int main(int argc, char* argv[])
 {
     MeshletOptions options;
     bool validateBVH = false;
-    const char* usage = "meshlet [model.meshlet] [--single] [--bvh] [--direct | --rebuild-bvh]\n"
+    const char* usage = "meshlet [model.meshlet] [--single] [--bvh] [--direct | --rebuild-bvh] [--benchmark]\n"
                         "        [--validate-lod [--sweep] [--capture-dir directory]]\n"
                         "meshlet [model.meshlet] [--single] --validate-bvh [--sweep]  (CPU only, no window)\n";
     for (int i = 1; i < argc; ++i)
@@ -18,6 +18,8 @@ int main(int argc, char* argv[])
             validateBVH = true;
         else if (arg == "--direct")
             options.direct = true;
+        else if (arg == "--benchmark")
+            options.benchmark = true;
         else if (arg == "--rebuild-bvh")
             options.rebuildBVH = true;
         else if (arg == "--single")
@@ -41,8 +43,8 @@ int main(int argc, char* argv[])
             return 2;
         }
     }
-    if ((validateBVH && (options.validate || options.bvh || options.direct || options.rebuildBVH)) ||
-        (options.direct && options.rebuildBVH) ||
+    if ((validateBVH && (options.validate || options.bvh || options.benchmark || options.direct || options.rebuildBVH)) ||
+        (options.direct && options.rebuildBVH) || (options.benchmark && (options.validate || options.bvh)) ||
         (!options.validate && !options.captureDirectory.empty()) || (options.sweep && !options.validate && !validateBVH))
     {
         std::fputs(usage, stderr);

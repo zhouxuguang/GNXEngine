@@ -253,14 +253,15 @@ bool MeshletFrameWork::RenderOffscreen(const RenderCore::CommandBufferPtr& comma
 {
     using namespace RenderCore;
     constexpr uint32_t w = CaptureWidth, h = CaptureHeight;
-    if (!mImageReadback)
+    if (!mImage)
     {
         mImage = mRenderDevice->CreateTexture2D(kTexFormatRGBA8, TextureUsage::TextureUsageRenderTarget, w, h, 1);
         mDepth = mRenderDevice->CreateTexture2D(kTexFormatDepth32Float, TextureUsage::TextureUsageRenderTarget, w, h, 1);
-        mImageReadback = mRenderDevice->CreateBuffer(
-            RCBufferDesc(w * h * 4, RCBufferUsage::TransferDst, StorageModeShared));
+        if (!mOptions.benchmark)
+            mImageReadback = mRenderDevice->CreateBuffer(
+                RCBufferDesc(w * h * 4, RCBufferUsage::TransferDst, StorageModeShared));
     }
-    if (!mImage || !mDepth || !mImageReadback || !mImageReadback->IsValid())
+    if (!mImage || !mDepth || (!mOptions.benchmark && (!mImageReadback || !mImageReadback->IsValid())))
         return false;
     RenderPass pass;
     pass.renderRegion = Rect2D(0, 0, w, h);
@@ -277,6 +278,9 @@ bool MeshletFrameWork::RenderOffscreen(const RenderCore::CommandBufferPtr& comma
         ImGui::GetDrawData()->ScaleClipRects({float(w) / mWidth, float(h) / mHeight});
     if (!Draw(command, &pass))
         return false;
+
+    if (mOptions.benchmark)
+        return true;
 
     // The render pass leaves this attachment in the backend's post-render layout.
     // Make its writes visible to the copy and transition it to a transfer source.
@@ -357,4 +361,30 @@ void MeshletFrameWork::FinishValidationFrame(bool success)
                 mOptions.sweep ? SweepFrames : 0, mMixedFrames);
     mExitCode = 0;
     GNXEngine::GetRenderWindow()->RequestClose();
+}
+
+
+// Benchmark only. Normal frames never wait for timing samples or read traversal data.
+bool MeshletFrameWork::MeasureFrame(const RenderCore::CommandBufferPtr& command)
+{
+    command->WaitUntilCompleted();
+    const double ms = command->GetGPUTimeMS();
+    if (!(ms > 0))
+    {
+        std::fprintf(stderr, "GPU timestamps unavailable on this backend\n");
+        return false;
+    }
+    if (++mValidationFrame > 40)
+        mGpuTimes.push_back(ms);
+    if (mGpuTimes.size() == 120)
+    {
+        std::sort(mGpuTimes.begin(), mGpuTimes.end());
+        std::printf("GPU path=%s instances=%u offscreen=%ux%u threshold=%.2f cull=%u samples=%zu median=%.4fms p95=%.4fms\n",
+                    mOptions.direct ? "direct" : mOptions.rebuildBVH ? "gpu-bvh-rebuild" : "gpu-bvh-reuse",
+                    mParams.instanceCount, mWidth, mHeight,
+                    mParams.threshold, mParams.frustumCull, mGpuTimes.size(),
+                    (mGpuTimes[59] + mGpuTimes[60]) * 0.5, mGpuTimes[113]);
+        GNXEngine::GetRenderWindow()->RequestClose();
+    }
+    return true;
 }
