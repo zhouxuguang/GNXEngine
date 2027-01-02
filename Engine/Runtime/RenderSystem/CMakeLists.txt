@@ -41,8 +41,8 @@ target_compile_definitions(RenderSystem PRIVATE RENDERSYSTEM_EXPORTS)
 
 target_include_directories(RenderSystem PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../ThirdParty/glm-0.9.9.8)
 
-# meshoptimizer 用于 meshlet 构建
-target_link_libraries(RenderSystem PRIVATE metis meshoptimizer)
+# meshlet 分组、简化与离线 BVH 并行构建
+target_link_libraries(RenderSystem PRIVATE metis meshoptimizer tbb)
 
 # Dear ImGui：UI 层（仅核心库，渲染/输入后端由本模块自研 RHI 实现）
 target_link_libraries(RenderSystem PRIVATE imgui)
