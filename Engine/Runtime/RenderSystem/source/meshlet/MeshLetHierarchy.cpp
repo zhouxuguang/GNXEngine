@@ -347,6 +347,54 @@ uint32_t BuildLODRange(const MeshletBuilder::HierarchyLeavesByLOD& leaves, uint3
     return index;
 }
 
+// §4.6.2 空间排序后按切片反查最终叶节点。每个切片所在页都要能修复整组。
+bool BuildHierarchyFixups(const MeshletFileData& data, MeshletHierarchy& hierarchy)
+{
+    const auto& parts = data.groupParts;
+    std::vector<uint32_t> leafForPart(parts.size());
+    uint64_t fixupCount = 0;
+    for (uint32_t i = 0; i < hierarchy.nodes.size(); ++i)
+    {
+        const Node& node = hierarchy.nodes[i];
+        if (node.IsLeaf())
+        {
+            leafForPart[node.groupPartIndex] = i;
+            fixupCount += node.requestPageCount;
+        }
+    }
+    if (fixupCount > UINT32_MAX)
+    {
+        return false;
+    }
+
+    hierarchy.pageFixups.reserve(static_cast<size_t>(fixupCount));
+    hierarchy.pageFixupRanges.resize(data.pages.size());
+    for (size_t partBegin = 0; partBegin < parts.size();)
+    {
+        // 同组切片连续且每页一片。常驻根页仍是修复目标，只从生效条件中排除。
+        const Node& leaf = hierarchy.nodes[leafForPart[partBegin]];
+        const size_t partEnd = partBegin + leaf.requestPageCount;
+        const uint32_t pageBegin = std::max(leaf.requestPageBegin, data.GetRootPageCount());
+        const uint32_t pageEnd = leaf.requestPageBegin + leaf.requestPageCount;
+        const uint32_t pageCount = pageBegin < pageEnd ? pageEnd - pageBegin : 0;
+        for (size_t i = partBegin; i < partEnd; ++i)
+        {
+            auto& range = hierarchy.pageFixupRanges[parts[i].pageIndex];
+            if (range.count == 0)
+            {
+                range.start = static_cast<uint32_t>(hierarchy.pageFixups.size());
+            }
+            range.count += leaf.requestPageCount;
+            for (size_t j = partBegin; j < partEnd; ++j)
+            {
+                hierarchy.pageFixups.push_back({pageCount ? pageBegin : 0, pageCount, leafForPart[j], parts[j].pageIndex});
+            }
+        }
+        partBegin = partEnd;
+    }
+    return true;
+}
+
 bool BuildTrees(const MeshletFileData& data, MeshletHierarchy& outHierarchy, bool mergeLODs)
 {
     // 二叉临时树和最终树都至多有 2N - 1 个节点，UINT32_MAX 留作无效下标。
@@ -372,6 +420,10 @@ bool BuildTrees(const MeshletFileData& data, MeshletHierarchy& outHierarchy, boo
         }
     }
     if (!PropagateBounds(hierarchy.nodes, hierarchy.lodRoots, hierarchy.rootIndex))
+    {
+        return false;
+    }
+    if (mergeLODs && !BuildHierarchyFixups(data, hierarchy))
     {
         return false;
     }

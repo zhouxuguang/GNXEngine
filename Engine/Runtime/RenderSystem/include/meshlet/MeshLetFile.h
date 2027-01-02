@@ -103,6 +103,7 @@ struct MeshletCluster
     uint32_t generatedByGroup = kInvalidMeshletGroup; // LOD0 没有生成组
 };
 
+// 对应nanite的cluster group
 struct MeshletGroup
 {
     uint32_t lodLevel = 0;
@@ -173,12 +174,30 @@ static_assert(sizeof(MeshletHierarchyNode) == 80 && alignof(MeshletHierarchyNode
 static_assert(offsetof(MeshletHierarchyNode, childNodeIndices) == 48);
 static_assert(offsetof(MeshletHierarchyNode, numClusters) == 76 && offsetof(MeshletHierarchyNode, requestPageCount) == 78);
 
+// §4.6.2 修复条件是簇组覆盖的非根页区间。目标叶节点已持有页内簇偏移。
+struct MeshletHierarchyFixup
+{
+    uint32_t pageDependencyBegin;
+    uint32_t pageDependencyCount;
+    uint32_t hierarchyNodeIndex; // 总 BVH 中的叶节点下标
+    uint32_t pageIndex;          // 目标切片所在的逻辑页
+};
+
 // §4.5.3 所有根和子节点都使用同一数组的全局下标。合并后仍保留各层入口。
 struct MeshletHierarchy
 {
     std::vector<MeshletHierarchyNode> nodes;
     std::vector<uint32_t> lodRoots; // lodRoots[0] 对应最细层，单切片的根本身就是叶节点。
     uint32_t rootIndex = MeshletHierarchyNode::kInvalidIndex; // 非空总树为 0，空输入或仅分层时无效。
+
+    // 仅构建总树时生成，每个逻辑页在 pageFixups 中占一个连续区间，不写入 MPG3。
+    struct PageFixupRange
+    {
+        uint32_t start = 0;
+        uint32_t count = 0;
+    };
+    std::vector<PageFixupRange> pageFixupRanges;
+    std::vector<MeshletHierarchyFixup> pageFixups;
 };
 
 // -----------------------------------------------------------------------
