@@ -505,7 +505,10 @@ bool MeshletFrameWork::RenderScene()
         mBatchParams[i]->SetData(&gpuParams, 0, sizeof(gpuParams));
     }
 
-    if (mOptions.validate || !mOptions.direct)
+    // The asset and instance transforms are immutable. Reuse only GPU buffers for
+    // an identical view. Validation rebuilds and verifies even repeated frames.
+    const MeshletLOD::CullView view{CurrentCamera(), gpuParams};
+    if (mOptions.validate || (!mOptions.direct && (mOptions.rebuildBVH || view != mCullView)))
     {
         const auto& params = mBatchParams.front();
         if (!mGpuCull.InitQueues(command, params, gpuParams.instanceCount))
@@ -515,6 +518,7 @@ bool MeshletFrameWork::RenderScene()
         const auto camera = SceneManager::GetInstance()->GetRenderInfo().cameraUBO;
         if (!mGpuCull.Traverse(command, params, camera, mInstanceSSBO, gpuParams.instanceCount))
             return false;
+        mCullView = view;
     }
 
     if (mImageName && !RenderOffscreen(command))

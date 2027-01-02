@@ -103,6 +103,19 @@ struct Camera
     float nearZ;
 };
 
+// All variable inputs to traversal for a resident asset with fixed transforms.
+struct CullView
+{
+    Camera camera{};
+    uint32_t first = 0, count = 0, frustumCull = 0;
+    float threshold = 0;
+
+    CullView() = default;
+    CullView(const Camera& c, const Params& p)
+        : camera(c), first(p.firstInstance), count(p.instanceCount), frustumCull(p.frustumCull), threshold(p.threshold) {}
+    bool operator==(const CullView& other) const;
+};
+
 double ProjectError(const Vector4f& viewSphere, float error, double focalPixels, double nearZ);
 bool PassesCut(double own, double parent, double threshold);
 std::vector<uint32_t> Reference(const MeshletFileData& data, const Params& params,

@@ -19,6 +19,7 @@ struct MeshletOptions
     bool bvh = false;
     bool singleOnly = false;
     bool direct = false;
+    bool rebuildBVH = false;
 };
 
 class MeshletFrameWork : public GNXEngine::AppFrameWork
@@ -73,6 +74,7 @@ private:
     float mExtent = 1;
     std::vector<MeshletLOD::Instance> mInstances;
     MeshletLOD::Params mParams;
+    MeshletLOD::CullView mCullView{};
     MeshletLOD::Totals mTotals;
     struct BVHView
     {

@@ -111,6 +111,20 @@ Params MakeParams(const MeshletFileData& data)
     return p;
 }
 
+bool CullView::operator==(const CullView& other) const
+{
+    if (first != other.first || count != other.count || frustumCull != other.frustumCull ||
+        threshold != other.threshold || camera.width != other.camera.width || camera.nearZ != other.camera.nearZ)
+        return false;
+    // Even a sub-pixel movement can cross a replacement threshold or a frustum plane.
+    for (unsigned row = 0; row < 4; ++row)
+        for (unsigned col = 0; col < 4; ++col)
+            if (camera.view[row][col] != other.camera.view[row][col] ||
+                camera.projection[row][col] != other.camera.projection[row][col])
+                return false;
+    return true;
+}
+
 size_t Params::FeedbackWords(Capture type) const
 {
     const size_t counts = 2 * size_t(instanceCount) + levelCount;

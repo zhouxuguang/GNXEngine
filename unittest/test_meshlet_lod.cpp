@@ -51,6 +51,42 @@ MeshletFileData TestAsset()
 }
 }
 
+TEST_CASE("Only identical culling inputs reuse a resident GPU cut", "[meshlet][lod][bvh]")
+{
+    Camera camera{Identity(), Matrix4x4f::CreateInfiniteReverseZPerspective(45, 1.f, 0.1f), 720, 0.1f};
+    Params params;
+    const CullView view(camera, params);
+    CHECK(view != CullView{});
+    params.mode = ViewMode::Error;
+    params.capture = Capture::Selection;
+    params.shaded = 0;
+    CHECK(view == CullView(camera, params));
+    auto changed = view;
+    changed.camera.view[1][3] += 1e-7f;
+    CHECK(view != changed);
+    changed = view;
+    changed.camera.projection[0][0] += 1e-5f;
+    CHECK(view != changed);
+    changed = view;
+    ++changed.camera.width;
+    CHECK(view != changed);
+    changed = view;
+    changed.camera.nearZ *= 2;
+    CHECK(view != changed);
+    changed = view;
+    changed.threshold = std::nextafter(view.threshold, 2.f);
+    CHECK(view != changed);
+    changed = view;
+    changed.frustumCull = 0;
+    CHECK(view != changed);
+    changed = view;
+    ++changed.first;
+    CHECK(view != changed);
+    changed = view;
+    ++changed.count;
+    CHECK(view != changed);
+}
+
 TEST_CASE("Projection handles zero error, virtual roots, near plane and oblique tangents", "[meshlet][lod]")
 {
     CHECK(ProjectError({0, 0, 0, 3}, 0, 400, 0.1) == 0);
