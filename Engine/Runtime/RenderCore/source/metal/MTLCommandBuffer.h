@@ -36,6 +36,7 @@ public:
     RenderEncoderPtr CreateDefaultRenderEncoder(const ClearColor& clearColor = MakeClearColor(0, 0, 0, 1)) const override;
     
     RenderEncoderPtr CreateRenderEncoder(const RenderPass& renderPass) const override;
+    bool BeginRenderBatch(uint32_t index, uint32_t count) override;
     
     // 创建计算着色器的encoder
     ComputeEncoderPtr CreateComputeEncoder() const override;
@@ -78,6 +79,8 @@ private:
     /// 将 ResourceAccessType 映射到 MTLRenderStages
     static MTLRenderStages AccessTypeToStage(ResourceAccessType access);
 
+    std::vector<id<MTLCommandBuffer>> mSubmitted;
+    uint32_t mBatchCount = 0;
     id<MTLCommandBuffer> mCommandBuffer;
     CAMetalLayer *mMetalLayer = nil;
     mutable id<CAMetalDrawable> mCurrentDrawable = nil;

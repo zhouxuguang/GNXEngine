@@ -64,6 +64,10 @@ public:
      * @param accessType 访问类型（读/写、着色器读取等）
      */
     virtual void ResourceBarrier(RCBufferPtr buffer, ResourceAccessType accessType) = 0;
+
+    // Optional split submissions on a single graphics queue. End the preceding
+    // encoder before each split. Explicit passes must store and reload their targets.
+    virtual bool BeginRenderBatch(uint32_t index, uint32_t count) { return index == 0 && count == 1; }
 };
 
 typedef std::shared_ptr<CommandBuffer> CommandBufferPtr;

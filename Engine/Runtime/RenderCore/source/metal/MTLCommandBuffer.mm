@@ -81,23 +81,50 @@ MTLCommandBuffer::~MTLCommandBuffer()
     }
 }
 
+bool MTLCommandBuffer::BeginRenderBatch(uint32_t index, uint32_t count)
+{
+    if (!mCommandBuffer || index >= count)
+        return false;
+    if (!index)
+    {
+        if (mBatchCount)
+            return false;
+        mBatchCount = count;
+        return true;
+    }
+    if (count != mBatchCount || index != mSubmitted.size() + 1)
+        return false;
+
+    // Keep the drawable and use the same queue to order batches without a CPU wait.
+    auto next = [mCommandBuffer.commandQueue commandBuffer];
+    if (!next)
+        return false;
+    [mCommandBuffer commit];
+    mSubmitted.push_back(mCommandBuffer);
+    mCommandBuffer = next;
+    return true;
+}
+
 //创建默认的encoder，也就是屏幕渲染的encoder
 RenderEncoderPtr MTLCommandBuffer::CreateDefaultRenderEncoder(const ClearColor& clearColor) const
 {
     @autoreleasepool 
     {
-        mCurrentDrawable =  [mMetalLayer nextDrawable];
+        const bool resume = !mSubmitted.empty() && mCurrentDrawable;
+        if (!resume)
+            mCurrentDrawable = [mMetalLayer nextDrawable];
         id<MTLTexture> texture = mCurrentDrawable.texture;
 
         MTLRenderPassDescriptor *passDescriptor = [MTLRenderPassDescriptor renderPassDescriptor];
         passDescriptor.colorAttachments[0].texture = texture;
-        passDescriptor.colorAttachments[0].loadAction = MTLLoadActionClear;
+        passDescriptor.colorAttachments[0].loadAction = resume ? MTLLoadActionLoad : MTLLoadActionClear;
         passDescriptor.colorAttachments[0].storeAction = MTLStoreActionStore;
         passDescriptor.colorAttachments[0].clearColor = MTLClearColorMake(clearColor.red, clearColor.green, clearColor.blue, clearColor.alpha);
         
         passDescriptor.depthAttachment.texture = mDepthStencilTexture;
-        passDescriptor.depthAttachment.loadAction = MTLLoadActionClear;
-        passDescriptor.depthAttachment.storeAction = MTLStoreActionDontCare;
+        passDescriptor.depthAttachment.loadAction = resume ? MTLLoadActionLoad : MTLLoadActionClear;
+        const bool preserveDepth = mSubmitted.size() + 1 < mBatchCount;
+        passDescriptor.depthAttachment.storeAction = preserveDepth ? MTLStoreActionStore : MTLStoreActionDontCare;
         passDescriptor.depthAttachment.clearDepth = DepthConfig::GetDefaultClearDepth();
         
         passDescriptor.stencilAttachment.texture = mDepthStencilTexture;
@@ -305,6 +332,7 @@ void MTLCommandBuffer::WaitUntilCompleted()
     @autoreleasepool 
     {
         [mCommandBuffer waitUntilCompleted];
+        mSubmitted.clear();
         mCommandBuffer = nil;
     }
 }
