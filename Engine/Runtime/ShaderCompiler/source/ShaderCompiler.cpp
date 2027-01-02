@@ -133,6 +133,18 @@ static void patchDXCMeshShaderPayloadBug(ShaderCodePtr spirvCode, ShaderStage sh
 
     uint32_t* words = reinterpret_cast<uint32_t*>(spirvCode->data());
     size_t wordCount = spirvCode->size() / 4;
+    // Current DXC already marks the payload. Leave the mesh shader's actual
+    // groupshared scratch variables in Workgroup storage.
+    for (size_t i = 5; i < wordCount;)
+    {
+        const uint32_t size = words[i] >> 16;
+        if (!size || size > wordCount - i)
+            return;
+        if ((words[i] & 0xffff) == spv::OpVariable && size >= 4 &&
+            words[i + 3] == spv::StorageClassTaskPayloadWorkgroupEXT)
+            return;
+        i += size;
+    }
     size_t offset = 5; // skip 5-word SPIR-V header
     while (offset + 3 < wordCount)
     {
