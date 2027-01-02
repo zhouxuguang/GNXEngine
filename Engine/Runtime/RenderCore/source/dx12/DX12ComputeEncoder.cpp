@@ -9,10 +9,6 @@
 
 NAMESPACE_RENDERCORE_BEGIN
 
-namespace
-{
-} // namespace
-
 DX12ComputeEncoder::DX12ComputeEncoder(const DX12CommandBufferPtr& commandBuffer)
     : mCommandBuffer(commandBuffer)
 {
@@ -273,13 +269,10 @@ void DX12ComputeEncoder::SetOutTexture(const std::string& resourceName, RCTextur
     WriteSRVTexture(binding->bindPoint, texture, mipLevel, true);
 }
 
-void DX12ComputeEncoder::Dispatch(uint32_t threadGroupsX, uint32_t threadGroupsY,
-                                  uint32_t threadGroupsZ)
+bool DX12ComputeEncoder::PrepareDispatch()
 {
-    if (!mCommandList || !mComputePipeline)
-    {
-        return;
-    }
+    if (!mEncoding || !mCommandList || !mComputePipeline)
+        return false;
 
     // 上一轮 dispatch 写入的 UAV 与本轮之间需要 UAV barrier（RAW/WAW 保护）。
     // 引擎也会显式调用 ResourceBarrier，这里做兜底避免漏掉。
@@ -295,10 +288,32 @@ void DX12ComputeEncoder::Dispatch(uint32_t threadGroupsX, uint32_t threadGroupsY
         mPendingUAVBarriers.clear();
     }
 
-    if (!mCommandBuffer->BindComputeDescriptorTables())
+    return mCommandBuffer->BindComputeDescriptorTables();
+}
+
+void DX12ComputeEncoder::Dispatch(uint32_t threadGroupsX, uint32_t threadGroupsY,
+                                  uint32_t threadGroupsZ)
+{
+    if (!PrepareDispatch())
         return;
     mCommandList->Dispatch(threadGroupsX, threadGroupsY, threadGroupsZ);
     mCommandBuffer->MarkBlockUsedByDraw();
+}
+
+bool DX12ComputeEncoder::DispatchIndirect(RCBufferPtr buffer, uint32_t offset)
+{
+    static_assert(sizeof(DispatchIndirectCommand) == sizeof(D3D12_DISPATCH_ARGUMENTS));
+    auto args = std::dynamic_pointer_cast<DX12RCBuffer>(buffer);
+    if (!mContext || !args || !ValidDispatchRange(buffer, offset))
+        return false;
+    auto* signature = mContext->GetIndirectSignature(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
+                                                    sizeof(D3D12_DISPATCH_ARGUMENTS));
+    if (!signature || !PrepareDispatch())
+        return false;
+    mCommandBuffer->ResourceBarrier(buffer, ResourceAccessType::IndirectCommandRead);
+    mCommandList->ExecuteIndirect(signature, 1, args->GetResource(), offset, nullptr, 0);
+    mCommandBuffer->MarkBlockUsedByDraw();
+    return true;
 }
 
 NAMESPACE_RENDERCORE_END

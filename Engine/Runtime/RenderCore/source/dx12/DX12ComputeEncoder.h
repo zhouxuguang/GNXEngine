@@ -44,8 +44,10 @@ public:
     void SetOutTexture(const std::string& resourceName, RCTexturePtr texture, uint32_t mipLevel) override;
 
     void Dispatch(uint32_t threadGroupsX, uint32_t threadGroupsY, uint32_t threadGroupsZ) override;
+    bool DispatchIndirect(RCBufferPtr buffer, uint32_t offset) override;
 
 private:
+    bool PrepareDispatch();
     bool EnsureBlock();
     const DX12BindInfo* ResolveBinding(const std::string& name) const;
 

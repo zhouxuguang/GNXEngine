@@ -296,10 +296,19 @@ void VKComputeEncoder::Dispatch(uint32_t threadGroupsX, uint32_t threadGroupsY, 
     vkCmdDispatch(mCommandBuffer, threadGroupsX, threadGroupsY, threadGroupsZ);
 }
 
+bool VKComputeEncoder::DispatchIndirect(RCBufferPtr buffer, uint32_t offset)
+{
+    auto args = std::dynamic_pointer_cast<VKRCBuffer>(buffer);
+    if (!mCommandBuffer || !mVKPipeline || !args || !ValidDispatchRange(buffer, offset))
+        return false;
+    vkCmdDispatchIndirect(mCommandBuffer, args->GetVkBuffer(), offset);
+    return true;
+}
+
 void VKComputeEncoder::EndEncode()
 {
-    // vulkan中的计算着色器没有pass的概念
-    //vkCmdEndRenderingKHR(mCommandBuffer);
+    // Vulkan has no compute pass to end. Retire the pipeline binding with the encoder.
+    mVKPipeline = nullptr;
 }
 
 NAMESPACE_RENDERCORE_END

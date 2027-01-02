@@ -108,7 +108,18 @@ public:
     
     virtual void Dispatch(uint32_t threadGroupsX, uint32_t threadGroupsY, uint32_t threadGroupsZ) = 0;
     
+    // One DispatchIndirectCommand at a 4-byte aligned byte offset. Transition
+    // GPU-written arguments to IndirectCommandRead before encoding this call.
+    virtual bool DispatchIndirect(RCBufferPtr buffer, uint32_t offset = 0) = 0;
+
     virtual void EndEncode() = 0;
+
+protected:
+    static bool ValidDispatchRange(const RCBufferPtr& buffer, uint32_t offset)
+    {
+        return buffer && buffer->IsValid() && buffer->IsIndirectBuffer() && offset % 4 == 0 &&
+               uint64_t(offset) + sizeof(DispatchIndirectCommand) <= buffer->GetSize();
+    }
 };
 
 using ComputeEncoderPtr = std::shared_ptr<ComputeEncoder>;

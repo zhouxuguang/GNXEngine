@@ -243,12 +243,24 @@ void MTLComputeEncoder::Dispatch(uint32_t threadGroupsX, uint32_t threadGroupsY,
     }
 }
 
+bool MTLComputeEncoder::DispatchIndirect(RCBufferPtr buffer, uint32_t offset)
+{
+    auto args = std::dynamic_pointer_cast<MTLRCBuffer>(buffer);
+    if (!mComputeEncoder || !mMtlComputePipeline || !args || !ValidDispatchRange(buffer, offset))
+        return false;
+    [mComputeEncoder dispatchThreadgroupsWithIndirectBuffer:args->GetMTLBuffer()
+                                      indirectBufferOffset:offset
+                                     threadsPerThreadgroup:mThreadPerGroups];
+    return true;
+}
+
 void MTLComputeEncoder::EndEncode()
 {
     @autoreleasepool
     {
         // End the compute pass.
         [mComputeEncoder endEncoding];
+        mComputeEncoder = nil;
     }
 }
 

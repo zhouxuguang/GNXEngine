@@ -295,6 +295,13 @@ struct ColorAttachmentDesc
 
 static const uint32_t MAX_COLOR_ATTACHMENT_COUNT = 16;
 
+// DispatchIndirect consumes three workgroup counts, in X/Y/Z order.
+struct DispatchIndirectCommand
+{
+    uint32_t groupCountX, groupCountY, groupCountZ;
+};
+static_assert(sizeof(DispatchIndirectCommand) == 12);
+
 /**
  * Mesh shader 间接绘制命令
  */
