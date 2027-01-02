@@ -158,8 +158,6 @@ TEST_CASE("A sorted meshlet cut covers every path, including both limits and mul
     auto p = MakeParams(data);
     CHECK(p.mode == ViewMode::Cluster);
     CHECK(p.taskCount == data.groupParts.size());
-    CHECK(p.groupsX == p.taskCount);
-    CHECK(p.DispatchZ() == 1);
     p.instanceCount = 2;
     p.firstInstance = 1;
     p.frustumCull = 0;

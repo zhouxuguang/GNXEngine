@@ -6,7 +6,8 @@ int main(int argc, char* argv[])
 {
     MeshletOptions options;
     bool validateBVH = false;
-    const char* usage = "meshlet [model.meshlet] [--single] [--bvh] [--validate-lod [--sweep] [--capture-dir directory]]\n"
+    const char* usage = "meshlet [model.meshlet] [--single] [--bvh] [--direct]\n"
+                        "        [--validate-lod [--sweep] [--capture-dir directory]]\n"
                         "meshlet [model.meshlet] [--single] --validate-bvh [--sweep]  (CPU only, no window)\n";
     for (int i = 1; i < argc; ++i)
     {
@@ -15,6 +16,8 @@ int main(int argc, char* argv[])
             options.validate = true;
         else if (arg == "--validate-bvh")
             validateBVH = true;
+        else if (arg == "--direct")
+            options.direct = true;
         else if (arg == "--single")
             options.singleOnly = true;
         else if (arg == "--bvh")
@@ -36,7 +39,7 @@ int main(int argc, char* argv[])
             return 2;
         }
     }
-    if ((validateBVH && (options.validate || options.bvh)) ||
+    if ((validateBVH && (options.validate || options.bvh || options.direct)) ||
         (!options.validate && !options.captureDirectory.empty()) || (options.sweep && !options.validate && !validateBVH))
     {
         std::fputs(usage, stderr);

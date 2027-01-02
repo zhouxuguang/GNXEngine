@@ -18,6 +18,7 @@ struct MeshletOptions
     bool sweep = false;
     bool bvh = false;
     bool singleOnly = false;
+    bool direct = false;
 };
 
 class MeshletFrameWork : public GNXEngine::AppFrameWork
@@ -35,7 +36,7 @@ private:
     static bool LoadMeshletData(std::string& path, RenderSystem::MeshletFileData& data,
                                 mathutil::AxisAlignedBoxf& bounds, float& extent);
     static std::vector<MeshletLOD::Instance> MakeInstances(float extent, bool validation, bool singleOnly);
-    bool InitCullingData(std::span<const RenderSystem::MeshletGroupPart> tasks);
+    bool InitCullingData();
     bool CreatePipeline();
     void FrameModel();
     void DrawPanel();
@@ -44,14 +45,15 @@ private:
     void DrawBVHBoxes(std::span<const uint32_t> indices, const mathutil::Matrix4x4f& viewProjection,
                       const MeshletLOD::Instance& instance);
     void DrawBVHView();
-    void Draw(const RenderCore::RenderEncoderPtr& encoder);
+    void BindDrawResources(const RenderCore::RenderEncoderPtr& encoder);
+    bool Draw(const RenderCore::CommandBufferPtr& command, RenderCore::RenderPass* offscreen = nullptr);
     bool RenderScene();
     bool ReadSelection();
     bool CompareSelection(std::span<const uint32_t> actual);
 
     // Scripted views exercise the same camera, task shader and mesh pipeline as the demo.
     void ConfigureValidationFrame();
-    bool RenderValidationImage(const RenderCore::CommandBufferPtr& command);
+    bool RenderOffscreen(const RenderCore::CommandBufferPtr& command);
     bool CheckImage();
     void FinishValidationFrame(bool success);
 
@@ -63,7 +65,7 @@ private:
     RenderCore::RCBufferPtr mMeshletDescSSBO, mMeshletVertsSSBO, mMeshletTriSSBO, mVertexPosSSBO;
     RenderCore::RCBufferPtr mLinksSSBO, mGroupsSSBO, mLeavesSSBO, mInstanceSSBO;
     MeshletLOD::TaskGrid mGrid{};
-    RenderCore::UniformBufferPtr mParamsUBO;
+    std::vector<RenderCore::UniformBufferPtr> mBatchParams;
     RenderCore::RCBufferPtr mFeedback, mReadback, mClearBuffer;
     RenderCore::CommandBufferPtr mPendingStats;
     RenderSystem::MeshletFileData mData;

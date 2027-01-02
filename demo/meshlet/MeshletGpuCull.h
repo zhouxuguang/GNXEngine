@@ -17,6 +17,9 @@ public:
     bool Traverse(const RenderCore::CommandBufferPtr& command, const RenderCore::UniformBufferPtr& params,
                   const RenderCore::UniformBufferPtr& camera, const RenderCore::RCBufferPtr& instances,
                   uint32_t instanceCount) const;
+    void BindCandidates(const RenderCore::RenderEncoderPtr& encoder) const;
+    void DrawIndirect(const RenderCore::RenderEncoderPtr& encoder, uint32_t batch) const;
+
     // --validate-lod only. Record before drawing and check after the frame fence.
     bool RecordUploadReadback(const RenderCore::RenderDevicePtr& device, const RenderCore::CommandBufferPtr& command);
     bool ValidateUpload(const RenderSystem::MeshletFileData& data, const MeshletLOD::BVHLayout& layout);

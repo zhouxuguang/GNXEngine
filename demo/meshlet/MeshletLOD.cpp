@@ -108,15 +108,7 @@ Params MakeParams(const MeshletFileData& data)
     p.maskWords = DivideUp(data.GetMeshletCount(), GroupSize);
     p.levelCount = data.lodCount;
     p.taskCount = static_cast<uint32_t>(data.groupParts.size());
-    // Tile exceptionally large assets in Z. X and Y remain independent of the LOD count.
-    if (p.taskCount)
-        p.groupsX = DivideUp(p.taskCount, DivideUp(p.taskCount, 65535u));
     return p;
-}
-
-uint32_t Params::DispatchZ() const
-{
-    return groupsX ? DivideUp(taskCount, groupsX) : 0;
 }
 
 size_t Params::FeedbackWords(Capture type) const

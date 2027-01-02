@@ -39,36 +39,24 @@ void MeshletFrameWork::Initlize()
     if (!LoadMeshletData(mOptions.path, mData, mBounds, mExtent))
         return Fail("Failed to load the meshlet asset");
     mParams = MeshletLOD::MakeParams(mData);
-    std::span<const MeshletGroupPart> tasks = mData.groupParts;
-    std::vector<MeshletGroupPart> merged;
 
-    // On UHD 630, object grids above 1024 can finish without launching any mesh groups.
+    // UHD 630 can stall on larger Metal object grids. Keep the original MPG3 parts
+    // intact and bound the number of task groups in each command.
     const auto backend = mRenderDevice->GetRenderDeviceType();
     const auto& features = mRenderDevice->GetFeatures();
-    const bool intelMetal = backend == RenderDeviceType::METAL && mRenderDevice->GetFeatures().deviceInfo.vendorName == "Intel";
+    const bool intelMetal = backend == RenderDeviceType::METAL && features.deviceInfo.vendorName == "Intel";
     const auto& limits = features.limits;
     mGrid = MeshletLOD::MakeTaskGrid(limits.maxTaskWorkGroupCount[0], limits.maxTaskWorkGroupCount[1],
                                      limits.maxTaskWorkGroupTotalCount);
-    constexpr uint32_t intelTaskLimit = 1024;
-    mOptions.singleOnly = mOptions.singleOnly || intelMetal;
-    if (intelMetal && tasks.size() > intelTaskLimit)
+    if (intelMetal)
     {
-        if (mData.groups.size() > intelTaskLimit)
-            return Fail("Intel Metal single-model limit exceeded (1024 meshlet groups)");
-
-        // All pages are resident. Page validation guarantees each group is contiguous
-        // and fits in 32 lanes. Merge only the GPU tasks, leaving BVH leaves intact.
-        merged.reserve(mData.groups.size());
-        for (const auto& part : tasks)
-        {
-            if (!merged.empty() && merged.back().groupIndex == part.groupIndex)
-                merged.back().meshletCount += part.meshletCount;
-            else
-                merged.push_back(part);
-        }
-        tasks = merged;
-        mParams.taskCount = mParams.groupsX = uint32_t(tasks.size());
+        mGrid.width = mGrid.batchSize = std::min(mGrid.width, 1024u);
+        mGrid.guardEmpty = true;
+        mOptions.singleOnly = true;
     }
+    if (!mGrid.batchSize)
+        return Fail("Device has no usable task grid");
+    mParams.groupsX = mGrid.width;
     mInstances = MakeInstances(mExtent, mOptions.validate, mOptions.singleOnly);
     LOG_INFO("Cluster hierarchy: %u LODs, %zu groups, %u attributes per vertex",
              mData.lodCount, mData.groups.size(), mData.vertexAttributeCount);
@@ -77,17 +65,22 @@ void MeshletFrameWork::Initlize()
                  mData.GetRootPageCount(), mData.pages.size() - mData.GetRootPageCount(), mData.groupParts.size());
     if (mOptions.bvh)
         mParams.mode = ViewMode::BVH;
-    if (!InitCullingData(tasks) || !CreatePipeline())
+    if (!InitCullingData() || !CreatePipeline())
         return Fail("Failed to create the meshlet buffers or pipeline");
 
     // Size traversal by simultaneous instances, excluding the separate single-model slot.
-    if (!mGpuCull.Init(mRenderDevice, mData, GetBVHLayout(), mOptions.singleOnly ? 1 : GridInstances,
+    if ((!mOptions.direct || mOptions.validate) &&
+        !mGpuCull.Init(mRenderDevice, mData, GetBVHLayout(), mOptions.singleOnly ? 1 : GridInstances,
                        mGrid, mLeavesSSBO, mLinksSSBO))
     {
         if (mOptions.validate)
             return Fail("Failed to initialize GPU BVH resources");
+        mOptions.direct = true;
         std::fprintf(stderr, "Meshlet: GPU BVH resources unavailable, continuing with direct drawing\n");
     }
+
+    std::printf("Meshlet path=%s batchSize=%u rowWidth=%u\n", mOptions.direct ? "direct" : "gpu-bvh",
+                mGrid.batchSize, mGrid.width);
 
     // The demo renders directly to its target, with no temporal resolve pass.
     // Halton jitter would otherwise move a static silhouette between debug views.
@@ -147,7 +140,7 @@ std::vector<MeshletLOD::Instance> MeshletFrameWork::MakeInstances(float extent, 
     return instances;
 }
 
-bool MeshletFrameWork::InitCullingData(std::span<const MeshletGroupPart> tasks)
+bool MeshletFrameWork::InitCullingData()
 {
     auto upload = [&](const auto& values, const char* name)
     {
@@ -169,7 +162,7 @@ bool MeshletFrameWork::InitCullingData(std::span<const MeshletGroupPart> tasks)
         links[i] = {mData.clusters[i].memberOfGroup, mData.clusters[i].generatedByGroup};
     for (const auto& g : mData.groups)
         groups.push_back({g.parentLodBounds, g.parentLodError});
-    mLeavesSSBO = upload(tasks, "Meshlet_LODLeaves");
+    mLeavesSSBO = upload(mData.groupParts, "Meshlet_LODLeaves");
 
     mVertexPosSSBO = upload(mData.vertexPositions, "Meshlet_Vertices");
     mMeshletDescSSBO = upload(mData.meshlets, "Meshlet_Descs");
@@ -178,11 +171,21 @@ bool MeshletFrameWork::InitCullingData(std::span<const MeshletGroupPart> tasks)
     mLinksSSBO = upload(links, "Meshlet_Links");
     mGroupsSSBO = upload(groups, "Meshlet_LODGroups");
     mInstanceSSBO = upload(mInstances, "Meshlet_Instances");
-    mParamsUBO = mRenderDevice->CreateUniformBufferWithSize(sizeof(mParams));
 
-    // Persistent zero source for blits. Only explicit validation transfers ID masks.
     auto maxParams = mParams;
     maxParams.instanceCount = mOptions.singleOnly ? 1 : GridInstances;
+    const uint64_t capacity = uint64_t(maxParams.instanceCount) * mParams.taskCount;
+    if (!capacity || capacity > UINT32_MAX)
+        return false;
+    // Separate uniform buffers keep each draw's base stable until its frame retires.
+    mBatchParams.resize(mGrid.Batches(uint32_t(capacity)));
+    for (auto& params : mBatchParams)
+    {
+        params = mRenderDevice->CreateUniformBufferWithSize(sizeof(mParams));
+        if (!params)
+            return false;
+    }
+    // Persistent zero source for blits. Only explicit validation transfers ID masks.
     const size_t words = maxParams.FeedbackWords(Capture::Selection);
     if (words > UINT32_MAX / sizeof(uint32_t))
         return false;
@@ -192,8 +195,8 @@ bool MeshletFrameWork::InitCullingData(std::span<const MeshletGroupPart> tasks)
     mReadback = mRenderDevice->CreateBuffer(RCBufferDesc(bytes, RCBufferUsage::TransferDst, StorageModeShared));
     mClearBuffer = mRenderDevice->CreateBuffer(RCBufferDesc(bytes, RCBufferUsage::TransferSrc, StorageModeShared),
                                               std::vector<uint32_t>(words, 0).data());
-    return mParams.groupsX && mVertexPosSSBO && mMeshletDescSSBO && mMeshletVertsSSBO &&
-        mMeshletTriSSBO && mLinksSSBO && mGroupsSSBO && mLeavesSSBO && mInstanceSSBO && mParamsUBO &&
+    return mVertexPosSSBO && mMeshletDescSSBO && mMeshletVertsSSBO &&
+        mMeshletTriSSBO && mLinksSSBO && mGroupsSSBO && mLeavesSSBO && mInstanceSSBO &&
         mFeedback && mFeedback->IsValid() && mReadback && mReadback->IsValid() &&
         mClearBuffer && mClearBuffer->IsValid();
 }
@@ -220,7 +223,7 @@ bool MeshletFrameWork::CreatePipeline()
 void MeshletFrameWork::Resize(uint32_t width, uint32_t height)
 {
     // Keep the Metal drawable and ImGui scissors at the capture resolution on Retina.
-    if (mOptions.validate && mRenderDevice && mRenderDevice->GetRenderDeviceType() == RenderDeviceType::METAL)
+    if ((mOptions.validate) && mRenderDevice && mRenderDevice->GetRenderDeviceType() == RenderDeviceType::METAL)
     {
         width = CaptureWidth;
         height = CaptureHeight;
@@ -362,15 +365,14 @@ void MeshletFrameWork::DrawPanel()
     ImGui::End();
 }
 
-void MeshletFrameWork::Draw(const RenderEncoderPtr& encoder)
+void MeshletFrameWork::BindDrawResources(const RenderEncoderPtr& encoder)
 {
     encoder->SetGraphicsPipeline(mMeshPipeline);
     encoder->SetFillMode(mWireframe ? FillModeWireframe : FillModeSolid);
     const auto camera = SceneManager::GetInstance()->GetRenderInfo().cameraUBO;
     encoder->SetTaskUniformBuffer("cbPerCamera", camera);
     encoder->SetMeshUniformBuffer("cbPerCamera", camera);
-    encoder->SetTaskUniformBuffer("cbMeshletParams", mParamsUBO);
-    encoder->SetMeshUniformBuffer("cbMeshletParams", mParamsUBO);
+    encoder->SetMeshUniformBuffer("cbMeshletParams", mBatchParams.front());
 
     for (auto stage : {ShaderStage_Task, ShaderStage_Mesh})
     {
@@ -384,13 +386,69 @@ void MeshletFrameWork::Draw(const RenderEncoderPtr& encoder)
     encoder->SetStorageBuffer("VertexIndices", mMeshletVertsSSBO, ShaderStage_Mesh);
     encoder->SetStorageBuffer("TriangleIndices", mMeshletTriSSBO, ShaderStage_Mesh);
     encoder->SetStorageBuffer("SelectionFeedback", mFeedback, ShaderStage_Mesh);
-    encoder->DrawMeshTasks(mParams.groupsX, mParams.instanceCount, mParams.DispatchZ());
+    if (!mOptions.direct)
+        mGpuCull.BindCandidates(encoder);
+    else
+    {
+        // Keep the shared pipeline fully bound even when there are no BVH resources.
+        encoder->SetStorageBuffer("CandidateParts", mLinksSSBO, ShaderStage_Task);
+        encoder->SetStorageBuffer("QueueState", mMeshletDescSSBO, ShaderStage_Task);
+    }
+}
+
+bool MeshletFrameWork::Draw(const CommandBufferPtr& command, RenderPass* offscreen)
+{
+    const uint32_t capacity = mParams.taskCount * mParams.instanceCount;
+    const uint32_t batches = mGrid.Batches(capacity);
+    const bool split = mGrid.guardEmpty && batches > 1;
+    RenderEncoderPtr encoder;
+    for (uint32_t i = 0; i < batches; ++i)
+    {
+        if (split)
+        {
+            // Intel Metal can alias mesh output across draws in the same submission.
+            if (encoder)
+                encoder->EndEncode();
+            if (!command->BeginRenderBatch(i, batches))
+                return false;
+            if (offscreen)
+            {
+                offscreen->depthAttachment->storeOp = ATTACHMENT_STORE_OP_STORE;
+                if (i)
+                {
+                    offscreen->colorAttachments[0]->loadOp = ATTACHMENT_LOAD_OP_LOAD;
+                    offscreen->depthAttachment->loadOp = ATTACHMENT_LOAD_OP_LOAD;
+                }
+            }
+        }
+        if (!i || split)
+        {
+            encoder = offscreen ? command->CreateRenderEncoder(*offscreen) :
+                command->CreateDefaultRenderEncoder(MakeClearColor(0.045f, 0.065f, 0.105f, 1.0f));
+            if (!encoder)
+                return false;
+            BindDrawResources(encoder);
+        }
+        // On guarded grids the base is measured from the end. Empty commands
+        // run first, and all real parts still reach the rasterizer in order.
+        const uint32_t batch = mGrid.guardEmpty ? batches - 1 - i : i;
+        encoder->SetTaskUniformBuffer("cbMeshletParams", mBatchParams[batch]);
+        if (mOptions.direct)
+        {
+            const uint32_t tasks = mGrid.Tasks(capacity, batch);
+            encoder->DrawMeshTasks(std::min(tasks, mGrid.width), mGrid.Rows(tasks), 1);
+        }
+        else
+            mGpuCull.DrawIndirect(encoder, batch);
+    }
 
     if (mShowPanel && IsImGuiEnabled())
     {
         encoder->SetFillMode(FillModeSolid);
         GetImGui()->Render(encoder);
     }
+    encoder->EndEncode();
+    return true;
 }
 
 bool MeshletFrameWork::ReadSelection()
@@ -438,25 +496,38 @@ bool MeshletFrameWork::RenderScene()
     auto gpuParams = mParams;
     if (mWireframe)
         gpuParams.shaded = 0; // Pixel derivatives are undefined for hardware lines.
-    mParamsUBO->SetData(&gpuParams, 0, sizeof(gpuParams));
-
-    // Seed the BVH before either render target. Direct drawing remains independent.
-    if (mGpuCull.IsReady() && !mGpuCull.InitQueues(command, mParamsUBO, gpuParams.instanceCount))
-        return false;
-    if (mOptions.validate && !mGpuCull.RecordQueueReadback(command, gpuParams.instanceCount))
-        return false;
-
-    if (mImageName)
+    gpuParams.taskFlags = (mOptions.direct ? 0u : MeshletLOD::UseBVH) |
+                          (mGrid.guardEmpty ? MeshletLOD::GuardEmpty : 0u);
+    const uint32_t batches = mGrid.Batches(gpuParams.taskCount * gpuParams.instanceCount);
+    for (uint32_t i = 0; i < batches; ++i)
     {
-        if (!RenderValidationImage(command))
+        gpuParams.batchBase = i * mGrid.batchSize;
+        mBatchParams[i]->SetData(&gpuParams, 0, sizeof(gpuParams));
+    }
+
+    if (mOptions.validate || !mOptions.direct)
+    {
+        const auto& params = mBatchParams.front();
+        if (!mGpuCull.InitQueues(command, params, gpuParams.instanceCount))
+            return false;
+        if (mOptions.validate && !mGpuCull.RecordQueueReadback(command, gpuParams.instanceCount))
+            return false;
+        const auto camera = SceneManager::GetInstance()->GetRenderInfo().cameraUBO;
+        if (!mGpuCull.Traverse(command, params, camera, mInstanceSSBO, gpuParams.instanceCount))
             return false;
     }
-    auto encoder = command->CreateDefaultRenderEncoder(MakeClearColor(0.045f, 0.065f, 0.105f, 1.0f));
-    if (!encoder)
+
+    if (mImageName && !RenderOffscreen(command))
         return false;
-    if (!mImageName)
-        Draw(encoder);
-    encoder->EndEncode();
+    if (mImageName)
+    {
+        auto encoder = command->CreateDefaultRenderEncoder(MakeClearColor(0.045f, 0.065f, 0.105f, 1.0f));
+        if (!encoder)
+            return false;
+        encoder->EndEncode();
+    }
+    else if (!Draw(command))
+        return false;
 
     if (capture)
     {

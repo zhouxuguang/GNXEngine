@@ -38,6 +38,8 @@ struct Instance
 enum class ViewMode : uint32_t { Level, Cluster, Group, Error, BVH };
 enum class Capture : uint32_t { Off, Counts, Selection };
 
+enum TaskFlags : uint32_t { UseBVH = 1, GuardEmpty = 2 };
+
 struct Params
 {
     uint32_t instanceCount = 1;
@@ -54,14 +56,14 @@ struct Params
     uint32_t inspectedInstance = 0; // Relative to firstInstance, like the feedback mask.
     uint32_t highlightFirst = 0;
     uint32_t highlightCount = 0;
-    uint32_t padding[2]{};
+    uint32_t taskFlags = 0;
+    uint32_t batchBase = 0;
 
-    uint32_t DispatchZ() const;
     size_t FeedbackWords(Capture type) const;
 };
 static_assert(sizeof(ClusterLinks) == 8 && sizeof(Group) == 32 && sizeof(Instance) == 80);
 static_assert(sizeof(RenderSystem::MeshletGroupPart) == 20);
-static_assert(sizeof(Params) == 64 && offsetof(Params, highlightFirst) == 48);
+static_assert(sizeof(Params) == 64 && offsetof(Params, highlightFirst) == 48 && offsetof(Params, batchBase) == 60);
 
 // Commands cover consecutive ranges, with only the very last row allowed to have padding.
 struct TaskGrid

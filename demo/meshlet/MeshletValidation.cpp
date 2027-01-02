@@ -236,7 +236,7 @@ bool MeshletFrameWork::CompareSelection(std::span<const uint32_t> actual)
     return true;
 }
 
-bool MeshletFrameWork::RenderValidationImage(const RenderCore::CommandBufferPtr& command)
+bool MeshletFrameWork::RenderOffscreen(const RenderCore::CommandBufferPtr& command)
 {
     using namespace RenderCore;
     constexpr uint32_t w = CaptureWidth, h = CaptureHeight;
@@ -258,15 +258,12 @@ bool MeshletFrameWork::RenderValidationImage(const RenderCore::CommandBufferPtr&
     pass.depthAttachment = std::make_shared<RenderPassDepthAttachment>();
     pass.depthAttachment->texture = mDepth;
     pass.depthAttachment->clearDepth = 0;
-    auto encoder = command->CreateRenderEncoder(pass);
-    if (!encoder)
-        return false;
     // ImGui's projection adapts to the target viewport. Scissors are in window
     // pixels, so scale them as well for a fixed-size capture on HiDPI monitors.
     if (mShowPanel)
         ImGui::GetDrawData()->ScaleClipRects({float(w) / mWidth, float(h) / mHeight});
-    Draw(encoder);
-    encoder->EndEncode();
+    if (!Draw(command, &pass))
+        return false;
 
     // The render pass leaves this attachment in the backend's post-render layout.
     // Make its writes visible to the copy and transition it to a transfer source.

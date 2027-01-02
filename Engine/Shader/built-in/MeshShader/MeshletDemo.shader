@@ -4,25 +4,9 @@
 #include "../GNXEngineVariables.hlsl"
 #include "../Culling.hlsl"
 
-// See MeshletLOD::Params.
-cbuffer cbMeshletParams
-{
-    uint gInstanceCount;
-    uint gFirstInstance;
-    uint gTaskCount;
-    uint gMaskWords;
-    uint gViewMode;
-    uint gFrustumCull;
-    uint gCapture;
-    uint gShaded;
-    float gPixelThreshold;
-    uint gGroupsX;
-    uint gLevelCount;
-    uint gInspectedInstance;
-    uint gHighlightFirst;
-    uint gHighlightCount;
-    uint2 gPadding;
-};
+#include "MeshletParams.hlsl"
+#include "MeshletTraversal.hlsl"
+#include "MeshletLOD.hlsl"
 
 struct Vertex
 {
@@ -42,12 +26,6 @@ struct Meshlet
     float4 ParentBoundingSphere;
 };
 
-struct Instance
-{
-    float4x4 M;
-    float4 Scale; // x bounds the world-space stretch, including non-uniform scales
-};
-
 struct LodGroup
 {
     float4 ParentSphere;
@@ -55,22 +33,12 @@ struct LodGroup
     uint Padding[3];
 };
 
-// Matches MeshletGroupPart. A leaf is a contiguous part of one group in one page.
-// All pages are resident, so FirstMeshlet is already a global buffer index.
-struct LodLeaf
-{
-    uint GroupIndex;
-    uint PageIndex;
-    uint Level;
-    uint FirstMeshlet;
-    uint MeshletCount;
-};
-
 StructuredBuffer<Vertex> Vertices;
 StructuredBuffer<Meshlet> Meshlets;
 StructuredBuffer<uint> VertexIndices;
 StructuredBuffer<uint> TriangleIndices;
-StructuredBuffer<Instance> Instances;
+StructuredBuffer<uint2> CandidateParts;
+StructuredBuffer<uint> QueueState;
 StructuredBuffer<uint2> ClusterLinks; // x = memberOfGroup, y = generatedByGroup
 StructuredBuffer<LodGroup> LodGroups;
 StructuredBuffer<LodLeaf> LodLeaves;
@@ -85,7 +53,6 @@ struct MeshOutput
 
 #define AS_GROUP_SIZE 32
 #define INVALID_GROUP 0xffffffffu
-#define INFINITE_ERROR asfloat(0x7f800000u)
 
 struct Payload
 {
@@ -96,7 +63,7 @@ struct Payload
 };
 
 groupshared Payload sPayload;
-groupshared uint sVisibleCount;
+groupshared uint sVisibleMask;
 groupshared uint2 sRange;
 
 // §6.5.1, equations (6-7)..(6-9). The same group must produce exactly the same
@@ -107,45 +74,40 @@ float ProjectGroupError(uint groupIndex, Instance inst)
         return 0.0; // LOD0 has no generator
 
     LodGroup group = LodGroups[groupIndex];
-    if (group.ParentError == 0.0)
-        return 0.0;
-    if (asuint(group.ParentError) == 0x7f800000u)
-        return INFINITE_ERROR; // virtual parent of the coarsest level
-
-    precise float4 world = mul(float4(group.ParentSphere.xyz, 1.0), inst.M);
-    precise float3 center = mul(world, MATRIX_V).xyz;
-    precise float z = -center.z;
-    precise float radius = group.ParentSphere.w * inst.Scale.x;
-    precise float nearest = z - radius;
-    if (nearest <= _ProjectionParams.y)
-        return INFINITE_ERROR; // no finite perspective bound across the near plane
-
-    // Rationalize cos(beta+gamma) to avoid subtracting two nearly equal terms
-    // for off-axis spheres close to the camera.
-    precise float xy2 = dot(center.xy, center.xy);
-    precise float zzMinusRR = nearest * (z + radius);
-    precise float cosAlpha = zzMinusRR / (z * sqrt(xy2 + zzMinusRR) + radius * sqrt(xy2));
-    precise float focalPixels = 0.5 * _ScreenParams.x * abs(MATRIX_NoJitterP[0][0]);
-    precise float pixels = focalPixels * (group.ParentError * inst.Scale.x) / (nearest * cosAlpha);
-    return pixels;
+    return ProjectLODError(group.ParentSphere, group.ParentError, inst);
 }
 
 [numthreads(AS_GROUP_SIZE, 1, 1)]
 void TS(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
 {
-    uint taskIndex = gid.x + gid.z * gGroupsX;
+    bool useBVH = (gTaskFlags & USE_BVH) != 0;
+    uint count = useBVH ? QueueState[DRAW_COUNT] : gInstanceCount * gTaskCount;
+    uint taskIndex = gBatchBase + gid.x + gid.y * gGroupsX;
+    bool guard = false;
+    if ((gTaskFlags & GUARD_EMPTY) != 0)
+    {
+        // Empty commands precede the work. Fill complete rows from the start.
+        uint last = count ? (count - 1) / gGroupsX * gGroupsX : 0;
+        taskIndex = gBatchBase > last ? count : last - gBatchBase + gid.x;
+        guard = gid.x + 1 >= gGroupsX || taskIndex + 1 >= count;
+    }
     if (gtid == 0)
     {
-        sVisibleCount = 0;
+        sVisibleMask = 0;
         sRange = uint2(0, 0);
-        sPayload.InstanceIndex = gid.y;
+        sPayload.InstanceIndex = 0;
         sPayload.LodIndex = 0;
-        if (gid.y < gInstanceCount && taskIndex < gTaskCount)
+        if (taskIndex < count)
         {
-            // §6.5.3. Reject the entire leaf before reading any cluster data.
-            LodLeaf leaf = LodLeaves[taskIndex];
-            float parent = ProjectGroupError(leaf.GroupIndex, Instances[gFirstInstance + gid.y]);
-            if (parent > gPixelThreshold)
+            uint2 task;
+            if (useBVH)
+                task = CandidateParts[taskIndex];
+            else
+                task = uint2(taskIndex / gTaskCount, taskIndex % gTaskCount);
+            LodLeaf leaf = LodLeaves[task.y];
+            sPayload.InstanceIndex = task.x;
+            // The BVH already applied the parent error test at the leaf.
+            if (useBVH || ProjectGroupError(leaf.GroupIndex, Instances[gFirstInstance + task.x]) > gPixelThreshold)
             {
                 sRange = uint2(leaf.FirstMeshlet, leaf.MeshletCount);
                 sPayload.LodIndex = leaf.Level;
@@ -159,7 +121,7 @@ void TS(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     bool selected = gtid < sRange.y;
     if (selected)
     {
-        Instance inst = Instances[gFirstInstance + gid.y];
+        Instance inst = Instances[gFirstInstance + sPayload.InstanceIndex];
         // §6.5.4. Each member can have a different generating group.
         error = ProjectGroupError(ClusterLinks[id].y, inst);
         selected = error <= gPixelThreshold;
@@ -174,14 +136,26 @@ void TS(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     }
 
     if (selected)
+        InterlockedOr(sVisibleMask, 1u << gtid);
+    GroupMemoryBarrierWithGroupSync();
+    uint bits = sVisibleMask;
+    uint n = countbits(bits);
+    if (selected)
     {
-        uint index;
-        InterlockedAdd(sVisibleCount, 1, index);
+        uint index = countbits(bits & ((1u << gtid) - 1u));
         sPayload.MeshletIndices[index] = id;
         sPayload.PixelErrors[index] = error;
     }
+    // A batch with no mesh invocations can reuse stale output on Intel Metal.
+    // Its last task supplies an empty mesh with no geometry or feedback writes.
+    if (guard && n == 0)
+    {
+        if (gtid == 0)
+            sPayload.MeshletIndices[0] = INVALID_GROUP;
+        n = 1;
+    }
     GroupMemoryBarrierWithGroupSync();
-    DispatchMesh(sVisibleCount, 1, 1, sPayload);
+    DispatchMesh(n, 1, 1, sPayload);
 }
 
 float3 IdColor(uint id)
@@ -225,8 +199,11 @@ void MS(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
 {
     uint id = payload.MeshletIndices[gid];
     uint instanceIndex = payload.InstanceIndex;
-    Meshlet m = Meshlets[id];
-    SetMeshOutputCounts(m.VertexCount, m.TriangleCount);
+    bool valid = id != INVALID_GROUP;
+    Meshlet m = Meshlets[valid ? id : 0];
+    SetMeshOutputCounts(valid ? m.VertexCount : 0, valid ? m.TriangleCount : 0);
+    if (!valid)
+        return;
 
     // Record actual mesh invocations, after task compaction and DispatchMesh.
     // Counts detect duplicate invocations that an ID mask alone would conceal.

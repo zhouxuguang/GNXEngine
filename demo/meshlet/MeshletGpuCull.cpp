@@ -236,3 +236,15 @@ bool MeshletGpuCull::Traverse(const CommandBufferPtr& command, const UniformBuff
     command->ResourceBarrier(mQueueState, ResourceAccessType::ShaderRead);
     return true;
 }
+
+void MeshletGpuCull::BindCandidates(const RenderEncoderPtr& encoder) const
+{
+    encoder->SetStorageBuffer("CandidateParts", mCandidateParts, ShaderStage_Task);
+    encoder->SetStorageBuffer("QueueState", mQueueState, ShaderStage_Task);
+}
+
+void MeshletGpuCull::DrawIndirect(const RenderEncoderPtr& encoder, uint32_t batch) const
+{
+    constexpr uint32_t stride = sizeof(DrawMeshTasksIndirectCommand);
+    encoder->DrawMeshTasksIndirect(mIndirectArgs, batch * stride, 1, stride);
+}
