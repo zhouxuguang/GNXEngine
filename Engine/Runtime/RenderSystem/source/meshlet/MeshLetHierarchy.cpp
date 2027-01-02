@@ -5,6 +5,7 @@
 
 #include "meshlet/MeshLetBuilder.h"
 #include "MeshLetBounds.h"
+#include "MeshLetTreelet.h"
 #include "Runtime/MathUtil/include/Sphere.h"
 
 #include <algorithm>
@@ -178,84 +179,17 @@ bool PropagateBounds(std::span<Node> nodes, std::span<const uint32_t> lodRoots, 
     return std::find(linked.begin(), linked.end(), false) == linked.end();
 }
 
-void SortLeafIndices(std::span<const Node> leaves, std::span<uint32_t> indices)
+// §4.5.3.2 只有跨 LOD 的上层树按逻辑层数均分。层内的形状由 Morton 码和 SAH 决定。
+struct LODSplit
 {
-    MeshletBounds centers;
-    for (uint32_t i : indices)
-        centers.Include(leaves[i].boundsCenter);
+    uint32_t levels;
+    uint32_t count = std::min(levels, Node::kMaxChildren);
 
-    // 选择 AABB 中心跨度最大的轴。跨度相同按 X、Y、Z 优先，中心重合按原切片号排序。
-    auto spread = [&](int axis) { return double(centers.upper[axis]) - centers.lower[axis]; };
-    int axis = 0;
-    for (int i = 1; i < 3; ++i)
-        if (spread(i) > spread(axis))
-            axis = i;
-    std::sort(indices.begin(), indices.end(), [&](uint32_t a, uint32_t b) {
-        const float x = leaves[a].boundsCenter[axis], y = leaves[b].boundsCenter[axis];
-        return x != y ? x < y : leaves[a].groupPartIndex < leaves[b].groupPartIndex;
-    });
-}
-
-// 后序递归最后生成总根。总树从尾部写入，直接得到根在 0 的全局下标，
-// 无需再移动节点和重映射所有子节点及 LOD 根引用。
-struct NodeWriter
-{
-    std::span<Node> nodes;
-    bool rootFirst;
-    size_t written = 0;
-
-    uint32_t Write(const Node& node)
+    uint32_t ChildSize(uint32_t i) const
     {
-        if (written == nodes.size())
-            return Node::kInvalidIndex;
-        const size_t index = rootFirst ? nodes.size() - 1 - written : written;
-        nodes[index] = node;
-        ++written;
-        return static_cast<uint32_t>(index);
+        return count == 0 ? 0 : levels / count + (i < levels % count);
     }
 };
-
-// 建树和读回校验共用均分规则。上层按 LOD 根数划分，各层内部按切片数划分。
-struct FourWaySplit
-{
-    explicit FourWaySplit(size_t size)
-        : count(std::min<size_t>(Node::kMaxChildren, size)), base(size / count), extra(size % count) {}
-
-    size_t ChildSize(size_t i) const { return base + (i < extra); }
-    size_t count, base, extra;
-};
-
-uint32_t BuildSubtree(std::span<const Node> leaves, std::span<uint32_t> indices, NodeWriter& writer)
-{
-    // §4.5.3.2 合并时 indices 已指向各层子树根，既不复制它们，也不改变其子节点。
-    const bool mergingLODs = leaves.empty();
-    if (indices.size() == 1)
-        return mergingLODs ? indices.front() : writer.Write(leaves[indices.front()]);
-
-    if (!mergingLODs)
-        SortLeafIndices(leaves, indices);
-    Node node;
-    const FourWaySplit split(indices.size());
-    for (size_t i = 0; i < split.count; ++i)
-    {
-        const size_t size = split.ChildSize(i);
-        const uint32_t child = BuildSubtree(leaves, indices.first(size), writer);
-        if (child == Node::kInvalidIndex)
-            return Node::kInvalidIndex;
-        node.childNodeIndices[i] = child;
-        indices = indices.subspan(size);
-    }
-    return writer.Write(node);
-}
-
-// 均分时，第 d 层最多有 4^d 个内部节点。每个分支至少分到两个叶子才需要展开。
-uint64_t InternalNodeCount(uint64_t leafCount)
-{
-    uint64_t count = 0;
-    for (uint64_t width = 1; width < leafCount; width *= Node::kMaxChildren)
-        count += std::min(width, leafCount - width);
-    return count;
-}
 
 // 按物理切片顺序计算叶节点。校验时逐个对照文件中的叶节点，无需重排或重建整棵树。
 template <typename OnLeaf>
@@ -312,58 +246,76 @@ bool MeshletFileData::HasValidHierarchy() const
     if (hierarchy.rootIndex != 0 || hierarchy.lodRoots.size() != lodCount ||
         nodes.size() > Node::kInvalidIndex || nodes.size() < groupParts.size() ||
         nodes.size() >= 2ull * groupParts.size() || !HasValidClusterHierarchy() || !HasValidPageLayout())
+    {
         return false;
+    }
 
-    std::vector<uint32_t> partsPerLOD(lodCount);
-    for (const auto& part : groupParts)
-        ++partsPerLOD[part.lodLevel];
-
-    // 由已校验的层数和切片数决定递归深度，不允许文件里的子索引拉长调用栈。
-    // 从总根按逻辑 LOD 顺序进入每棵子树，拒绝反向边、共享节点和重复切片。
+    // 上层按逻辑 LOD 顺序进入各层根。进入单层后沿实际子索引检查，兼容旧版均分树。
+    // 由深度上限、前向边和唯一访问共同约束文件中的不可信拓扑。
     std::vector<bool> visited(nodes.size());
     std::vector<uint32_t> leafForPart(groupParts.size(), Node::kInvalidIndex);
-    auto visit = [&](auto&& self, uint32_t index, uint32_t lod, size_t count, bool mergingLODs) -> bool {
-        if (index >= nodes.size() || visited[index])
+    auto visit = [&](auto&& self, uint32_t index, uint32_t lod, uint32_t levels, uint32_t depth) -> bool
+    {
+        if (index >= nodes.size() || visited[index] || depth > meshlet_detail::kMaxLODDepth)
+        {
             return false;
+        }
         visited[index] = true;
         const Node& node = nodes[index];
-        if (mergingLODs && count == 1)
+        if (levels == 1)
         {
             if (hierarchy.lodRoots[lod] != index)
+            {
                 return false;
-            count = partsPerLOD[lod];
-            mergingLODs = false;
+            }
+            levels = 0;
         }
-        if (count == 1)
+        if (node.IsLeaf())
         {
             const uint32_t part = node.groupPartIndex;
-            if (!node.IsLeaf() || part >= groupParts.size() || groupParts[part].lodLevel != lod ||
+            if (levels != 0 || part >= groupParts.size() || groupParts[part].lodLevel != lod ||
                 leafForPart[part] != Node::kInvalidIndex || !ValidLeafBounds(node))
+            {
                 return false;
+            }
             leafForPart[part] = index;
             return true;
         }
 
+        const LODSplit split{levels};
+        uint32_t count = 0;
+        while (count < Node::kMaxChildren && node.childNodeIndices[count] != Node::kInvalidIndex)
+        {
+            ++count;
+        }
+        if (count < 2 || (levels != 0 && count != split.count))
+        {
+            return false;
+        }
+
         Node expected;
-        const FourWaySplit split(count);
-        for (size_t i = 0; i < split.count; ++i)
+        for (uint32_t i = 0; i < count; ++i)
         {
             const uint32_t child = node.childNodeIndices[i];
-            const size_t size = split.ChildSize(i);
-            if (child <= index || !self(self, child, lod, size, mergingLODs))
+            const uint32_t size = split.ChildSize(i);
+            if (child <= index || !self(self, child, lod, size, levels != 0 ? 0 : depth + 1))
+            {
                 return false;
+            }
             expected.childNodeIndices[i] = child;
-            if (mergingLODs)
-                lod += static_cast<uint32_t>(size);
+            lod += size;
         }
-        // 用实际子节点复算包围体和最大误差。多余的子槽、页请求或物理页号也必须为空。
-        return MergeChildren(expected, nodes, split.count) && node == expected;
+        // 空槽、物理页号、页请求及复算后的三个派生属性都必须匹配。
+        return MergeChildren(expected, nodes, count) && node == expected;
     };
-    if (!visit(visit, hierarchy.rootIndex, 0, lodCount, true) ||
+    if (!visit(visit, hierarchy.rootIndex, 0, lodCount, 0) ||
         std::find(visited.begin(), visited.end(), false) != visited.end())
+    {
         return false;
+    }
 
-    return WalkLeaves(*this, [&](uint32_t, const Node& expected) {
+    return WalkLeaves(*this, [&](uint32_t, const Node& expected)
+    {
         const uint32_t index = leafForPart[expected.groupPartIndex];
         return index != Node::kInvalidIndex && nodes[index] == expected;
     });
@@ -371,44 +323,58 @@ bool MeshletFileData::HasValidHierarchy() const
 
 namespace
 {
+uint32_t BuildLODRange(const MeshletBuilder::HierarchyLeavesByLOD& leaves, uint32_t lod, uint32_t levels,
+                       MeshletHierarchy& hierarchy)
+{
+    if (levels == 1)
+    {
+        const uint32_t root = meshlet_detail::AppendLODTree(leaves[lod], hierarchy.nodes, true);
+        hierarchy.lodRoots.push_back(root);
+        return root;
+    }
+
+    // 总树先写父节点，递归期间只保留下标，避免扩容令引用失效。
+    const uint32_t index = static_cast<uint32_t>(hierarchy.nodes.size());
+    hierarchy.nodes.emplace_back();
+    const LODSplit split{levels};
+    for (uint32_t i = 0; i < split.count; ++i)
+    {
+        const uint32_t size = split.ChildSize(i);
+        const uint32_t child = BuildLODRange(leaves, lod, size, hierarchy);
+        hierarchy.nodes[index].childNodeIndices[i] = child;
+        lod += size;
+    }
+    return index;
+}
+
 bool BuildTrees(const MeshletFileData& data, MeshletHierarchy& outHierarchy, bool mergeLODs)
 {
+    // 二叉临时树和最终树都至多有 2N - 1 个节点，UINT32_MAX 留作无效下标。
     MeshletBuilder::HierarchyLeavesByLOD leaves;
-    if (!MeshletBuilder::BuildHierarchyLeaves(data, leaves))
+    if (data.groupParts.size() > (uint64_t(Node::kInvalidIndex) + 1) / 2 ||
+        !MeshletBuilder::BuildHierarchyLeaves(data, leaves))
+    {
         return false;
-
-    // LOD 根已计入各层，合并只需分配新增的内部节点。
-    uint64_t nodeCount = data.groupParts.size();
-    for (const auto& level : leaves)
-        nodeCount += InternalNodeCount(level.size());
-    if (mergeLODs)
-        nodeCount += InternalNodeCount(leaves.size());
-    if (nodeCount > Node::kInvalidIndex)
-        return false;
+    }
 
     MeshletHierarchy hierarchy;
-    hierarchy.nodes.resize(static_cast<size_t>(nodeCount));
+    hierarchy.nodes.reserve(data.groupParts.size() + data.groupParts.size() / 2);
     hierarchy.lodRoots.reserve(leaves.size());
-    NodeWriter writer{hierarchy.nodes, mergeLODs};
-    std::vector<uint32_t> indices;
-    for (const auto& level : leaves)
+    if (mergeLODs && !leaves.empty())
     {
-        indices.resize(level.size());
-        std::iota(indices.begin(), indices.end(), 0u);
-        const uint32_t root = BuildSubtree(level, indices, writer);
-        if (root == Node::kInvalidIndex)
-            return false;
-        hierarchy.lodRoots.push_back(root);
+        hierarchy.rootIndex = BuildLODRange(leaves, 0, data.lodCount, hierarchy);
     }
-    if (mergeLODs && !hierarchy.lodRoots.empty())
+    else
     {
-        hierarchy.rootIndex = BuildSubtree({}, hierarchy.lodRoots, writer);
-        if (hierarchy.rootIndex != 0)
-            return false;
+        for (const auto& level : leaves)
+        {
+            hierarchy.lodRoots.push_back(meshlet_detail::AppendLODTree(level, hierarchy.nodes, false));
+        }
     }
-    if (writer.written != hierarchy.nodes.size() ||
-        !PropagateBounds(hierarchy.nodes, hierarchy.lodRoots, hierarchy.rootIndex))
+    if (!PropagateBounds(hierarchy.nodes, hierarchy.lodRoots, hierarchy.rootIndex))
+    {
         return false;
+    }
     outHierarchy = std::move(hierarchy);
     return true;
 }

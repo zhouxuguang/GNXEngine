@@ -58,18 +58,23 @@ void CheckHierarchy(const MeshletFileData& data, const MeshletHierarchy& hierarc
     REQUIRE(MeshletBuilder::BuildHierarchyLeaves(data, leaves));
     std::vector<const Node*> expected(data.groupParts.size());
     for (const auto& level : leaves)
+    {
         for (const auto& leaf : level)
+        {
             expected.at(leaf.groupPartIndex) = &leaf;
+        }
+    }
 
     const auto& nodes = hierarchy.nodes;
     std::vector<bool> seen(nodes.size());
     const bool combined = hierarchy.rootIndex != Node::kInvalidIndex;
     uint32_t nextLOD = 0;
-    auto visit = [&](auto&& self, uint32_t index, uint32_t lod) -> uint32_t {
+    auto visit = [&](auto&& self, uint32_t index, uint32_t lod) -> uint32_t
+    {
         CAPTURE(lod, index);
         REQUIRE(index < nodes.size());
         REQUIRE_FALSE(seen[index]);
-        // 上层按 LOD 根数均分，进入各层后按切片数均分。深度优先遇到的根必须依次为 LOD0、1、…
+        // 上层仍按 LOD 根数均分，层内允许不均匀的空间划分。依次进入 LOD0、1、…
         if (lod == data.lodCount && nextLOD < data.lodCount && index == hierarchy.lodRoots[nextLOD])
         {
             const uint32_t level = nextLOD++;
@@ -101,7 +106,9 @@ void CheckHierarchy(const MeshletFileData& data, const MeshletHierarchy& hierarc
         for (uint32_t child : node.childNodeIndices)
         {
             if (child == Node::kInvalidIndex)
+            {
                 continue;
+            }
             REQUIRE(node.childNodeIndices[count] == child); // 有效槽连续
             ++count;
             REQUIRE((combined ? child > index : child < index));
@@ -126,7 +133,10 @@ void CheckHierarchy(const MeshletFileData& data, const MeshletHierarchy& hierarc
         }
         CHECK(count >= 2);
         CHECK(count == std::min(total, Node::kMaxChildren));
-        CHECK(largest - smallest <= 1);
+        if (lod == data.lodCount)
+        {
+            CHECK(largest - smallest <= 1);
+        }
         CHECK(node.maxParentLodError == maxError);
         return total;
     };
@@ -140,7 +150,9 @@ void CheckHierarchy(const MeshletFileData& data, const MeshletHierarchy& hierarc
     else
     {
         for (uint32_t lod = 0; lod < data.lodCount; ++lod)
+        {
             CHECK(visit(visit, hierarchy.lodRoots[lod], lod) == leaves[lod].size());
+        }
     }
     CHECK(std::find(seen.begin(), seen.end(), false) == seen.end());
     CHECK(std::all_of(expected.begin(), expected.end(), [](const Node* n) { return n == nullptr; }));
@@ -253,7 +265,7 @@ TEST_CASE("Failed propagation never publishes partially updated internal nodes",
         CHECK(std::bit_cast<Words>(tree.nodes[i]) == std::bit_cast<Words>(before[i]));
 }
 
-TEST_CASE("Balanced four-way splits handle incomplete levels and coincident centers", "[meshlet][hierarchy]")
+TEST_CASE("Equal Morton codes preserve slice order at incomplete levels", "[meshlet][hierarchy]")
 {
     MeshletHierarchy hierarchy;
     for (uint32_t n : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 15u, 16u, 17u, 31u, 63u, 64u, 65u, 257u})
@@ -267,11 +279,13 @@ TEST_CASE("Balanced four-way splits handle incomplete levels and coincident cent
         CHECK(hierarchy.nodes.back().IsLeaf() == (n == 1));
         uint32_t expectedPart = 0;
         for (const Node& node : hierarchy.nodes)
+        {
             if (node.IsLeaf())
             {
                 CHECK(node.groupPartIndex == expectedPart);
                 ++expectedPart;
             }
+        }
 
         // 单层总树复用原根，不加只有一个子节点的包装层。
         const size_t nodeCount = hierarchy.nodes.size();
@@ -467,26 +481,20 @@ TEST_CASE("Sorting and repaging invalidate the saved BVH only on success", "[mes
     CHECK(data.hierarchy.rootIndex == Node::kInvalidIndex);
 }
 
-TEST_CASE("Each subtree selects its own spatial axis without moving page records", "[meshlet][hierarchy]")
+TEST_CASE("Morton keys preserve low coordinate bits without reordering page records", "[meshlet][hierarchy]")
 {
-    // 原顺序交错。整层在 Z 上跨度最大，每个 Z 分支又在 Y 上跨度最大。
-    std::vector<Point> points;
-    for (int y = 3; y >= 0; --y)
-        for (int z = 3; z >= 0; --z)
-            points.push_back({-2, float(y), 10.f * z});
-    const auto data = PointGroups(points);
+    // 靠近原点的三个点在 10 位量化下同码。20 位量化下，Y 的同位权重低于 X。
+    constexpr float delta = 1.f / 32768.f;
+    const auto data = PointGroups({{1, 1, 0}, {delta, 0, 0}, {0, delta, 0}, {0, 0, 0}});
     MeshletHierarchy hierarchy;
     REQUIRE(MeshletBuilder::BuildHierarchyByLOD(data, hierarchy));
     CheckHierarchy(data, hierarchy);
-    REQUIRE(hierarchy.nodes.size() == 21);
-    const Node& root = hierarchy.nodes.back();
-    CHECK(std::to_array(root.boundsCenter) == Point{-2, 1.5f, 15});
-    CHECK(std::to_array(root.boundsExtent) == Point{0, 1.5f, 15});
-    std::vector<uint32_t> parts;
-    for (const auto& node : hierarchy.nodes)
-        if (node.IsLeaf())
-            parts.push_back(node.groupPartIndex);
-    CHECK(parts == std::vector<uint32_t>{15, 11, 7, 3, 14, 10, 6, 2, 13, 9, 5, 1, 12, 8, 4, 0});
+    REQUIRE(hierarchy.nodes.size() == 5);
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        CHECK(hierarchy.nodes[i].groupPartIndex == 3 - i);
+        CHECK(data.groupParts[i].firstMeshlet == i);
+    }
 }
 
 TEST_CASE("Parent volumes include children after rounding to a float center", "[meshlet][hierarchy]")
